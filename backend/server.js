@@ -113,6 +113,8 @@ const nodeManager = new NodeManager({
   onChange: () => {
     broadcast('config', publicConfig());
     broadcast('changed', 'nodes');
+    // Joined or left beta testing: look for the matching version right away.
+    if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
   },
   onSchedulesChanged: () => {
     store.save();
@@ -444,6 +446,28 @@ api.get('/registration', wrap(() => regView()));
 api.put('/registration', wrap(async (req) => {
   nodeManager.setRegMode(String(req.body.mode || ''));
   return regView();
+}));
+
+// --- beta testing (a tester's code from ./beta-tester.sh on the update server)
+const betaView = () => {
+  const busy = nodeManager.info.busy;
+  const last = nodeManager.saved.lastResult;
+  return {
+    ...(releases.beta || { joined: false, login: '' }),
+    helperInstalled: nodeManager.helperInstalled,
+    busy: busy?.action?.startsWith('beta-') ? busy : null,
+    otherBusy: Boolean(busy && !busy.action.startsWith('beta-')),
+    lastResult: last?.action?.startsWith('beta-') ? last : null,
+  };
+};
+api.get('/beta', wrap(() => betaView()));
+api.post('/beta', wrap((req) => {
+  nodeManager.betaJoin(req.body?.code);
+  return betaView();
+}));
+api.delete('/beta', wrap(() => {
+  nodeManager.betaLeave();
+  return betaView();
 }));
 
 api.get('/lookup/:node', wrap(async (req) => {

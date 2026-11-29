@@ -86,17 +86,34 @@ if [[ ! -f "$SOURCES" && -f "$PARKED" ]]; then
     log "The allstarVCR repository isn't available yet; checking again next time"
   fi
 fi
+# Beta testers (Updates > Beta testing): the repository's beta suite too, so betas and releases both
+# count and the newest wins.
+BETA_SOURCES=/etc/apt/sources.list.d/allstarvcr-beta.sources
 if [[ -f "$SOURCES" ]]; then
   # Refresh only our repository's index (fast; leaves the OS's lists to unattended-upgrades).
-  if apt-get -qq -o Dir::Etc::SourceList="$SOURCES" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0 update; then
+  parts="$tmp/apt-sources"
+  mkdir -p "$parts"
+  ln -s "$SOURCES" "$parts/"
+  [[ -f "$BETA_SOURCES" ]] && ln -s "$BETA_SOURCES" "$parts/"
+  apt_ok=0
+  if apt-get -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts" -o APT::Get::List-Cleanup=0 update; then
+    apt_ok=1
+  elif [[ -f "$BETA_SOURCES" ]]; then
+    # The beta suite refused us (code removed?) or is unreachable: still get normal releases.
+    log "Beta builds aren't available to this node right now (was its beta code removed?); checking releases only"
+    rm -f "$parts/$(basename "$BETA_SOURCES")"
+    apt-get -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts" -o APT::Get::List-Cleanup=0 update && apt_ok=1
+  fi
+  if (( apt_ok )); then
     inst=$(pkg_installed && dpkg-query -W -f='${Version}' allstarvcr || true)
-    cand=$(apt-cache policy allstarvcr 2>/dev/null | awk '/Candidate:/ { print $2 }')
+    # The newest version in exactly the suites just refreshed (not an older beta list left from before).
+    cand=$(apt-cache -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts" policy allstarvcr 2>/dev/null | awk '/Candidate:/ { print $2 }')
     if [[ -n "$cand" && "$cand" != "(none)" ]] && { [[ -z "$inst" ]] || dpkg --compare-versions "$cand" gt "$inst"; }; then
       log "allstarVCR ${inst:-(installed by install.sh)} -> $cand"
       rm -rf "$PREFIX/app.prev-release"
       [[ -d "$APP" ]] && cp -a "$APP" "$PREFIX/app.prev-release"
       # postinst runs install.sh, which keeps .env/data and restarts the dashboard.
-      if DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold allstarvcr; then
+      if DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold "allstarvcr=$cand"; then
         release_changed=1
         changes+=("allstarVCR ${inst:-(install.sh)} -> $cand")
       else

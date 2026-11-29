@@ -7,13 +7,21 @@ https://apt.allstarvcr.com (any static web host works).
     python packaging/make-repo.py                                          # just re-sign / refresh
 
 Options: --repo DIR (default: repo/ next to this project), --gnupghome DIR (default
-~/.allstarvcr-signing, made by packaging/repo-key.sh), --notes "text" (shown in the dashboard).
+~/.allstarvcr-signing, made by packaging/repo-key.sh), --notes "text" (shown in the dashboard),
+--suite beta (a beta build: see below).
 
 Layout written (upload ALL of it, keeping old files in pool/ so nodes can still fetch them):
     pool/main/a/allstarvcr/allstarvcr_<ver>_all.deb
     dists/stable/{Release,InRelease,Release.gpg}
     dists/stable/main/binary-{all,amd64,arm64,armhf}/Packages{,.gz}
     allstarvcr-archive-keyring.{gpg,asc}, setup.sh, latest.json, index.html
+
+Beta builds (--suite beta) go to their own pool and suite, which the web server only serves to beta
+testers (a password per tester):
+    pool/beta/a/allstarvcr/allstarvcr_<ver>_all.deb
+    dists/beta/{Release,InRelease,Release.gpg} and dists/beta/main/binary-*/Packages{,.gz}
+    latest-beta.json (public: version and notes only, for the dashboard's notice)
+The stable suite, latest.json, the key, setup.sh and index.html are left alone then.
 
 Pure standard library + the gpg command, so it runs on Windows (Git Bash's gpg), macOS or Linux.
 """
@@ -34,8 +42,10 @@ from datetime import datetime, timezone
 HERE = os.path.dirname(os.path.abspath(__file__))
 ROOT = os.path.dirname(HERE)
 ARCHES = ["all", "amd64", "arm64", "armhf"]
-SUITE = "stable"
+SUITES = ("stable", "beta")
 COMPONENT = "main"
+# Where each suite's packages live (pool/beta is behind the beta testers' login on the web server).
+POOL = {"stable": ("pool", COMPONENT, "a", "allstarvcr"), "beta": ("pool", "beta", "a", "allstarvcr")}
 BASE_URL = "https://apt.allstarvcr.com"
 
 
@@ -159,10 +169,12 @@ def main():
     ap.add_argument("--repo", default=os.path.join(ROOT, "repo"))
     ap.add_argument("--gnupghome", default=os.environ.get("ALLSTARVCR_GNUPGHOME", os.path.expanduser("~/.allstarvcr-signing")))
     ap.add_argument("--notes", default="", help="release notes shown in the dashboard")
+    ap.add_argument("--suite", default="stable", choices=SUITES, help="stable (everyone) or beta (beta testers)")
     a = ap.parse_args()
+    SUITE = a.suite
 
     out = os.path.abspath(a.repo)
-    pool = os.path.join(out, "pool", COMPONENT, "a", "allstarvcr")
+    pool = os.path.join(out, *POOL[SUITE])
     os.makedirs(pool, exist_ok=True)
 
     listing = gpg(a.gnupghome, "--list-secret-keys", "--with-colons").decode()
@@ -195,8 +207,10 @@ def main():
         h = hashes(data)
         rel = os.path.relpath(p, out).replace(os.sep, "/")
         entries.append(f"{ctl}\nFilename: {rel}\nSize: {len(data)}\nMD5sum: {h['MD5Sum']}\nSHA256: {h['SHA256']}\n")
-    if not entries:
+    if not entries and SUITE != "beta":
         sys.exit("No packages in the pool yet. Pass a .deb built by packaging/build-deb.sh")
+    # An empty beta suite is fine (and signed like any other): testers' nodes can join before the
+    # first beta build without apt reporting a missing repository.
     packages = "\n".join(entries).encode()
 
     dist = os.path.join(out, "dists", SUITE)
@@ -218,7 +232,7 @@ def main():
         f"Date: {now}",
         f"Architectures: {' '.join(ARCHES)}",
         f"Components: {COMPONENT}",
-        "Description: allstarVCR dashboard for AllStarLink 3",
+        "Description: allstarVCR dashboard for AllStarLink 3" + (" (beta builds, for testers)" if SUITE == "beta" else ""),
     ]
     for algo in ("MD5Sum", "SHA256"):
         release.append(f"{algo}:")
@@ -229,10 +243,28 @@ def main():
     write(os.path.join(dist, "InRelease"), gpg(a.gnupghome, "--local-user", fpr, "--digest-algo", "SHA512", "--clearsign", inp=release_text))
     write(os.path.join(dist, "Release.gpg"), gpg(a.gnupghome, "--local-user", fpr, "--digest-algo", "SHA512", "--armor", "--detach-sign", inp=release_text))
 
+    latest = max(versions, key=__import__("functools").cmp_to_key(vcmp)) if versions else None
+    if SUITE == "beta":
+        if not latest:
+            print(f"Signed with {fpr}")
+            print(f"Empty beta suite ready in {out}.")
+            return
+        # Only the beta files: the dashboard's notice for testers. Stable stays exactly as it was.
+        prev = {}
+        try:
+            with open(os.path.join(out, "latest-beta.json")) as f:
+                prev = json.load(f)
+        except (OSError, ValueError):
+            pass
+        notes = a.notes or (prev.get("notes", "") if prev.get("version") == latest else "")
+        write(os.path.join(out, "latest-beta.json"), json.dumps({"version": latest, "published": now, "notes": notes, "beta": True}, indent=2) + "\n")
+        print(f"Signed with {fpr}")
+        print(f"Beta suite ready in {out} (latest beta allstarvcr {latest}).")
+        return
+
     # Public key, one-line setup script, version file for the dashboard's "Update available" notice.
     write(os.path.join(out, "allstarvcr-archive-keyring.gpg"), gpg(a.gnupghome, "--export", fpr))
     write(os.path.join(out, "allstarvcr-archive-keyring.asc"), gpg(a.gnupghome, "--armor", "--export", fpr))
-    latest = max(versions, key=__import__("functools").cmp_to_key(vcmp))
     prev = {}
     try:
         with open(os.path.join(out, "latest.json")) as f:

@@ -4,6 +4,7 @@ import { api } from '../lib/api';
 import { attempt } from '../lib/toast';
 import { fmtStamp, prefs, tz } from '../lib/ct';
 import Modal from './Modal.vue';
+import BetaPanel from './BetaPanel.vue';
 
 const props = defineProps({ variant: { type: String, default: 'footer' } }); // 'footer' | 'chip'
 const sys = ref(null);
@@ -88,6 +89,7 @@ const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped
           <div class="label">allstarVCR</div>
           <span class="font-mono text-zinc-200">{{ rel.current }}</span>
           <span v-if="rel.available" class="font-semibold text-sky-300">→ {{ rel.latest }} available</span>
+          <span v-if="rel.available && rel.beta" class="badge bg-violet-500/20 text-violet-200">beta</span>
           <span v-else-if="rel.latest" class="text-emerald-400">up to date</span>
           <button class="btn btn-ghost btn-xs ml-auto" @click="checkNow">Check now</button>
         </div>
@@ -106,6 +108,7 @@ const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped
           </span>
         </div>
       </section>
+      <BetaPanel @changed="checkNow" />
       <div v-if="sys.reboot" class="rounded-md border border-amber-600 bg-amber-950/40 p-3 text-amber-200">
         <div class="font-semibold">A reboot is needed to finish installing updates</div>
         <div v-if="sys.reboot.packages.length" class="mt-1 font-mono text-xs">{{ sys.reboot.packages.join(', ') }}</div>

@@ -147,6 +147,17 @@ class NodeManager {
     return this._request({ action: 'regmode', mode });
   }
 
+  /** Beta testing: the tester's code goes to the root helper once (request file, deleted first thing). */
+  betaJoin(code) {
+    code = String(code || '').trim().toLowerCase();
+    if (!/^[a-z0-9]{1,20}-[a-z2-9]{16}$/.test(code)) throw Object.assign(new Error("That doesn't look like a beta code. It looks like yourname-xxxxxxxxxxxxxxxx."), { status: 400 });
+    return this._request({ action: 'beta-join', code });
+  }
+
+  betaLeave() {
+    return this._request({ action: 'beta-leave' });
+  }
+
   /** What the helper last recorded (DATA_DIR/regmode.json), or null. */
   get regModeSaved() {
     try {
@@ -177,13 +188,18 @@ class NodeManager {
     }
     if (this.pending) throw Object.assign(new Error('Please wait: the last node change is still being made.'), { status: 409 });
     const r = { id: randomBytes(6).toString('hex'), ...req, at: new Date().toISOString() };
-    this.pending = { ...r, config64: undefined }; // the tunnel config (a private key) isn't kept around
+    this.pending = { ...r, config64: undefined, code: undefined }; // secrets (tunnel key, beta code) aren't kept around
     // Remember what was asked (never the password) so a dashboard restart can pick up the result.
     this.saved.inFlight = { id: r.id, action: r.action, number: r.number || '', at: r.at };
     this.store.save();
     if (this.cfg.ami?.mock) {
       // Development: pretend the helper ran.
       if (r.action.startsWith('wg-')) this._mockWg(r);
+      if (r.action.startsWith('beta-')) {
+        fs.mkdirSync(this.cfg.dataDir, { recursive: true });
+        const joined = r.action === 'beta-join';
+        fs.writeFileSync(path.join(this.cfg.dataDir, 'beta.json'), JSON.stringify({ joined, login: joined ? r.code.split('-')[0] : '', at: r.at }));
+      }
       if (r.action === 'regmode') {
         fs.mkdirSync(this.cfg.dataDir, { recursive: true });
         fs.writeFileSync(path.join(this.cfg.dataDir, 'regmode.json'), JSON.stringify({ mode: r.mode, at: r.at }));
@@ -210,7 +226,8 @@ class NodeManager {
     clearInterval(this.timer);
     // A restart takes a while (Asterisk comes back in ~10-30 s); adding a node is quick. The tunnel may
     // install WireGuard first, then waits up to ~1 minute for the server and the address check.
-    const limit = (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : 120) * 1000;
+    // Leaving beta may install the current release (a download plus the dashboard's reinstall).
+    const limit = (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : 120) * 1000;
     this.timer = setInterval(() => {
       let res = null;
       try {

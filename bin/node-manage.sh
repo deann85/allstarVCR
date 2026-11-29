@@ -12,7 +12,8 @@
 #     "sameAs": "<node>", "config64": "<base64>" }
 #   (wg-enable / wg-disable: the 44Net Connect tunnel, see bin/wg44.sh; config64 is the portal's
 #    WireGuard config with the private key filled in. regmode: "mode": "http" | "iax", how the
-#    nodes register with AllStarLink, see bin/asl-regmode.sh)   (add without a password: reuse that node's password; AllStarLink gives every
+#    nodes register with AllStarLink, see bin/asl-regmode.sh. beta-join: "code": a beta tester's
+#    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only)   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -37,7 +38,7 @@ rm -f "$REQUEST"
 mapfile -t f < <("$NODE_BIN" -e '
   let r = {};
   try { r = JSON.parse(process.argv[1]); } catch {}
-  for (const k of ["id", "action", "number", "password", "sameAs", "config64", "mode"]) console.log(String(r[k] ?? "").replace(/[\r\n]/g, ""));
+  for (const k of ["id", "action", "number", "password", "sameAs", "config64", "mode", "code"]) console.log(String(r[k] ?? "").replace(/[\r\n]/g, ""));
 ' "$req")
 id=${f[0]:-}
 action=${f[1]:-}
@@ -46,6 +47,7 @@ password=${f[3]:-}
 sameAs=${f[4]:-}
 config64=${f[5]:-}
 mode=${f[6]:-}
+code=${f[7]:-}
 unset req f
 
 # result <ok:true|false> <message>
@@ -63,7 +65,72 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave) ;; *) fail "Unknown request \"$action\"" ;; esac
+
+# ---------------------------------------------------------------- beta testing (apt.allstarvcr.com)
+# Beta builds live in the repository's "beta" suite, which the server only serves to testers (one
+# code each, ./beta-tester.sh on the server). Joining adds that suite next to the normal one, so the
+# node installs whichever is newer: betas, and the next real release once it's out. The code is kept
+# only in a root-only apt login file; the dashboard never sees it again.
+APT_HOST=apt.allstarvcr.com
+STABLE_SOURCES=/etc/apt/sources.list.d/allstarvcr.sources
+BETA_SOURCES=/etc/apt/sources.list.d/allstarvcr-beta.sources
+BETA_AUTH=/etc/apt/auth.conf.d/allstarvcr-beta.conf
+# Records the beta state for the dashboard (DATA_DIR/beta.json: no code in it).
+save_beta() {
+  printf '{"joined":%s,"login":"%s","at":"%s"}\n' "$1" "$2" "$(date -u +%FT%TZ)" >"$PREFIX/data/beta.json"
+  chown "$RUN_USER:$RUN_USER" "$PREFIX/data/beta.json" 2>/dev/null || true
+}
+if [[ "$action" == beta-join ]]; then
+  [[ "$code" =~ ^([a-z0-9]{1,20})-([a-z2-9]{16})$ ]] || fail "That doesn't look like a beta code. It looks like yourname-xxxxxxxxxxxxxxxx."
+  login=${BASH_REMATCH[1]}
+  secret=${BASH_REMATCH[2]}
+  [[ -f "$STABLE_SOURCES" ]] || fail "Turn on allstarVCR updates first: on the node run  curl -fsSL https://$APT_HOST/setup.sh | sudo bash"
+  # Check the code with the server. The login goes to curl in a root-only file, never on a command line.
+  netrc=$(mktemp)
+  chmod 600 "$netrc"
+  printf 'machine %s login %s password %s\n' "$APT_HOST" "$login" "$secret" >"$netrc"
+  http=$(curl -sS -o /dev/null -w '%{http_code}' --max-time 20 --netrc-file "$netrc" "https://$APT_HOST/dists/beta/InRelease" 2>/dev/null || true)
+  rm -f "$netrc"
+  case "$http" in
+    200 | 404) ;; # 404: the code is good, there's just no beta build published yet
+    401 | 403) fail "That beta code wasn't accepted. Check it, or ask for a new one." ;;
+    *) fail "Could not reach $APT_HOST to check the code (HTTP ${http:-none}). Try again in a few minutes." ;;
+  esac
+  install -d -m 755 /etc/apt/auth.conf.d
+  (
+    umask 077
+    printf 'machine %s/dists/beta\nlogin %s\npassword %s\nmachine %s/pool/beta\nlogin %s\npassword %s\n' \
+      "$APT_HOST" "$login" "$secret" "$APT_HOST" "$login" "$secret" >"$BETA_AUTH"
+  )
+  chmod 600 "$BETA_AUTH"
+  printf 'Types: deb\nURIs: https://%s\nSuites: beta\nComponents: main\nSigned-By: /usr/share/keyrings/allstarvcr-archive-keyring.gpg\n' "$APT_HOST" >"$BETA_SOURCES"
+  chmod 644 "$BETA_SOURCES"
+  save_beta true "$login"
+  unset secret code
+  # The newest beta (if any) installs right away: the updater checks both suites and health-checks.
+  touch "$PREFIX/data/update-request" && chown "$RUN_USER:$RUN_USER" "$PREFIX/data/update-request" 2>/dev/null || true
+  result true "Beta testing is on for $login. The newest beta build installs in a minute or two if there is one (the dashboard restarts)."
+  exit 0
+fi
+if [[ "$action" == beta-leave ]]; then
+  rm -f "$BETA_SOURCES" "$BETA_AUTH"
+  save_beta false ""
+  inst=$(dpkg-query -W -f='${Version}' allstarvcr 2>/dev/null || true)
+  if [[ "$inst" != *+beta* ]]; then
+    result true "Left beta testing. You're on allstarVCR ${inst:-?}; updates are normal releases only from now on."
+    exit 0
+  fi
+  # On a beta: back to the newest release now (apt doesn't go down a version by itself).
+  apt-get -qq -o Dir::Etc::SourceList="$STABLE_SOURCES" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0 update 2>/dev/null || true
+  rel=$(apt-cache madison allstarvcr 2>/dev/null | awk -F'|' -v h="$APT_HOST" '$3 ~ h { gsub(/ /, "", $2); if ($2 !~ /\+beta/) { print $2; exit } }')
+  [[ -n "$rel" ]] || fail "Left beta testing, but the current release couldn't be found to go back to: it will come with the next update."
+  if DEBIAN_FRONTEND=noninteractive apt-get install -y -q --allow-downgrades -o Dpkg::Options::=--force-confold "allstarvcr=$rel" >/dev/null 2>&1; then
+    result true "Left beta testing: back on allstarVCR $rel."
+    exit 0
+  fi
+  fail "Left beta testing, but going back to allstarVCR $rel failed (still on $inst). Run: sudo apt install --allow-downgrades allstarvcr=$rel"
+fi
 if [[ "$action" == add || "$action" == remove ]]; then
   [[ "$number" =~ ^[1-9][0-9]{3,6}$ ]] || fail "The node number should be 4 to 7 digits."
 fi

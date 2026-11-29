@@ -60,8 +60,21 @@ class ReleaseCheck {
     return path.join(this.cfg.dataDir, 'update-request');
   }
 
+  /** Beta testing (DATA_DIR/beta.json, written by the root helper): { joined, login } or null. */
+  get beta() {
+    try {
+      const b = JSON.parse(fs.readFileSync(path.join(this.cfg.dataDir, 'beta.json'), 'utf8'));
+      return b && b.joined ? { joined: true, login: String(b.login || '') } : null;
+    } catch {
+      return null;
+    }
+  }
+
   get info() {
-    const l = this.latest;
+    // Beta testers: the newer of the release and the latest beta build.
+    let l = this.latest;
+    const b = this.latestBeta;
+    if (this.beta && b?.version && (!l?.version || compareVersions(b.version, l.version) > 0)) l = { ...l, ...b, beta: true };
     return {
       current: this.cfg.version,
       latest: l?.version || null,
@@ -74,6 +87,7 @@ class ReleaseCheck {
       // A parked source counts: Update now runs the updater, which turns it on once the repository answers.
       repoConfigured: fs.existsSync(this.sourcesFile) || fs.existsSync(this.parkedFile),
       requested: fs.existsSync(this.requestFile),
+      beta: Boolean(l?.beta),
     };
   }
 
@@ -87,6 +101,21 @@ class ReleaseCheck {
       this.latest = { version: j.version, notes: String(j.notes || '').slice(0, 2000), published: j.published || null, checkedAt: new Date().toISOString() };
     } catch (e) {
       this.latest = { ...(this.latest || {}), error: `Could not check ${url}: ${e.message}`, checkedAt: new Date().toISOString() };
+    }
+    if (this.beta) {
+      // Version and notes only: public, no tester code needed (the packages themselves are protected).
+      try {
+        const r = await this.fetch(url.replace(/latest\.json$/, 'latest-beta.json'), {
+          signal: AbortSignal.timeout(10e3),
+          headers: { 'User-Agent': `allstarVCR/${this.cfg.version}` },
+        });
+        const j = r.ok ? await r.json() : null;
+        this.latestBeta = j && /^[0-9][0-9A-Za-z.+~:-]*$/.test(String(j.version || '')) ? { version: j.version, notes: String(j.notes || '').slice(0, 2000), published: j.published || null } : null;
+      } catch {
+        this.latestBeta = null;
+      }
+    } else {
+      this.latestBeta = null;
     }
     return this.info;
   }
