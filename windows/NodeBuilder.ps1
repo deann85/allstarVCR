@@ -391,16 +391,18 @@ function New-NodeTls([string]$HostName, [switch]$KeepCa) {
   return $r
 }
 
-# Trusts the node's CA on this PC (Local Machine > Trusted Root; needs administrator). Replaces an
-# older allstarVCR CA for the same name (a card rewritten for the same hostname).
+# Trusts the node's CA on this PC (Local Machine > Trusted Root; needs administrator). Earlier CAs for
+# the same name (cards written before for the same hostname) are kept, so a Pi still running an older
+# card keeps working without a browser warning; each is valid only for that one name. Only the 4 most
+# recent earlier ones are kept, so rewriting a card many times doesn't pile them up.
 function Install-NodeCa($CaPublic, [string]$Fqdn) {
   $X = 'System.Security.Cryptography.X509Certificates'
   $store = New-Object "$X.X509Store"([System.Security.Cryptography.X509Certificates.StoreName]::Root, [System.Security.Cryptography.X509Certificates.StoreLocation]::LocalMachine)
   $store.Open([System.Security.Cryptography.X509Certificates.OpenFlags]::ReadWrite)
   try {
-    foreach ($c in @($store.Certificates)) {
-      if ($c.Subject -eq $CaPublic.Subject -and $c.Thumbprint -ne $CaPublic.Thumbprint) { $store.Remove($c) }
-    }
+    $older = @($store.Certificates | Where-Object { $_.Subject -eq $CaPublic.Subject -and $_.Thumbprint -ne $CaPublic.Thumbprint } |
+        Sort-Object NotBefore -Descending)
+    if ($older.Count -gt 4) { foreach ($c in $older[4..($older.Count - 1)]) { $store.Remove($c) } }
     try { $CaPublic.FriendlyName = "allstarVCR $Fqdn" } catch { }
     $store.Add($CaPublic)
   } finally { $store.Close() }
