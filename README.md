@@ -401,8 +401,13 @@ reminders, club bulletins. There are three ways to add one:
   welcome, "net starts in 15 minutes", a weekly net reminder, "please pause between transmissions",
   a weather net, a club meeting, a drill and an end-of-net thank-you. Fill in your call sign, node
   and net, and pick a voice. Call signs are read letter by letter and node numbers digit by digit.
-  Besides the bundled voice, about a dozen free Piper voices (male and female, US and British) can
-  be downloaded from the page, about 63 MB each, each checked against a pinned checksum.
+  Besides the bundled voice, 160 free Piper voices in 44 languages (37 in English, male and
+  female, US and British) can be downloaded from the page, 60-140 MB each, each checked against
+  the SHA-256 of a pinned revision of the Piper voice collection. Multi-speaker voices let you
+  pick a speaker (one has 109 British speakers, another over 2,000 American ones), and
+  **Try this voice** plays a short sample before anything is saved. The collection is pinned to
+  October 2026: voices retrained after that use speech sounds that the Piper in `asl3-tts` can't
+  produce.
 - **Record it** with your computer's or phone's microphone (the dashboard must be opened over https).
 - **Import a file**: WAV, MP3, OGG, M4A, FLAC, or Asterisk `.ulaw` / `.gsm`, up to 10 minutes.
 
@@ -612,10 +617,10 @@ For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01
 | GET | `/api/recordings` · POST `/api/recordings/start` · `/api/recordings/:id/stop` | |
 | PUT/DELETE | `/api/recordings/:id` · GET `/api/recordings/:id/audio` · PUT `/api/recordings-settings` | |
 | GET | `/api/announcements` · `/api/announcements/scripts` · `/api/announcements/:id/audio` | library · example scripts · WAV |
-| POST | `/api/announcements?title=&name=&source=` (audio body) · `/api/announcements/tts` `{title, text, voice, speed}` | add from audio · speak text |
+| POST | `/api/announcements?title=&name=&source=` (audio body) · `/api/announcements/tts` `{title, text, voice, speaker, speed}` | add from audio · speak text |
 | PUT/DELETE | `/api/announcements/:id` `{title, description}` | |
 | POST | `/api/announcements/:id/play` `{node, mode, wait}` | `mode`: `local` \| `global` |
-| GET | `/api/tts` · POST `/api/tts/install` · POST/DELETE `/api/tts/voices/:id` | text to speech status · install · voices |
+| GET | `/api/tts` · POST `/api/tts/install` · POST/DELETE `/api/tts/voices/:id` · POST `/api/tts/preview` `{voice, speaker, speed, text}` | text to speech status · install · voices · a sample (WAV, not saved) |
 | CRUD | `/api/announceSchedules` · POST `/api/announceSchedules/:id/run` | announcement schedules · play now |
 | GET | `/api/calendar?days=7` | sessions over the next N days |
 | GET/PUT | `/api/widget` · GET `/api/widget/render` | public widget settings · preview |
