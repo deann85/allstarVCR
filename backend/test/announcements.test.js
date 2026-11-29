@@ -59,7 +59,9 @@ test('text is made speakable: call signs spelled, node numbers digit by digit, s
   assert.throws(() => speakable('x'.repeat(4001)), /too long/);
   assert.strictEqual(fillScript('This is {CALL}, node {NODE}. {NET}', { CALL: 'N0CALL', NODE: '123456' }), 'This is N0CALL, node 123456. {NET}');
   for (const s of SCRIPTS) assert.ok(s.text.includes('{CALL}') || s.text.includes('{NODE}'), s.id);
-  assert.ok(VOICES.every((v) => /^[0-9a-f]{32}$/.test(v.md5)));
+  assert.ok(VOICES.every((v) => /^[0-9a-f]{64}$/.test(v.sha256)));
+  assert.ok(VOICES.filter((v) => v.lang.startsWith('en_')).length >= 35);
+  assert.strictEqual(VOICES.find((v) => v.id === 'en_GB-vctk-medium').speakers.length, 109);
 });
 
 test('imported audio is converted to 8 kHz 16-bit mono WAV, normalized to -3 dBFS', { skip: !hasSox }, async () => {
@@ -113,6 +115,20 @@ test('text to speech runs Piper with the voice, then the same conversion', { ski
   assert.strictEqual(item.text, 'This is KO4DDG.');
   assert.match(fs.readFileSync(log, 'utf8'), /--model \S+en_US-amy-low\.onnx .*--length_scale 1\.11/);
   assert.strictEqual(fs.readFileSync(`${log}.in`, 'utf8'), 'This is K O 4 D D G.');
+  // A multi-speaker voice: the speaker index goes to Piper, and is checked against the model.
+  fs.writeFileSync(path.join(dataDir, 'sys', 'en_GB-vctk-medium.onnx'), 'x');
+  fs.writeFileSync(path.join(dataDir, 'sys', 'en_GB-vctk-medium.onnx.json'), '{}');
+  const multi = await a.tts({ text: 'Hello there.', voice: 'en_GB-vctk-medium', speaker: 12 });
+  assert.match(fs.readFileSync(log, 'utf8'), /--speaker 12/);
+  assert.strictEqual(multi.speaker, 12);
+  assert.ok(multi.speakerName);
+  await assert.rejects(a.tts({ text: 'Hi', voice: 'en_GB-vctk-medium', speaker: 109 }), /Speaker must be 0 to 108/);
+  // A sample is returned, not kept.
+  const before = a.list.length;
+  const wav = await a.preview({ voice: 'en_US-amy-low', text: 'Testing.' });
+  assert.strictEqual(wav.toString('ascii', 0, 4), 'RIFF');
+  assert.strictEqual(a.list.length, before);
+  await assert.rejects(a.preview({ voice: 'en_US-amy-low', text: 'x'.repeat(301) }), /up to 300/);
   await assert.rejects(a.tts({ text: 'Hi', voice: 'en_US-john-medium' }), /not installed/);
   await assert.rejects(a.tts({ text: 'Hi', voice: '../../etc/passwd' }), /not installed/);
   assert.ok(a.voices().voices.find((v) => v.id === 'en_US-amy-low').installed);

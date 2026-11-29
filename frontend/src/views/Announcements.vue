@@ -63,6 +63,7 @@ const f = reactive({
   text: '',
   voice: localStorage.getItem('annVoice') || 'en_US-amy-low',
   speed: 1,
+  speaker: Number(localStorage.getItem('annSpeaker') || 0),
   script: '',
 });
 const fields = reactive({ CALL: '', NODE: '', NET: '', DAY: '', TIME: '', CLUB: '' });
@@ -77,7 +78,64 @@ watch(
 watch(installedVoices, (list) => {
   if (list.length && !list.some((v) => v.id === f.voice)) f.voice = list[0].id;
 });
-watch(() => f.voice, (v) => localStorage.setItem('annVoice', v));
+watch(() => f.voice, (v, old) => {
+  localStorage.setItem('annVoice', v);
+  if (old) f.speaker = 0;
+});
+watch(() => f.speaker, (n) => localStorage.setItem('annSpeaker', String(n)));
+const voiceInfo = computed(() => (tts.value?.voices || []).find((v) => v.id === f.voice) || null);
+const speakers = computed(() => voiceInfo.value?.speakers || null);
+const voiceTag = (v) => [v.gender, v.quality && v.quality !== 'medium' ? `${v.quality.replace('x_', 'extra ')} quality` : '', v.speakers ? `${v.speakers.length} speakers` : ''].filter(Boolean).join(', ');
+// Installed voices grouped by language for the picker.
+const installedGroups = computed(() => {
+  const g = new Map();
+  for (const v of installedVoices.value) {
+    if (!g.has(v.language)) g.set(v.language, []);
+    g.get(v.language).push(v);
+  }
+  return [...g];
+});
+
+// Try it: a short sample of the chosen voice, not saved.
+const trying = ref(false);
+let sample = null;
+async function tryVoice() {
+  const first = (fill(f.text).replace(/\{[A-Z]+\}/g, '').match(/^[^.!?]*[.!?]?/)?.[0] || '').trim().slice(0, 280);
+  trying.value = true;
+  try {
+    const res = await fetch('/api/tts/preview', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ voice: f.voice, speaker: speakers.value ? Number(f.speaker) : undefined, speed: Number(f.speed), text: first }),
+    });
+    if (!res.ok) throw new Error((await res.json().catch(() => null))?.error || `${res.status} ${res.statusText}`);
+    if (sample) URL.revokeObjectURL(sample.src);
+    sample = new Audio(URL.createObjectURL(await res.blob()));
+    await sample.play();
+  } catch (e) {
+    toast(e.message, 'error', 7000);
+  } finally {
+    trying.value = false;
+  }
+}
+
+// The voice browser: every Piper voice, filtered by language.
+const langFilter = ref('English');
+const voiceSearch = ref('');
+const languages = computed(() => {
+  const c = new Map();
+  for (const v of tts.value?.voices || []) {
+    const l = v.language.split(' (')[0];
+    c.set(l, (c.get(l) || 0) + 1);
+  }
+  return [...c].sort((a, b) => (a[0] === 'English' ? -1 : b[0] === 'English' ? 1 : a[0].localeCompare(b[0])));
+});
+const browse = computed(() => {
+  const q = voiceSearch.value.trim().toLowerCase();
+  return (tts.value?.voices || [])
+    .filter((v) => (langFilter.value === 'all' || v.language.split(' (')[0] === langFilter.value) && (!q || `${v.label} ${v.language} ${v.gender}`.toLowerCase().includes(q)))
+    .sort((a, b) => Number(b.installed) - Number(a.installed) || a.language.localeCompare(b.language) || a.label.localeCompare(b.label));
+});
 const FIELD_LABELS = { CALL: 'Call sign', NODE: 'Node', NET: 'Net name', DAY: 'Day', TIME: 'Time', CLUB: 'Club' };
 const usedFields = computed(() => Object.keys(FIELD_LABELS).filter((k) => f.text.includes(`{${k}}`)));
 const fill = (text) => text.replace(/\{([A-Z]+)\}/g, (m, k) => fields[k] || m);
@@ -92,7 +150,7 @@ const missing = computed(() => (fill(f.text).match(/\{[A-Z]+\}/g) || []).map((m)
 async function speak() {
   busy.value = true;
   const r = await attempt(
-    () => api.post('/announcements/tts', { title: f.title, text: fill(f.text), voice: f.voice, speed: Number(f.speed) }),
+    () => api.post('/announcements/tts', { title: f.title, text: fill(f.text), voice: f.voice, speaker: speakers.value ? Number(f.speaker) : undefined, speed: Number(f.speed) }),
     'Announcement created'
   );
   busy.value = false;
@@ -277,9 +335,25 @@ function remove(a) {
             <label class="block">
               <span class="label">Voice</span>
               <select v-model="f.voice" class="input mt-1">
-                <option v-for="v in installedVoices" :key="v.id" :value="v.id">{{ v.label }}{{ v.accent ? ` (${v.accent}${v.gender ? `, ${v.gender}` : ''})` : '' }}</option>
+                <optgroup v-for="[lang, list] in installedGroups" :key="lang" :label="lang">
+                  <option v-for="v in list" :key="v.id" :value="v.id">{{ v.label }}{{ voiceTag(v) ? ` (${voiceTag(v)})` : '' }}</option>
+                </optgroup>
               </select>
             </label>
+          </div>
+          <div class="flex flex-wrap items-end gap-3">
+            <label v-if="speakers" class="block">
+              <span class="label">Speaker ({{ speakers.length }} in this voice)</span>
+              <div class="mt-1 flex gap-1">
+                <select v-model.number="f.speaker" class="input w-auto">
+                  <option v-for="(name, i) in speakers" :key="i" :value="i">#{{ i + 1 }} · {{ name }}</option>
+                </select>
+                <button type="button" class="btn btn-ghost" title="Pick a speaker at random" @click="f.speaker = Math.floor(Math.random() * speakers.length)">Random</button>
+              </div>
+            </label>
+            <button type="button" class="btn" :disabled="trying || busy" title="Hear the first sentence in this voice (not saved)" @click="tryVoice">
+              {{ trying ? 'Speaking…' : '▶ Try this voice' }}
+            </button>
           </div>
 
           <div v-if="usedFields.length" class="grid gap-2 sm:grid-cols-3">
@@ -315,12 +389,24 @@ function remove(a) {
             <button class="btn btn-ghost btn-xs" :aria-expanded="showVoices" @click="showVoices = !showVoices">{{ showVoices ? '▾' : '▸' }} More voices</button>
             <div v-if="showVoices" class="mt-2 space-y-1">
               <p class="text-xs text-zinc-500">
-                Free voices from the Piper project, downloaded to the node (about 63 MB each).
-                <a :href="tts.samplesUrl" target="_blank" rel="noopener" class="text-amber-400 hover:underline">Hear samples of every voice</a>.
+                {{ tts.voices.length }} free voices from the Piper project in {{ languages.length }} languages, downloaded to the node.
+                After a download, pick it above and use Try this voice.
+                <a :href="tts.samplesUrl" target="_blank" rel="noopener" class="text-amber-400 hover:underline">Hear samples before downloading</a>.
+                “High quality” voices sound a little better but are larger and slower on a Pi Zero.
               </p>
-              <ul class="divide-y divide-zinc-800/80 text-sm">
-                <li v-for="v in tts.voices" :key="v.id" class="flex flex-wrap items-center gap-3 py-1.5">
-                  <span class="min-w-[10rem] flex-1 text-zinc-200">{{ v.label }} <span class="text-xs text-zinc-500">{{ v.accent }}{{ v.gender ? ` · ${v.gender}` : '' }}</span></span>
+              <div class="flex flex-wrap gap-2">
+                <select v-model="langFilter" class="input w-auto">
+                  <option v-for="[l, n] in languages" :key="l" :value="l">{{ l }} ({{ n }})</option>
+                  <option value="all">All languages</option>
+                </select>
+                <input v-model="voiceSearch" class="input w-48" placeholder="Search voices" />
+              </div>
+              <ul class="max-h-96 divide-y divide-zinc-800/80 overflow-y-auto text-sm">
+                <li v-for="v in browse" :key="v.id" class="flex flex-wrap items-center gap-3 py-1.5">
+                  <span class="min-w-[10rem] flex-1 text-zinc-200">
+                    {{ v.label }}
+                    <span class="text-xs text-zinc-500">{{ v.language }}{{ voiceTag(v) ? ` · ${voiceTag(v)}` : '' }}{{ v.sizeMB ? ` · ${v.sizeMB} MB` : '' }}</span>
+                  </span>
                   <template v-if="v.download && !v.download.error">
                     <span class="h-1.5 w-32 overflow-hidden rounded bg-zinc-800"><span class="block h-full bg-amber-500" :style="{ width: `${pct(v.download)}%` }"></span></span>
                     <span class="font-mono text-xs text-zinc-400">{{ pct(v.download) }}%</span>

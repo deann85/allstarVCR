@@ -46,25 +46,15 @@ const EFFECTS = [
 const RAW_TYPES = { ulaw: ['-t', 'ul', '-r', '8000', '-c', '1'], ul: ['-t', 'ul', '-r', '8000', '-c', '1'], gsm: ['-t', 'gsm', '-r', '8000', '-c', '1'] };
 
 /**
- * Voices offered for download (the Piper voice collection, pinned to one revision so the checksums
- * hold). en_US-amy-low comes with asl3-tts. `sample` is a short line to try a voice with.
+ * Voices offered for download: the whole Piper voice collection (piper-voices.json, generated from
+ * its voices.json), pinned to one revision so the checksums hold. en_US-amy-low comes with
+ * asl3-tts. Multi-speaker models list their speakers (Piper's --speaker is the index).
  */
-const VOICE_REV = '7d1912925c997866f80a3948d2122926c87a6058';
-const VOICE_BASE = `https://huggingface.co/rhasspy/piper-voices/resolve/${VOICE_REV}`;
-const VOICES = [
-  { id: 'en_US-amy-low', label: 'Amy', accent: 'US', gender: 'female', mb: 63, path: 'en/en_US/amy/low', md5: '3c3f6a6ec605f3a59763256d3b2db012', bundled: true },
-  { id: 'en_US-john-medium', label: 'John', accent: 'US', gender: 'male', mb: 64, path: 'en/en_US/john/medium', md5: '70480857f21f2560f3a232722023b36d' },
-  { id: 'en_US-norman-medium', label: 'Norman', accent: 'US', gender: 'male', mb: 64, path: 'en/en_US/norman/medium', md5: '829cea515dc724d694b83b71e8083f9f' },
-  { id: 'en_US-ryan-medium', label: 'Ryan', accent: 'US', gender: 'male', mb: 63, path: 'en/en_US/ryan/medium', md5: '6431a4a167687c60044d9768a47befa3' },
-  { id: 'en_US-joe-medium', label: 'Joe', accent: 'US', gender: 'male', mb: 63, path: 'en/en_US/joe/medium', md5: '8dd388e2a102cbde27ca3fba4e78f488' },
-  { id: 'en_US-bryce-medium', label: 'Bryce', accent: 'US', gender: 'male', mb: 64, path: 'en/en_US/bryce/medium', md5: 'a8482817c3bdc3d20121a0e31bfa9809' },
-  { id: 'en_US-hfc_male-medium', label: 'HFC Male', accent: 'US', gender: 'male', mb: 63, path: 'en/en_US/hfc_male/medium', md5: 'cd2fda1933f0653d3ddc85e5f30ebdd2' },
-  { id: 'en_GB-alan-medium', label: 'Alan', accent: 'British', gender: 'male', mb: 63, path: 'en/en_GB/alan/medium', md5: '8f6b35eeb8ef6269021c6cb6d2414c9b' },
-  { id: 'en_GB-northern_english_male-medium', label: 'Northern English Male', accent: 'British', gender: 'male', mb: 63, path: 'en/en_GB/northern_english_male/medium', md5: '5152be2967f911533402a4e24e85e9c4' },
-  { id: 'en_US-lessac-medium', label: 'Lessac', accent: 'US', gender: 'female', mb: 63, path: 'en/en_US/lessac/medium', md5: '2fc642b535197b6305c7c8f92dc8b24f' },
-  { id: 'en_US-kristin-medium', label: 'Kristin', accent: 'US', gender: 'female', mb: 64, path: 'en/en_US/kristin/medium', md5: '5fed42d2296baca042e2bf74785db725' },
-  { id: 'en_US-hfc_female-medium', label: 'HFC Female', accent: 'US', gender: 'female', mb: 63, path: 'en/en_US/hfc_female/medium', md5: 'b05125d42b399788c6365fb46a6f7a09' },
-];
+const CATALOG = require('./piper-voices.json');
+const VOICE_BASE = `https://huggingface.co/rhasspy/piper-voices/resolve/${CATALOG.revision}`;
+const VOICE_ID = /^[a-z]{2,3}_[A-Z]{2}-[a-z0-9_]+-(x_low|low|medium|high)$/;
+const VOICES = CATALOG.voices.filter((v) => VOICE_ID.test(v.id)).map((v) => (v.id === 'en_US-amy-low' ? { ...v, bundled: true } : v));
+const PREVIEW_MAX = 300;
 const SAMPLES_URL = 'https://rhasspy.github.io/piper-samples/';
 
 // Folders where asl3-tts keeps its voices (the bundled one, and voices added by hand for asl-tts).
@@ -343,37 +333,81 @@ class Announcements extends EventEmitter {
   }
 
   /** Renders text with Piper and stores it. Queued: one at a time. */
-  tts({ title, description, text, voice, speed } = {}) {
-    const job = this.ttsChain.then(() => this._tts({ title, description, text, voice, speed }));
+  tts(req = {}) {
+    return this._queue(() => this._tts(req));
+  }
+
+  /** A short sample of a voice, not stored: resolves to the WAV bytes. */
+  async preview(req = {}) {
+    const text = String(req.text ?? '').trim() || 'This is a test of the announcement voice.';
+    if (text.length > PREVIEW_MAX) throw bad(`A sample can be up to ${PREVIEW_MAX} characters`);
+    return this._queue(async () => {
+      const out = this._tmp('wav');
+      let raw;
+      try {
+        raw = await this._render({ ...req, text });
+        await this.convert(raw, 'wav', out);
+        return fs.readFileSync(out);
+      } finally {
+        if (raw) fs.rmSync(raw, { force: true });
+        fs.rmSync(out, { force: true });
+      }
+    });
+  }
+
+  _queue(fn) {
+    const job = this.ttsChain.then(fn);
     this.ttsChain = job.catch(() => {});
     return job;
   }
 
-  async _tts({ title, description, text, voice, speed }) {
+  /** Checks a text-to-speech request; returns { said, model, voice, speaker, rate }. */
+  _ttsArgs({ text, voice, speaker, speed }) {
     if (!this.ttsInstalled()) throw new HttpError(409, 'Text to speech is not installed yet');
     const said = speakable(text);
-    const model = this.voicePath(voice || 'en_US-amy-low');
+    voice = String(voice || 'en_US-amy-low');
+    const model = this.voicePath(voice);
     if (!model) throw bad('That voice is not installed');
     const rate = Number(speed) || 1;
     if (rate < 0.7 || rate > 1.3) throw bad('Speed must be between 0.7 and 1.3');
-    const meta = this._meta({ title, description });
-    if (!meta.title) meta.title = said.slice(0, 50);
+    const count = VOICES.find((v) => v.id === voice)?.speakers?.length || 0;
+    let spk = null;
+    if (count) {
+      spk = Number(speaker ?? 0);
+      if (!Number.isInteger(spk) || spk < 0 || spk >= count) throw bad(`Speaker must be 0 to ${count - 1} for this voice`);
+    }
+    return { said, model, voice, speaker: spk, rate };
+  }
+
+  /** Runs Piper; resolves to the path of its raw WAV (the caller deletes it). */
+  async _render(req) {
+    const { said, model, speaker, rate } = this._ttsArgs(req);
     const raw = this._tmp('wav');
-    const out = this._tmp('wav');
     try {
-      try {
-        // length_scale > 1 is slower speech, so it's the inverse of "speed".
-        await run(this.piperBin, ['--quiet', '--model', model, '--output_file', raw, '--length_scale', (1 / rate).toFixed(2), '--sentence_silence', '0.35', ...this._espeakArgs()], {
-          input: said,
-          timeout: 10 * 60e3,
-        });
-      } catch (e) {
-        throw new HttpError(500, `Text to speech failed: ${e.message}`);
-      }
-      const secs = await this.convert(raw, 'wav', out);
-      return await this._keep(out, secs, { ...meta, source: 'tts', voice: path.basename(model, '.onnx'), text: String(text).trim().slice(0, MAX_TEXT), speed: rate });
-    } finally {
+      // length_scale > 1 is slower speech, so it's the inverse of "speed".
+      const args = ['--quiet', '--model', model, '--output_file', raw, '--length_scale', (1 / rate).toFixed(2), '--sentence_silence', '0.35'];
+      if (speaker !== null) args.push('--speaker', String(speaker));
+      await run(this.piperBin, [...args, ...this._espeakArgs()], { input: said, timeout: 10 * 60e3 });
+      return raw;
+    } catch (e) {
       fs.rmSync(raw, { force: true });
+      throw new HttpError(500, `Text to speech failed: ${e.message}`);
+    }
+  }
+
+  async _tts(req) {
+    const { said, voice, speaker, rate } = this._ttsArgs(req);
+    const meta = this._meta(req);
+    if (!meta.title) meta.title = said.slice(0, 50);
+    const out = this._tmp('wav');
+    let raw;
+    try {
+      raw = await this._render(req);
+      const secs = await this.convert(raw, 'wav', out);
+      const extra = speaker !== null ? { speaker, speakerName: VOICES.find((v) => v.id === voice).speakers[speaker] } : {};
+      return await this._keep(out, secs, { ...meta, source: 'tts', voice, ...extra, text: String(req.text).trim().slice(0, MAX_TEXT), speed: rate });
+    } finally {
+      if (raw) fs.rmSync(raw, { force: true });
       fs.rmSync(out, { force: true });
     }
   }
@@ -382,7 +416,7 @@ class Announcements extends EventEmitter {
 
   /** The .onnx file for a voice id, from this app's voices or asl3-tts's, or null. */
   voicePath(id) {
-    if (!/^[a-z]{2}_[A-Z]{2}-[a-z0-9_]+-(x_low|low|medium|high)$/.test(String(id))) return null;
+    if (!VOICE_ID.test(String(id))) return null;
     for (const d of [this.voicesDir, ...(this.cfg.systemVoiceDirs || SYSTEM_VOICE_DIRS)]) {
       const p = path.join(d, `${id}.onnx`);
       if (fs.existsSync(p) && fs.existsSync(`${p}.json`)) return p;
@@ -394,8 +428,11 @@ class Announcements extends EventEmitter {
     const known = VOICES.map((v) => ({
       id: v.id,
       label: v.label,
-      accent: v.accent,
-      gender: v.gender,
+      lang: v.lang,
+      language: v.language,
+      quality: v.quality,
+      gender: v.gender || '',
+      speakers: v.speakers || null,
       sizeMB: v.mb,
       installed: Boolean(this.voicePath(v.id)),
       removable: fs.existsSync(path.join(this.voicesDir, `${v.id}.onnx`)),
@@ -413,7 +450,7 @@ class Announcements extends EventEmitter {
       for (const f of files) {
         const id = f.replace(/\.onnx$/, '');
         if (f.endsWith('.onnx') && !known.some((k) => k.id === id) && !extra.some((k) => k.id === id) && this.voicePath(id)) {
-          extra.push({ id, label: id, accent: '', gender: '', sizeMB: null, installed: true, removable: false, download: null });
+          extra.push({ id, label: id, lang: id.split('-')[0], language: 'Added by hand', quality: '', gender: '', speakers: null, sizeMB: null, installed: true, removable: false, download: null });
         }
       }
     }
@@ -439,19 +476,19 @@ class Announcements extends EventEmitter {
 
   async _download(v, state) {
     const base = path.join(this.voicesDir, v.id);
-    const fetchTo = async (url, file, md5) => {
+    const fetchTo = async (url, file, sha256) => {
       const res = await (this.cfg.fetch || fetch)(url, { redirect: 'follow' });
       if (!res.ok) throw new Error(`Download failed (${res.status})`);
       const total = Number(res.headers.get('content-length')) || 0;
-      if (md5 && total) state.total = total;
-      const hash = crypto.createHash('md5');
+      if (sha256 && total) state.total = total;
+      const hash = crypto.createHash('sha256');
       const tmp = `${file}.part`;
       const fd = fs.openSync(tmp, 'w');
       try {
         for await (const chunk of res.body) {
           hash.update(chunk);
           fs.writeSync(fd, chunk);
-          if (md5) {
+          if (sha256) {
             state.received += chunk.length;
             if (state.received - (state.lastEmit || 0) > 2e6) {
               state.lastEmit = state.received;
@@ -462,7 +499,7 @@ class Announcements extends EventEmitter {
       } finally {
         fs.closeSync(fd);
       }
-      if (md5 && hash.digest('hex') !== md5) {
+      if (sha256 && hash.digest('hex') !== sha256) {
         fs.rmSync(tmp, { force: true });
         throw new Error('The downloaded voice was damaged (checksum mismatch); try again');
       }
@@ -470,7 +507,7 @@ class Announcements extends EventEmitter {
     };
     try {
       await fetchTo(`${VOICE_BASE}/${v.path}/${v.id}.onnx.json`, `${base}.onnx.json`);
-      await fetchTo(`${VOICE_BASE}/${v.path}/${v.id}.onnx`, `${base}.onnx`, v.md5);
+      await fetchTo(`${VOICE_BASE}/${v.path}/${v.id}.onnx`, `${base}.onnx`, v.sha256);
     } catch (e) {
       for (const f of [`${base}.onnx`, `${base}.onnx.json`, `${base}.onnx.part`, `${base}.onnx.json.part`]) fs.rmSync(f, { force: true });
       throw e;

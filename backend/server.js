@@ -557,6 +557,11 @@ api.post('/announcements/:id/play', wrap(async (req) => {
   return r;
 }));
 api.get('/tts', wrap(() => ttsView()));
+// Try a voice: a short sample, not saved to the library.
+api.post('/tts/preview', wrap(async (req, res) => {
+  const wav = await announcer.preview(req.body || {});
+  res.type('audio/wav').send(wav);
+}));
 api.post('/tts/install', wrap(() => {
   nodeManager.installTts();
   return ttsView();
