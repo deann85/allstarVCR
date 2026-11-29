@@ -158,6 +158,11 @@ class NodeManager {
     return this._request({ action: 'beta-leave' });
   }
 
+  /** Programs an SA818 radio module (radio.moduleRequest has checked the values; the helper checks again). */
+  programRadio(radio) {
+    return this._request({ action: 'sa818', radio });
+  }
+
   /** What the helper last recorded (DATA_DIR/regmode.json), or null. */
   get regModeSaved() {
     try {
@@ -195,6 +200,11 @@ class NodeManager {
     if (this.cfg.ami?.mock) {
       // Development: pretend the helper ran.
       if (r.action.startsWith('wg-')) this._mockWg(r);
+      if (r.action === 'sa818') {
+        fs.mkdirSync(this.cfg.dataDir, { recursive: true });
+        const { port, ...rest } = r.radio;
+        fs.writeFileSync(path.join(this.cfg.dataDir, 'radio-module.json'), JSON.stringify({ ...rest, volume: 8, emphasis: true, at: r.at }));
+      }
       if (r.action.startsWith('beta-')) {
         fs.mkdirSync(this.cfg.dataDir, { recursive: true });
         const joined = r.action === 'beta-join';

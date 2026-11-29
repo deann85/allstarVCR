@@ -7,6 +7,7 @@ import NetGuide from './views/NetGuide.vue';
 import Recordings from './views/Recordings.vue';
 import Calendar from './views/Calendar.vue';
 import Settings from './views/Settings.vue';
+import Radio from './views/Radio.vue';
 import { watch } from 'vue';
 import { connectLive, live } from './lib/live';
 import { setTimeZone } from './lib/ct';
@@ -20,6 +21,7 @@ const router = createRouter({
     { path: '/guide', component: NetGuide, meta: { title: 'Net Guide' } },
     { path: '/calendar', component: Calendar, meta: { title: 'Calendar' } },
     { path: '/recordings', component: Recordings, meta: { title: 'Recordings' } },
+    { path: '/radio', component: Radio, meta: { title: 'Radio' } },
     { path: '/settings', component: Settings, meta: { title: 'Settings' } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

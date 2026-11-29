@@ -13,11 +13,14 @@
 #   (wg-enable / wg-disable: the 44Net Connect tunnel, see bin/wg44.sh; config64 is the portal's
 #    WireGuard config with the private key filled in. regmode: "mode": "http" | "iax", how the
 #    nodes register with AllStarLink, see bin/asl-regmode.sh. beta-join: "code": a beta tester's
-#    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only)   (add without a password: reuse that node's password; AllStarLink gives every
+#    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only.
+#    sa818: "radio": JSON {port, frequency, bw, squelch, ctcss | dcs, tail}: programs an SA818 radio
+#    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818)   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
-# Testing overrides: PREFIX, NODE_SETUP, CONFIG_DIR, NO_RESTART=1 (skip systemctl).
+# Testing overrides: PREFIX, NODE_SETUP, CONFIG_DIR, NO_RESTART=1 (skip systemctl), SA818_BIN,
+# SA818_TEST_PORT=1 (accept a serial port that isn't there).
 set -uo pipefail
 
 PREFIX=${PREFIX:-/opt/allstarvcr}
@@ -39,6 +42,7 @@ mapfile -t f < <("$NODE_BIN" -e '
   let r = {};
   try { r = JSON.parse(process.argv[1]); } catch {}
   for (const k of ["id", "action", "number", "password", "sameAs", "config64", "mode", "code"]) console.log(String(r[k] ?? "").replace(/[\r\n]/g, ""));
+  console.log(JSON.stringify(r.radio ?? null));
 ' "$req")
 id=${f[0]:-}
 action=${f[1]:-}
@@ -48,6 +52,7 @@ sameAs=${f[4]:-}
 config64=${f[5]:-}
 mode=${f[6]:-}
 code=${f[7]:-}
+radio=${f[8]:-null}
 unset req f
 
 # result <ok:true|false> <message>
@@ -65,7 +70,48 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | sa818) ;; *) fail "Unknown request \"$action\"" ;; esac
+
+# ---------------------------------------------------------------- SA818 radio module
+# HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
+# HotSpotRadio-USB shows it when its USB-C plug is turned to the "Program" side). ASL3's own sa818
+# tool does the talking; this checks every value again first. Volume 8 and pre/de-emphasis on with
+# the other filters off, as HotSpotRadios specifies (SimpleUSB's own emphasis stays off then).
+SA818_BIN=${SA818_BIN:-/usr/bin/sa818}
+if [[ "$action" == sa818 ]]; then
+  [[ -x "$SA818_BIN" ]] || fail "ASL3's sa818 tool isn't installed ($SA818_BIN)."
+  mapfile -t a < <("$NODE_BIN" -e '
+    const r = JSON.parse(process.argv[1] || "null") || {};
+    const out = [];
+    const port = String(r.port || "");
+    if (!/^\/dev\/tty(USB|ACM)\d{1,2}$/.test(port)) { console.log("ERR bad serial port"); process.exit(0); }
+    const f = Number(r.frequency);
+    if (!((f > 144 && f < 148) || (f > 420 && f < 450))) { console.log("ERR frequency outside 144-148 / 420-450 MHz"); process.exit(0); }
+    const sq = Number(r.squelch);
+    if (!Number.isInteger(sq) || sq < 0 || sq > 8) { console.log("ERR squelch 0-8"); process.exit(0); }
+    out.push(port, "radio", "--frequency", f.toFixed(4), "--bw", Number(r.bw) === 0 ? "0" : "1", "--squelch", String(sq));
+    if (r.ctcss != null) { if (!/^\d{2,3}\.\d$/.test(String(r.ctcss))) { console.log("ERR ctcss"); process.exit(0); } out.push("--ctcss", String(r.ctcss)); if (r.tail) out.push("--tail", "open"); }
+    else if (r.dcs != null) { if (!/^\d{3}[NI]$/.test(String(r.dcs))) { console.log("ERR dcs"); process.exit(0); } out.push("--dcs", String(r.dcs)); }
+    console.log("OK"); for (const x of out) console.log(x);
+  ' "$radio")
+  [[ "${a[0]:-}" == OK ]] || fail "Radio settings not accepted: ${a[0]#ERR }"
+  port=${a[1]}
+  [[ -c "$port" || "${SA818_TEST_PORT:-}" == 1 ]] || fail "$port isn't there. Turn the HotSpotRadio-USB's USB-C plug to the \"Program\" side (only the blue light on) and try again."
+  log "programming SA818 on $port: ${a[*]:3}"
+  if ! out=$(timeout 30 "$SA818_BIN" --port "$port" "${a[@]:2}" 2>&1); then
+    fail "The radio module didn't take the settings: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-200)"
+  fi
+  out2=$(timeout 20 "$SA818_BIN" --port "$port" volume --level 8 2>&1) || fail "Frequency and tone are set, but setting the volume failed: $(tail -n 1 <<<"$out2")"
+  out3=$(timeout 20 "$SA818_BIN" --port "$port" filters --emphasis enable --highpass disable --lowpass disable 2>&1) || fail "Frequency and tone are set, but setting the filters failed: $(tail -n 1 <<<"$out3")"
+  "$NODE_BIN" -e '
+    const [file, json] = process.argv.slice(1);
+    const r = JSON.parse(json); delete r.port;
+    require("fs").writeFileSync(file, JSON.stringify({ ...r, volume: 8, emphasis: true, at: new Date().toISOString() }));
+  ' "$PREFIX/data/radio-module.json" "$radio"
+  chown "$RUN_USER:$RUN_USER" "$PREFIX/data/radio-module.json" 2>/dev/null || true
+  result true "Radio module programmed: ${a[4]} MHz. Turn the USB-C plug back to the normal side (green light flashing)."
+  exit 0
+fi
 
 # ---------------------------------------------------------------- beta testing (apt.allstarvcr.com)
 # Beta builds live in the repository's "beta" suite, which the server only serves to testers (one
