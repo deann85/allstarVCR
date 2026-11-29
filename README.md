@@ -500,6 +500,31 @@ If you said yes during `install.sh`, two nightly jobs run, both designed not to 
 The footer shows the last results. A header warning appears when a reboot is needed or when Asterisk is still
 running replaced libraries. Neither happens automatically, so you can pick a time with no net running.
 
+
+### Beta testing
+
+Beta testers get builds of upcoming features before they're released. The project owner gives each
+tester a code (one per tester). On the node: **Updates** (the footer link) → **Beta testing** → *Have
+a beta tester code?* → paste it → **Join**. allstarVCR checks the code with the update server, keeps
+it in a file only root can read, and installs the newest beta build.
+
+- A joined node installs beta builds **and** normal releases, whichever is newer, the usual way
+  (4:30 AM or **Update now**). A beta is numbered `<version>+beta.<date>`, so the next real release
+  replaces it by itself.
+- **Leave beta testing** (same place) goes back to the current release right away.
+- If a tester's code is withdrawn, their node simply continues with normal releases.
+
+For the project owner, on the server that hosts apt.allstarvcr.com:
+
+```bash
+./beta-tester.sh add kd0abc        # prints the code to send them (once)
+./beta-tester.sh list
+./beta-tester.sh remove kd0abc
+./publish.sh --beta streaming      # a beta build of a branch, for testers only
+```
+
+A branch released as a beta should be up to date with `main` (it carries the updater and helper
+code the testers' nodes run).
 ### Net Guide JSON
 
 Export/Import uses this shape (`days`: 0 = Sunday … 6 = Saturday; `start` is 24-hour time in your
