@@ -11,7 +11,7 @@ write the card, put it in the Pi and power it on. About 30-45 minutes later you 
 ## What you need
 
 - A Windows 10 or 11 PC with an SD card reader
-- A **Raspberry Pi 5, 4, or 3** (64-bit), its power supply, and a microSD card of **8 GB or more**
+- A **Raspberry Pi 5, 4, 3 or Zero 2 W** (64-bit; a 4 or 5 is recommended, the Zero 2 W has only 512 MB), its power supply, and a microSD card of **8 GB or more**
   (everything on it will be erased)
 - **Raspberry Pi Imager 2.0 or newer** installed from <https://www.raspberrypi.com/software/>.
   The Node Builder uses it to write and verify the card.

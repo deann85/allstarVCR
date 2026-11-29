@@ -12,7 +12,7 @@ answer a few questions (callsign, node number, AMI password), and you get:
 - **Calendar and public widget**: your week at a glance, plus an optional read-only schedule widget for
   your QRZ page.
 
-It runs on **x86_64 PCs/VMs** and **Raspberry Pi 4/5** with a 64-bit OS. No code edits needed: every
+It runs on **x86_64 PCs/VMs** and **Raspberry Pi 4/5** with a 64-bit OS (a Pi 3 or Pi Zero 2 W works too, for a single node). No code edits needed: every
 station-specific value comes from one settings file, `.env`.
 
 > **New Raspberry Pi node? Use the Windows Node Builder.** Fill in one form on your PC (callsign, node
@@ -42,7 +42,7 @@ station-specific value comes from one settings file, `.env`.
 
 | | Supported |
 |---|---|
-| **Hardware** | Raspberry Pi 4 or 5 (2 GB+ RAM), or any x86_64 PC / VM |
+| **Hardware** | Raspberry Pi 4 or 5 (2 GB+ RAM) recommended, or any x86_64 PC / VM. A Pi 3 or **Pi Zero 2 W** (512 MB) runs one node with light use: recording and live listening work, but it leans on swap, and video streaming (YouTube etc.) is too heavy for it. |
 | **OS** | 64-bit **Debian 12 (Bookworm)** or **Debian 13 (Trixie)**, including the **ASL3 appliance image** for Raspberry Pi |
 | **AllStarLink** | **ASL3** installed and working, with your node defined in `/etc/asterisk/rpt.conf` |
 | **Network** | Internet access during install (downloads Node.js and packages) |
