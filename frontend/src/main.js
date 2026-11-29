@@ -9,6 +9,7 @@ import Calendar from './views/Calendar.vue';
 import Settings from './views/Settings.vue';
 import Streaming from './views/Streaming.vue';
 import Radio from './views/Radio.vue';
+import Announcements from './views/Announcements.vue';
 import { watch } from 'vue';
 import { connectLive, live } from './lib/live';
 import { setTimeZone } from './lib/ct';
@@ -24,6 +25,7 @@ const router = createRouter({
     { path: '/recordings', component: Recordings, meta: { title: 'Recordings' } },
     { path: '/streaming', component: Streaming, meta: { title: 'Streaming' } },
     { path: '/radio', component: Radio, meta: { title: 'Radio' } },
+    { path: '/announcements', component: Announcements, meta: { title: 'Announcements' } },
     { path: '/settings', component: Settings, meta: { title: 'Settings' } },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

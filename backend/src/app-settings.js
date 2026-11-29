@@ -34,6 +34,13 @@ const RECOMMENDED = {
     // The shared listening call to the node hangs up this long after the last listener stops.
     idleHangupSec: 10,
   },
+  announce: {
+    // A scheduled announcement plays once the channel (receiver, transmitter and every link) has
+    // been quiet this long, so it never cuts into a conversation...
+    quietSec: 5,
+    // ...and is skipped if the channel stays busy this long.
+    maxWaitMin: 3,
+  },
 };
 
 const LIMITS = {
@@ -48,6 +55,10 @@ const LIMITS = {
   },
   listen: {
     idleHangupSec: [0, 300],
+  },
+  announce: {
+    quietSec: [1, 30],
+    maxWaitMin: [1, 30],
   },
 };
 

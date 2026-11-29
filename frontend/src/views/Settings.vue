@@ -64,6 +64,14 @@ const SECTIONS = [
       { key: 'idleHangupSec', label: 'Keep the listening connection open after the last listener stops', help: 'A short delay makes switching pages or nets instant.', type: 'select', options: [0, 5, 10, 30, 60, 120, 300], fmt: secs },
     ],
   },
+  {
+    key: 'announce',
+    title: 'Scheduled announcements',
+    fields: [
+      { key: 'quietSec', label: 'Play once the channel has been quiet for', help: 'Nothing received, not transmitting, and no linked node talking, so an announcement never cuts into a conversation.', type: 'select', options: [2, 3, 5, 8, 10, 15, 20, 30], fmt: secs },
+      { key: 'maxWaitMin', label: 'Skip the announcement if the channel stays busy for', help: 'A skipped play shows in the Scheduler history.', type: 'select', options: [1, 2, 3, 5, 10, 15, 30], fmt: mins },
+    ],
+  },
 ];
 
 const val = (sec, key) => s.value?.values?.[sec]?.[key];
