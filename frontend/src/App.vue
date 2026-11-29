@@ -4,6 +4,7 @@ import { live } from './lib/live';
 import { ctParts, fmtClock, fmtDate, prefs, tz } from './lib/ct';
 import Toasts from './components/Toasts.vue';
 import UpdatesStatus from './components/UpdatesStatus.vue';
+import HeaderListen from './components/HeaderListen.vue';
 
 const links = [
   { to: '/', label: 'Dashboard' },
@@ -41,6 +42,7 @@ const reload = () => window.location.reload();
           <router-link v-for="l in links" :key="l.to" :to="l.to" class="navlink" active-class="navlink-active">{{ l.label }}</router-link>
         </nav>
         <div class="ml-auto flex items-center gap-3">
+          <HeaderListen />
           <UpdatesStatus variant="chip" />
           <span v-if="live.config?.amiMock" class="badge bg-violet-500/20 text-violet-300" title="AMI_MOCK=true: commands are simulated">Simulated AMI</span>
           <button class="btn btn-ghost btn-xs font-mono" title="Toggle 12/24-hour time" @click="prefs.h24 = !prefs.h24">
