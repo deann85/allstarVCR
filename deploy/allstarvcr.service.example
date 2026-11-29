@@ -1,0 +1,47 @@
+# systemd unit for allstarVCR. install.sh fills in the @PLACEHOLDERS@ and installs it as
+# /etc/systemd/system/allstarvcr.service. To install by hand instead, replace them:
+#   @PREFIX@     install folder, e.g. /opt/allstarvcr (contains app/, node/, data/, .env)
+#   @RUN_USER@   non-root user to run as; "asterisk" on ASL3 (needs to read astdb.txt and share the recorder spool)
+#   @REC_SPOOL@  RECORD_SPOOL_DIR from .env, default /var/spool/asterisk/monitor/asl-dashboard
+# then: sudo systemctl daemon-reload && sudo systemctl enable --now allstarvcr
+
+[Unit]
+Description=allstarVCR AllStarLink node dashboard (scheduler, net guide, recorder)
+After=network-online.target asterisk.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=@RUN_USER@
+Group=@RUN_USER@
+WorkingDirectory=@PREFIX@/app
+Environment=NODE_ENV=production
+# All settings come from this file (written by setup.sh or the first-run web wizard).
+Environment=CONFIG_FILE=@PREFIX@/.env
+Environment=DATA_DIR=@PREFIX@/data
+Environment=STATIC_DIR=@PREFIX@/app/public
+# Settings -> Nodes can add recording nodes only when this helper unit is installed.
+Environment=NODE_HELPER_UNIT=/etc/systemd/system/@SERVICE@-node.path
+ExecStart=@PREFIX@/node/bin/node @PREFIX@/app/server.js
+# Starts at boot and comes back after a crash or after the setup wizard saves (it exits to restart).
+Restart=always
+RestartSec=5
+
+# SD-card friendly: no log files of its own, only the systemd journal, with a rate limit.
+# (On a Raspberry Pi you can also keep the journal in RAM: Storage=volatile in /etc/systemd/journald.conf.)
+StandardOutput=journal
+StandardError=journal
+LogRateLimitIntervalSec=30s
+LogRateLimitBurst=200
+
+# Hardening: read-only system except the data folder, the settings file and the recorder spool.
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+ReadWritePaths=@PREFIX@/data @PREFIX@/.env -@REC_SPOOL@
+ProtectKernelTunables=true
+ProtectControlGroups=true
+
+[Install]
+WantedBy=multi-user.target

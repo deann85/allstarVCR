@@ -1,0 +1,343 @@
+'use strict';
+/**
+ * Live listening: hear the node's audio in the browser, no radio needed.
+ *
+ * How it works (same idea as the recorder, but streamed instead of written to a file):
+ *  1. A tiny dialplan context [asl-dashboard-listen] runs Rpt(<node>,P). Phone mode (P) gives the
+ *     call the node's audio and can only key the transmitter by DTMF, which this call never sends.
+ *  2. The other leg of a Local channel runs Asterisk's AudioSocket(), which connects to a TCP server
+ *     here on 127.0.0.1 and streams signed-linear 16-bit 8 kHz mono audio in 20 ms frames.
+ *  3. Each frame is forwarded as a binary WebSocket message to every browser that is listening.
+ *     One Asterisk call is shared by all listeners. It starts with the first listener and hangs up
+ *     a few seconds after the last one leaves.
+ *
+ * AudioSocket framing: 1 byte kind, 2 bytes payload length (big-endian), payload.
+ *   0x00 hangup, 0x01 UUID (16 bytes), 0x10 audio (slin16 8 kHz), 0xff error.
+ */
+const net = require('net');
+const { EventEmitter } = require('events');
+const { randomUUID } = require('crypto');
+
+const CONTEXT = 'asl-dashboard-listen';
+const KIND = { HANGUP: 0x00, UUID: 0x01, AUDIO: 0x10, ERROR: 0xff };
+const SAMPLE_RATE = 8000;
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/** Incremental AudioSocket frame parser: push() chunks, get { kind, payload } frames back. */
+class FrameParser {
+  constructor() {
+    this.buf = Buffer.alloc(0);
+  }
+  push(chunk) {
+    this.buf = this.buf.length ? Buffer.concat([this.buf, chunk]) : chunk;
+    const frames = [];
+    while (this.buf.length >= 3) {
+      const len = this.buf.readUInt16BE(1);
+      if (this.buf.length < 3 + len) break;
+      frames.push({ kind: this.buf[0], payload: this.buf.subarray(3, 3 + len) });
+      this.buf = this.buf.subarray(3 + len);
+    }
+    return frames;
+  }
+}
+
+function frame(kind, payload = Buffer.alloc(0)) {
+  const h = Buffer.alloc(3);
+  h[0] = kind;
+  h.writeUInt16BE(payload.length, 1);
+  return Buffer.concat([h, payload]);
+}
+
+/** 16 raw bytes -> canonical UUID string. */
+function uuidFromBytes(b) {
+  const h = b.toString('hex');
+  return `${h.slice(0, 8)}-${h.slice(8, 12)}-${h.slice(12, 16)}-${h.slice(16, 20)}-${h.slice(20)}`;
+}
+
+class LiveListener extends EventEmitter {
+  /**
+   * cfg.localNode, cfg.listen: { port, host, idleHangupSec }
+   * ami: AMIClient (send/command/connected)
+   */
+  constructor({ ami, cfg, settings = null, node = null, port = null }) {
+    super();
+    this.ami = ami;
+    this.settings = settings; // () => Settings page values; null = cfg.listen only (tests)
+    this.mock = Boolean(cfg.ami?.mock);
+    // The local node to listen to (main node by default). Each local node gets its own listener
+    // and AudioSocket port (see ListenerPool).
+    this.node = String(node || cfg.localNode);
+    this.port = port ?? cfg.listen.port;
+    this.host = cfg.listen.host;
+    this.cfgIdleSec = cfg.listen.idleHangupSec;
+    this.clients = new Set();
+    this.state = 'idle'; // idle | starting | live | error
+    this.error = null;
+    this.callId = null; // id in the Local channel name
+    this.uuid = null; // AudioSocket session we expect
+    this.sock = null; // the AudioSocket TCP connection from Asterisk
+    this.idleTimer = null;
+    this.retryTimer = null;
+    this.server = null;
+  }
+
+  /** Starts the local AudioSocket server (127.0.0.1 only). */
+  listen() {
+    this.server = net.createServer((s) => this._onSocket(s));
+    this.server.on('error', (e) => this._setState('error', `audio server: ${e.message}`));
+    this.server.listen(this.port, this.host, () => console.log(`[listen] audio socket server on ${this.host}:${this.port}`));
+    return this;
+  }
+
+  close() {
+    clearTimeout(this.idleTimer);
+    clearTimeout(this.retryTimer);
+    this.server?.close();
+    this.sock?.destroy();
+  }
+
+  get idleHangupMs() {
+    return (this.settings ? this.settings().listen.idleHangupSec : this.cfgIdleSec) * 1000;
+  }
+
+  get info() {
+    return { node: this.node, state: this.state, error: this.error, listeners: this.clients.size, sampleRate: SAMPLE_RATE };
+  }
+
+  // ------------------------------------------------------------ browsers
+
+  /** ws: a WebSocket from the /ws/listen upgrade. */
+  addClient(ws) {
+    this.clients.add(ws);
+    clearTimeout(this.idleTimer);
+    this._sendInfo(ws);
+    ws.on('close', () => this._removeClient(ws));
+    ws.on('error', () => this._removeClient(ws));
+    if (this.state === 'idle' || this.state === 'error') this._start();
+    this._broadcastInfo();
+  }
+
+  _removeClient(ws) {
+    if (!this.clients.delete(ws)) return;
+    this._broadcastInfo();
+    if (this.clients.size === 0) {
+      clearTimeout(this.idleTimer);
+      this.idleTimer = setTimeout(() => this._stop('no listeners'), this.idleHangupMs);
+    }
+  }
+
+  _sendInfo(ws) {
+    if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'listen', data: this.info }));
+  }
+  _broadcastInfo() {
+    for (const ws of this.clients) this._sendInfo(ws);
+  }
+  _setState(state, error = null) {
+    this.state = state;
+    this.error = error;
+    if (error) console.warn(`[listen] ${error}`);
+    this._broadcastInfo();
+  }
+
+  // ------------------------------------------------------------ Asterisk call
+
+  async _ensureAsterisk() {
+    const app = await this.ami.command('core show application AudioSocket');
+    if (!/Info about Application 'AudioSocket'/i.test(app)) {
+      // ASL3 loads neither (modules.conf has autoload=no). The app needs the resource module first,
+      // or it fails with "undefined symbol: ast_audiosocket_init". Loading is runtime-only; no config is changed.
+      const mods = await this.ami.command('module show like audiosocket');
+      if (!/res_audiosocket\.so/.test(mods)) {
+        const r = await this.ami.send({ Action: 'ModuleLoad', Module: 'res_audiosocket.so', LoadType: 'load' });
+        if (!/success/i.test(r.headers.Response || '')) throw new Error(`Could not load res_audiosocket.so: ${r.headers.Message || 'error'}`);
+      }
+      const r = await this.ami.send({ Action: 'ModuleLoad', Module: 'app_audiosocket.so', LoadType: 'load' });
+      if (!/success/i.test(r.headers.Response || '')) throw new Error(`Could not load app_audiosocket.so: ${r.headers.Message || 'error'}`);
+    }
+    const pat = `_L${this.node}Q.`;
+    const lines = [`${pat},1,Answer()`, `${pat},2,Rpt(${this.node},P)`, `${pat},3,Hangup()`];
+    for (const l of lines) await this.ami.command(`dialplan add extension ${l} into ${CONTEXT} replace`);
+    const shown = await this.ami.command(`dialplan show ${CONTEXT}`);
+    if (!shown.includes(`Rpt(${this.node},P)`)) throw new Error(`Could not create dialplan context ${CONTEXT}`);
+  }
+
+  async _start() {
+    if (this.state === 'starting' || this.state === 'live') return;
+    clearTimeout(this.retryTimer);
+    this._setState('starting');
+    try {
+      if (!this.ami.connected) throw new Error('AMI is not connected');
+      this.callId = `${this.node}Q${Date.now().toString(36)}`;
+      this.uuid = randomUUID();
+      if (this.mock) {
+        fakeAsterisk(this.host, this.port, this.uuid);
+        await sleep(1000);
+        if (this.state === 'starting') throw new Error('simulated audio did not connect');
+        return;
+      }
+      await this._ensureAsterisk();
+      const res = await this.ami.send({
+        Action: 'Originate',
+        Channel: `Local/L${this.callId}@${CONTEXT}/n`,
+        Application: 'AudioSocket',
+        Data: `${this.uuid},${this.host}:${this.port}`,
+        CallerID: 'ASL Dashboard Listen <0>',
+        Async: 'true',
+      });
+      if (!/success/i.test(res.headers.Response || '')) throw new Error(`Originate failed: ${res.headers.Message || 'unknown error'}`);
+      // The call connects back to us; _onSocket switches to "live". Give up if it doesn't.
+      await sleep(5000);
+      if (this.state === 'starting') throw new Error('Asterisk did not connect the audio stream (see the Asterisk log)');
+    } catch (e) {
+      await this._hangup();
+      this._setState('error', e.message);
+      if (this.clients.size) this.retryTimer = setTimeout(() => this._start(), 15000);
+    }
+  }
+
+  async _hangup() {
+    const id = this.callId;
+    this.callId = null;
+    this.uuid = null;
+    this.sock?.destroy();
+    this.sock = null;
+    if (!id) return;
+    try {
+      await this.ami.send({ Action: 'Hangup', Channel: `/^Local\\/L${id}@${CONTEXT}-/` });
+    } catch (e) {
+      console.warn(`[listen] hangup: ${e.message}`);
+    }
+  }
+
+  async _stop(reason) {
+    if (this.clients.size) return;
+    console.log(`[listen] stopping (${reason})`);
+    clearTimeout(this.retryTimer);
+    await this._hangup();
+    this._setState('idle');
+    // A browser may have (re)connected while the hangup was going out. It saw the old state and
+    // didn't start a call, so start one now rather than leave it connected with no audio.
+    if (this.clients.size) this._start();
+  }
+
+  // ------------------------------------------------------------ AudioSocket connection
+
+  _onSocket(s) {
+    // Only Asterisk on this machine should ever connect (server binds 127.0.0.1).
+    const parser = new FrameParser();
+    let authed = false;
+    s.setNoDelay(true);
+    s.on('data', (chunk) => {
+      for (const f of parser.push(chunk)) {
+        if (!authed) {
+          if (f.kind !== KIND.UUID || f.payload.length !== 16 || uuidFromBytes(f.payload) !== this.uuid) {
+            s.destroy();
+            return;
+          }
+          authed = true;
+          this.sock?.destroy();
+          this.sock = s;
+          console.log(`[listen] audio stream connected (${this.clients.size} listener(s))`);
+          this._setState('live');
+          continue;
+        }
+        if (f.kind === KIND.AUDIO) {
+          // Answer each frame with the same length of silence: keeps the call's two directions in step.
+          // Phone mode ignores this audio unless keyed by DTMF, which we never send.
+          s.write(frame(KIND.AUDIO, Buffer.alloc(f.payload.length)));
+          for (const ws of this.clients) {
+            if (ws.readyState === 1 && ws.bufferedAmount < 64 * 1024) ws.send(f.payload, { binary: true });
+          }
+        } else if (f.kind === KIND.HANGUP || f.kind === KIND.ERROR) {
+          s.destroy();
+        }
+      }
+    });
+    s.on('error', () => {});
+    s.on('close', () => {
+      if (this.sock !== s) return;
+      this.sock = null;
+      if (this.clients.size) {
+        // Asterisk restarted or the call dropped while people were listening: reconnect.
+        this.callId = null;
+        this._setState('error', 'audio stream dropped; reconnecting');
+        this.retryTimer = setTimeout(() => this._start(), 3000);
+      } else {
+        this._setState('idle');
+      }
+    });
+  }
+}
+
+/**
+ * One LiveListener per local node, created the first time someone listens to it. The main node
+ * uses LISTEN_AUDIO_PORT; each other node the next free port above it (all on 127.0.0.1).
+ */
+class ListenerPool {
+  constructor({ ami, cfg, settings = null }) {
+    Object.assign(this, { ami, cfg, settings });
+    this.byNode = new Map();
+    this.nextPort = cfg.listen.port + 1;
+  }
+
+  get(node) {
+    node = String(node || this.cfg.localNode);
+    let l = this.byNode.get(node);
+    if (!l) {
+      const port = node === String(this.cfg.localNode) ? this.cfg.listen.port : this.nextPort++;
+      l = new LiveListener({ ami: this.ami, cfg: this.cfg, settings: this.settings, node, port }).listen();
+      this.byNode.set(node, l);
+    }
+    return l;
+  }
+
+  /** Total browsers listening (any node). */
+  get listeners() {
+    let n = 0;
+    for (const l of this.byNode.values()) n += l.clients.size;
+    return n;
+  }
+
+  listen() {
+    this.get(this.cfg.localNode);
+    return this;
+  }
+
+  close() {
+    for (const l of this.byNode.values()) l.close();
+  }
+}
+
+/**
+ * Stand-in for Asterisk's AudioSocket() (AMI_MOCK and tests): connects, sends the UUID, then
+ * 20 ms audio frames: a 2-second 600 Hz "transmission" every 5 seconds, silence in between.
+ * Returns the socket; destroy it to "hang up".
+ */
+function fakeAsterisk(host, port, uuid) {
+  const s = net.connect(port, host);
+  const samples = SAMPLE_RATE / 50; // 160 per 20 ms
+  let n = 0;
+  let timer = null;
+  s.on('connect', () => {
+    s.write(frame(KIND.UUID, Buffer.from(uuid.replace(/-/g, ''), 'hex')));
+    const t0 = Date.now();
+    // Paced by the wall clock like Asterisk (setInterval alone runs slow and under-delivers).
+    timer = setInterval(() => {
+      const due = Math.floor(((Date.now() - t0) / 1000) * SAMPLE_RATE);
+      while (n + samples <= due) {
+        const pcm = Buffer.alloc(samples * 2);
+        const inTone = n % (SAMPLE_RATE * 5) < SAMPLE_RATE * 2;
+        for (let i = 0; i < samples; i++, n++) {
+          if (inTone) pcm.writeInt16LE(Math.round(6000 * Math.sin((2 * Math.PI * 600 * n) / SAMPLE_RATE)), i * 2);
+        }
+        s.write(frame(KIND.AUDIO, pcm));
+      }
+    }, 20);
+  });
+  s.on('data', () => {}); // the silence we answer with
+  s.on('close', () => clearInterval(timer));
+  s.on('error', () => clearInterval(timer));
+  return s;
+}
+
+module.exports = { LiveListener, ListenerPool, FrameParser, frame, uuidFromBytes, fakeAsterisk, KIND, CONTEXT, SAMPLE_RATE };

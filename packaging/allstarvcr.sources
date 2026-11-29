@@ -1,0 +1,5 @@
+Types: deb
+URIs: https://apt.allstarvcr.com
+Suites: stable
+Components: main
+Signed-By: /usr/share/keyrings/allstarvcr-archive-keyring.gpg

@@ -1,0 +1,17 @@
+#!/bin/sh
+# allstarvcr postinst: install or upgrade /opt/allstarvcr from /usr/share/allstarvcr with install.sh.
+set -e
+
+if [ "$1" = "configure" ]; then
+  if ! id asterisk >/dev/null 2>&1; then
+    echo "allstarvcr: AllStarLink 3 (user 'asterisk') not found; installed the files but did not set up the dashboard."
+    echo "allstarvcr: after installing ASL3, run: sudo dpkg-reconfigure allstarvcr"
+    exit 0
+  fi
+  # Nightly automatic updates: keep the operator's choice (install.sh records it); new installs default to yes.
+  AUTO=yes
+  [ -r /etc/allstarvcr/auto-updates ] && AUTO=$(cat /etc/allstarvcr/auto-updates)
+  PACKAGED=1 YES=1 AUTO_UPDATES="$AUTO" bash /usr/share/allstarvcr/install.sh
+fi
+
+exit 0

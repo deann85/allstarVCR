@@ -1,0 +1,34 @@
+# Dependencies and build output
+node_modules/
+backend/public/
+
+# Your settings and secrets: never commit these
+.env
+.env.*
+!.env.example
+config.json
+*.pem
+*.key
+
+# Runtime data: database, recordings, caches, logs
+data/
+backend/data/
+*.db
+*.sqlite
+*.log
+logs/
+.cache/
+.vite/
+
+# Editor / OS clutter
+.DS_Store
+.vscode/
+.idea/
+
+# Windows Node Builder build output
+windows/dist/
+windows/allstarvcr-app.tar.gz
+
+# Built by packaging/ (upload repo/ to apt.allstarvcr.com; never commit it)
+/dist/
+/repo/

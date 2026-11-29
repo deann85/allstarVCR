@@ -1,0 +1,12 @@
+#!/bin/sh
+# allstarvcr prerm: on removal, take the service down (settings, schedules and recordings in
+# /opt/allstarvcr are kept; delete that folder yourself to remove them). Upgrades do nothing here:
+# postinst of the new version reinstalls and restarts.
+set -e
+
+if [ "$1" = "remove" ] && [ -x /usr/share/allstarvcr/install.sh ]; then
+  # No terminal: install.sh's "delete $PREFIX too?" question answers no.
+  PACKAGED=1 bash /usr/share/allstarvcr/install.sh uninstall </dev/null || true
+fi
+
+exit 0

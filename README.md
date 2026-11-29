@@ -1,0 +1,591 @@
+# allstarVCR: AllStarLink Node Dashboard, Scheduler, Net Guide & Recorder
+
+A modern web dashboard for an **AllStarLink 3** node (Asterisk + app_rpt). Install it on your own node,
+answer a few questions (callsign, node number, AMI password), and you get:
+
+- **Dashboard**: live RX/TX state, Asterisk uptime, connected nodes (callsign, description, mode, direction,
+  connected time, last key-up), Quick Connect, a favorites speed-dial grid with live online/keyed status.
+- **Scheduler**: recurring or one-time connect/disconnect jobs in your timezone, with an execution history.
+- **Net Guide**: a TV-guide timeline of nets. Click a net to **Connect Now** or **Auto-Tune** (schedule it).
+  Optionally syncs the AllStarLink net directory from QSO1.
+- **Net recorder**: record a net to MP3 (listen-only, never keys your transmitter) with a talker timeline.
+- **Calendar and public widget**: your week at a glance, plus an optional read-only schedule widget for
+  your QRZ page.
+
+It runs on **x86_64 PCs/VMs** and **Raspberry Pi 4/5** with a 64-bit OS. No code edits needed: every
+station-specific value comes from one settings file, `.env`.
+
+> **New Raspberry Pi node? Use the Windows Node Builder.** Fill in one form on your PC (callsign, node
+> number and password, Wi-Fi) and it writes a plug-and-play SD card. The Pi configures the AllStarLink
+> node and installs allstarVCR by itself on first boot. See [windows/README.md](windows/README.md); build the
+> zip with `./windows/build-package.sh`.
+
+---
+
+## Contents
+
+1. [Requirements](#requirements)
+2. [Step 1: Give the dashboard AMI access](#step-1-give-the-dashboard-ami-access)
+3. [Step 2: Download and configure](#step-2-download-and-configure)
+4. [Step 3, option A: Bare-metal install (systemd)](#step-3-option-a-bare-metal-install-systemd)
+5. [Step 3, option B: Docker Compose](#step-3-option-b-docker-compose)
+6. [First-run web setup wizard](#first-run-web-setup-wizard)
+7. [Settings reference](#settings-reference)
+8. [Updating, changing settings, uninstalling](#updating-changing-settings-uninstalling)
+9. [Troubleshooting](#troubleshooting)
+10. [Feature details](#feature-details)
+11. [Development](#development)
+
+---
+
+## Requirements
+
+| | Supported |
+|---|---|
+| **Hardware** | Raspberry Pi 4 or 5 (2 GB+ RAM), or any x86_64 PC / VM |
+| **OS** | 64-bit **Debian 12 (Bookworm)** or **Debian 13 (Trixie)**, including the **ASL3 appliance image** for Raspberry Pi |
+| **AllStarLink** | **ASL3** installed and working, with your node defined in `/etc/asterisk/rpt.conf` |
+| **Network** | Internet access during install (downloads Node.js and packages) |
+| **Docker** (option B only) | Docker Engine with the Compose plugin |
+
+Check your system: `uname -m` should print `x86_64` or `aarch64`. 32-bit Raspberry Pi OS (`armv7l`) is not
+supported; reinstall with the 64-bit image.
+
+You'll need:
+
+- your **callsign** and **AllStar node number**
+- **sudo** access on the node
+- an **AMI password** (Step 1)
+
+---
+
+## Step 1: Give the dashboard AMI access
+
+The dashboard talks to Asterisk only through the **Asterisk Manager Interface (AMI)**. It never edits your
+Asterisk configuration, so this one-time step is yours to do.
+
+1. **Back up** the file first:
+
+   ```bash
+   sudo cp /etc/asterisk/manager.conf /etc/asterisk/manager.conf.bak
+   ```
+
+2. Open it:
+
+   ```bash
+   sudo nano /etc/asterisk/manager.conf
+   ```
+
+3. In the `[general]` section make sure AMI is on and only listens locally:
+
+   ```ini
+   [general]
+   enabled = yes
+   port = 5038
+   bindaddr = 127.0.0.1
+   ```
+
+4. Use the existing `[admin]` user (ASL3 creates it; its `secret =` line is the password), **or** add a user
+   for the dashboard at the end of the file. Pick your own password: no spaces, quotes, brackets or `;`.
+   Write it exactly like this, with **no quotes** around the password:
+
+   ```ini
+   [admin]
+   secret = YourAmiPassword
+   deny = 0.0.0.0/0.0.0.0
+   permit = 127.0.0.1/255.255.255.255
+   read = all
+   write = all
+   ```
+
+   (`./setup.sh` prints this section filled in with your own username and password.)
+
+5. Save (`Ctrl+O`, `Enter`, `Ctrl+X`) and load the change **without** restarting Asterisk:
+
+   ```bash
+   sudo asterisk -rx "manager reload"
+   sudo asterisk -rx "manager show users"     # your user should be listed
+   ```
+
+   If you prefer a full restart, back up first (step 1), then `sudo systemctl restart asterisk`. A restart
+   briefly drops your node off the air, so avoid net times.
+
+---
+
+## Step 2: Download and configure
+
+```bash
+sudo apt-get update && sudo apt-get install -y git curl
+git clone https://github.com/deann85/allstarVCR.git
+cd allstarVCR
+./setup.sh
+```
+
+> This repository is private. To clone it you need access from the owner, then either an SSH key added to
+> your GitHub account (`git clone git@github.com:deann85/allstarVCR.git`) or a personal access token as the
+> HTTPS password.
+
+`./setup.sh` (no sudo needed):
+
+- checks your system (CPU type, OS, Asterisk, Node.js, Docker, `lame`) and only installs a missing package
+  if you answer **y**;
+- asks for your callsign, node number, description, location, timezone, AMI login, and a dashboard
+  login and password;
+- checks every answer (for example, that the node number exists in `rpt.conf`);
+- writes `.env` in the project folder, readable only by you, backing up any previous one;
+- prints the `manager.conf` section from Step 1 with your values.
+
+Prefer a text editor? `cp .env.example .env && nano .env` works too (see [Settings reference](#settings-reference)).
+
+---
+
+## Step 3, option A: Bare-metal install (systemd)
+
+Recommended for the ASL3 Raspberry Pi appliance and most nodes.
+
+```bash
+sudo ./install.sh
+```
+
+The installer:
+
+- downloads the official **Node.js 22 LTS** build for your CPU (x64 or arm64, SHA-256 verified) into
+  `/opt/allstarvcr/node`. Debian's own Node.js is too old; nothing is added to apt.
+- builds the web interface and installs the app to `/opt/allstarvcr` (`app/`, `data/`, `.env`), keeping
+  `data/` and `.env` on upgrades.
+- installs the **`allstarvcr` systemd service** from [`deploy/allstarvcr.service.example`](deploy/allstarvcr.service.example):
+  - runs as the non-root `asterisk` user
+  - starts at boot and restarts automatically
+  - may only write to its data folder, settings file and recorder spool
+  - logs to the journal only, with a rate limit, to spare SD cards
+- **asks before** installing `lame` (for recordings), opening a ufw port for the public widget, or setting up
+  nightly automatic updates. `sudo YES=1 ./install.sh` answers yes to all.
+
+Then open `http://<node-ip>:8080` and log in with the dashboard login from `setup.sh`.
+
+```bash
+journalctl -u allstarvcr -f              # live logs
+sudo systemctl restart allstarvcr        # restart
+```
+
+**Raspberry Pi tips:** use a good SD card or, better, boot from USB/SSD. To keep logs in RAM, set
+`Storage=volatile` in `/etc/systemd/journald.conf` (logs then reset on reboot).
+
+**Installing by hand instead:** copy `deploy/allstarvcr.service.example` to
+`/etc/systemd/system/allstarvcr.service` and replace `@PREFIX@`, `@RUN_USER@` and `@REC_SPOOL@`, as
+explained at the top of the file.
+
+---
+
+## Step 3, option B: Docker Compose
+
+Works the same on amd64 and arm64 (Raspberry Pi 4/5). The image builds natively for your CPU.
+
+```bash
+./setup.sh                                   # creates .env (must exist before starting)
+sudo install -d -o asterisk -g asterisk /var/spool/asterisk/monitor/asl-dashboard   # recorder spool
+docker compose up -d --build
+docker compose logs -f
+```
+
+Open `http://<node-ip>:8080`. The compose file uses `network_mode: host` so the container can reach AMI on
+`127.0.0.1:5038`. It mounts:
+
+| Host path | Purpose |
+|---|---|
+| `./.env` | your settings |
+| `./data` | `db.json` (favorites, schedules, nets, history) and recordings |
+| `/var/lib/asterisk` (read-only) | `astdb.txt` node database for callsigns/descriptions |
+| `/var/spool/asterisk/monitor/asl-dashboard` | where Asterisk writes recordings in progress |
+
+Logs are capped at 3 × 5 MB. To build one image for both CPU types and push it to a registry:
+`docker buildx build --platform linux/amd64,linux/arm64 -t <you>/allstarvcr --push .`
+
+---
+
+## First-run web setup wizard
+
+If the dashboard starts with **no settings, or placeholders** (callsign `N0CALL`, no AMI password, or the
+example dashboard password), it shows an **Initial Node Setup** page instead of the dashboard. Browse to
+`http://<node-ip>:8080`.
+
+- Fill in the form. **Test AMI login** checks your AMI user before you save.
+- **Save** writes `.env` in the app folder and restarts into the dashboard.
+- After that, the setup page is gone. To change settings later, use `./setup.sh` or edit `.env`.
+- Like the dashboard, the wizard only answers on your local network. Finish it promptly after installing.
+
+---
+
+## Settings reference
+
+Everything lives in `.env` (installed copy: `/opt/allstarvcr/.env`). [`.env.example`](.env.example) explains
+each line.
+
+| Setting | Example | Meaning |
+|---|---|---|
+| `CALLSIGN` | `N0CALL` | Your callsign (header, page title, public widget) |
+| `NODE_NUMBER` | `12345` | Your AllStar node; must match a `[12345]` stanza in `rpt.conf` |
+| `NODE_DESCRIPTION` | `2m Simplex Node - City, ST` | Optional, shown under the node number |
+| `NODE_LOCATION` | `City, ST` | Optional, shown in the footer |
+| `TIMEZONE` | `America/New_York` | Schedules and every time shown use this zone (`timedatectl list-timezones`) |
+| `AMI_HOST` / `AMI_PORT` | `127.0.0.1` / `5038` | Where AMI listens |
+| `AMI_USERNAME` / `AMI_PASSWORD` | `admin` / … | The `manager.conf` user from Step 1 |
+| `DASHBOARD_ADMIN_USER` / `DASHBOARD_ADMIN_PASSWORD` | `admin` / … | Login for the whole dashboard. Leave both empty only on a trusted LAN |
+| `APP_PORT` / `APP_HOST` | `8080` / `0.0.0.0` | Dashboard web port and address |
+| `PUBLIC_WIDGET_PORT` | `8090` | Optional read-only widget listener (off when empty) |
+| `ALLOW_PUBLIC_DASHBOARD`, `DASHBOARD_ALLOW_IPS`, `DASHBOARD_ALLOWED_ORIGINS` | | Remote access rules (see [Security](#security)) |
+| `COMMAND_MODE`, `DTMF_*` | `cmd`, `*3` | How link commands are sent (see [Node commands](#node-commands)) |
+| `RECORD_*` | | Recorder spool folder and limits |
+| `AMI_MOCK` | `false` | `true` simulates a node (UI development without Asterisk) |
+
+Older names from earlier versions still work: `LOCAL_NODE`, `AMI_SECRET`, `WEB_USER`, `WEB_PASSWORD`, `PORT`,
+`HOST`, `SCHEDULE_TZ`. `setup.sh` renames them when you re-run it.
+
+> **Set a dashboard password.** Anyone who can open the page can key your transmitter, and you remain the
+> control operator for anything the scheduler does.
+
+---
+
+## Updating, changing settings, uninstalling
+
+| Task | Bare metal | Docker |
+|---|---|---|
+| Update | `git pull && sudo ./install.sh` | `git pull && docker compose up -d --build` |
+| Change settings | `./setup.sh && sudo ./install.sh` | `./setup.sh && docker compose restart` |
+| Uninstall | `sudo ./install.sh uninstall` (asks before deleting your data) | `docker compose down` |
+
+Your schedules, nets, favorites and recordings are kept across updates.
+
+---
+
+## Troubleshooting
+
+**Check the whole install at once:** `sudo bash /opt/allstarvcr/bin/allstarvcr-check.sh` (read-only). It checks the
+files, services, the dashboard answering with its login and live connection, Asterisk and the node, AllStarLink
+registration, 44Net / WireGuard, the firewall, https, updates, disk, clock and Raspberry Pi power, and says what to
+do about anything wrong.
+
+**"AMI offline" / "Connection refused" on 127.0.0.1:5038**
+AMI isn't enabled or not on that port. Check `[general]` in `/etc/asterisk/manager.conf` (Step 1), run
+`sudo asterisk -rx "manager reload"`, and confirm with `sudo ss -ltnp | grep 5038`.
+
+**"Authentication failed" / AMI refused the login**
+The username or password in `.env` doesn't match `manager.conf`. Compare them
+(`sudo asterisk -rx "manager show user admin"`), fix `.env` with `./setup.sh`, then restart the dashboard.
+Make sure the `permit =` line allows `127.0.0.1`.
+
+**"XStat: … is node NNNNN defined in rpt.conf?"**
+`NODE_NUMBER` doesn't match your node. List your nodes with `sudo grep -E '^\[[0-9]+\]' /etc/asterisk/rpt.conf`.
+
+**Can't open the page from another computer**
+- *Firewall:* ASL3 can run `ufw` or `firewalld`. Allow the port from your LAN only, e.g.
+  `sudo ufw allow from 192.168.0.0/16 to any port 8080 proto tcp`, or open it in the Cockpit web console
+  (`https://<node-ip>:9090` → Networking → Firewall).
+- *Port clash:* Cockpit uses **9090** and Allmon3 uses Apache on **80**. Don't set `APP_PORT` or
+  `PUBLIC_WIDGET_PORT` to those.
+- *403 "only answers on the local network":* you reached the node through a public address. See
+  [Security](#security).
+
+**The page looks broken or old after an update**
+Hard-refresh (`Ctrl+Shift+R`, or `Cmd+Shift+R` on Mac), or click **Reload** on the yellow "dashboard was
+updated" banner. If that doesn't help, clear the browser cache for the node's address.
+
+**The setup page keeps coming back**
+`.env` still has a placeholder (`N0CALL`, `your-ami-secret` or `change-me`), or the service can't read it.
+The log line `[setup] not configured yet: …` says which. Run `./setup.sh`, then `sudo ./install.sh`.
+
+**Docker: "is a directory" error for .env**
+Docker created a folder because `.env` didn't exist yet. Run `rmdir .env && ./setup.sh`, then
+`docker compose up -d`.
+
+**Times are an hour off / wrong zone**
+Set `TIMEZONE` to your IANA zone (e.g. `America/Denver`), not an abbreviation like `MST`.
+
+**Recordings fail**
+Install `lame` (`sudo apt-get install -y lame`) and make sure the spool folder exists and belongs to
+`asterisk` (see the Docker steps).
+
+**Where are the logs?**
+Bare metal: `journalctl -u allstarvcr -n 100`. Docker: `docker compose logs --tail 100`.
+
+---
+
+## Feature details
+
+### Node commands
+
+| Button | `COMMAND_MODE=cmd` (default) | `COMMAND_MODE=fun` |
+|---|---|---|
+| Connect (transceive) | `rpt cmd N ilink 3 T` | `rpt fun N *3T#` |
+| Monitor | `rpt cmd N ilink 2 T` | `rpt fun N *2T#` |
+| Disconnect | `rpt cmd N ilink 1 T` | `rpt fun N *1T#` |
+| Disconnect all | `rpt cmd N ilink 6 N` | `rpt fun N *76` |
+
+`cmd` mode calls app_rpt's ilink functions directly, so it works regardless of how your `[functions]` stanza is
+mapped. Use `fun` if you want link commands to go through your own DTMF table; the DTMF prefixes and the `#`
+suffix are configurable in `.env`. Every node number is validated (digits only) before it reaches AMI, and
+AMI fields containing CR/LF are refused.
+
+### Scheduler
+
+Schedules run as `node-cron` jobs in your `TIMEZONE`.
+
+- Each connect/disconnect is sent over AMI, retried up to 3 times if AMI is down, and logged in
+  **Execution History**.
+- One-time schedules switch themselves off when done.
+- A connect is skipped if you're already linked to that node in the same mode, and a disconnect is skipped
+  if you aren't linked. That way app_rpt doesn't announce "already connected" on the air.
+- **One minute before each scheduled connect**, nodes linked by *earlier schedules* are disconnected, so
+  back-to-back nets don't overlap. Nodes you linked by hand are left alone. Each drop appears in the
+  history as `pre-drop`.
+- Jobs run only while the dashboard is running; the service restarts it automatically.
+
+### QSO1 net directory sync
+
+The Net Guide can import the AllStarLink net directory from [QSO One](https://qso1.net/nets/allstarlink),
+used with the site owner's permission. Open **Net Guide → QSO1 Directory**, turn on the daily sync, or click
+**Sync now**.
+
+At QSO One's request, nodes don't load qso1.net themselves: allstarVCR's server fetches the list once an hour
+(identifying as allstarVCR, `tools/qso1-cache.js`) and publishes a copy at
+`https://allstarvcr.com/data/qso1-allstarlink.json`, which nodes sync from (`QSO1_URL` changes it, for testing).
+QSO One is credited wherever its nets are shown.
+
+- Every net's time is converted from its own timezone to yours, including day changes.
+- Monthly nets ("1st Saturday") are stored as their next ~3 months of dates and refreshed on each sync.
+- The same session listed in several timezones is merged into one entry.
+- Blank hub names are filled in from `astdb.txt`. Categories are guessed from the net name (ARES → emergency,
+  SKYWARN → weather, and so on).
+- Not imported:
+  - nets QSO1 marks as possibly inactive
+  - one-time events (no date in the source)
+  - unrecognized schedule rules
+
+  The QSO1 panel shows how many were skipped.
+- **Your changes win.** Editing an imported net keeps your version and stops it syncing. Deleting one keeps
+  it deleted (use *Restore deleted* to undo). Nets you add yourself are never touched.
+- **Auto-Tune follows the net.** Weekly Auto-Tune schedules made from a net are re-timed when the net's time
+  changes after a sync or after you edit it. Each change is logged.
+- The sync runs daily at 3:30 AM, and also at startup if the last sync is more than 20 hours old.
+
+### Net recorder
+
+The recorder only runs when you start it: the **● Record** button (Dashboard or Recordings page), or a
+schedule or Auto-Tune with **Record** ticked, which records from its connect time to its disconnect time.
+
+1. Over AMI, the dashboard loads `app_record` and adds a three-line dialplan context, `[asl-dashboard-record]`,
+   to the **running** Asterisk. The context runs `Rpt(<node>,P)` (phone mode). No config files are changed,
+   and an Asterisk restart removes both.
+2. It places an internal call into that context. The call hears everything the node hears and transmits,
+   and never sends DTMF, so it can't key the transmitter. The other side of the call records to
+   `RECORD_SPOOL_DIR`.
+3. On stop (or the safety limit), the audio is converted to MP3 with `lame` (8 kHz mono, about 11 MB per hour)
+   and stored in `data/recordings/`.
+4. Recordings made for a specific node **stop by themselves if that node drops off your links** for more than
+   `RECORD_DROP_GRACE_SEC` (15 s).
+5. Playback shows a colored talker timeline (which directly linked node was keyed, and when) with
+   *Previous/Next transmission*, *Skip gaps* and 1–2× speed.
+
+Playback is in the browser only. Nothing is replayed over the air: Part 97 restricts retransmitting other
+stations.
+
+### Recording several nets at once (recording nodes)
+
+One node can only follow one net cleanly. To record nets that overlap, add **recording nodes**: extra
+AllStar nodes in the same Asterisk, with no radio, that only ever link in monitor mode.
+
+1. Get another node number for the same server in the [AllStarLink portal](https://www.allstarlink.org/portal/)
+   (Node Settings → request a new node). Private numbers (1000–1999) need no password, but public nets
+   usually refuse links from them.
+2. **Settings → Nodes → Add a recording node** and enter the number. AllStarLink gives every node on one server
+   the same node password, so a number close to one of your registered nodes (within 20, e.g. 409182 next
+   to 409181) reuses that node's password, copied on the node itself. A number far from them is probably on
+   another server, so the form asks for its password (you can switch either way). allstarVCR sets the node up
+   with AllStarLink's own `node-setup` code (the same steps as `sudo asl-menu` → Add node, choosing
+   "HUB node w/no radio interface"). It backs up `/etc/asterisk` to `/opt/allstarvcr/backups/` first and
+   restores it if anything looks wrong.
+3. Asterisk restarts once to load the node. allstarVCR waits until nothing is recording, nobody is listening,
+   no node is linked and no schedule starts within 15 minutes, or you press **Restart now**.
+
+Then:
+
+- Schedules have a **Which of your nodes connects** choice: the main node, a specific recording node, or
+  **Any free recording node** (picks one that is free when the net starts). Recording nodes need a disconnect
+  time.
+- Net Guide **Record** buttons use a free recording node, so the main node stays free for you.
+  **Play** uses the node that already has the net, else a free recording node, else the main node.
+- Drop-before-connect only drops links on the schedule's own node.
+- The dashboard shows a card per recording node (links, recording, Listen).
+
+This needs the root helper `allstarvcr-node.path` → `bin/node-manage.sh`, which `install.sh` sets up on ASL3 systems.
+Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_NODES=612345`.
+
+### AllStarLink registration: HTTP or IAX (T-Mobile and other CGNAT connections)
+
+AllStarLink normally registers nodes over HTTP. On T-Mobile Home Internet, many other cellular
+connections and some CGNAT providers, other nodes then can't connect to yours. **Settings → AllStarLink
+registration → Register over IAX** switches every node of the station to IAX registration, which keeps a
+connection open through the provider's network (the Windows Node Builder has the same checkbox for a new
+card). It uses the lines `asl-menu` already writes for each node: the HTTP one in
+`rpt_http_registrations.conf` is commented out and the IAX one in `iax.conf` turned on (and back), then
+both modules are reloaded; no Asterisk restart. Recording nodes added later follow the same setting. The
+panel shows each node's IAX registration state and the address AllStarLink sees. Leave it off when
+connections already work: AllStarLink plans to retire IAX registration at some point.
+
+### 44Net Connect (nodes behind CGNAT)
+
+If your internet provider uses CGNAT, you can't forward ports, so other AllStar nodes can't connect to
+yours. A free [44Net Connect](https://connect.44net.cloud/) tunnel from ARDC gives the node its own public
+44.x.x.x address. **Settings → 44Net Connect** sets it up (or tick it in the Windows Node Builder for a new
+card), following the [AllStarLink guide](https://allstarlink.github.io/adv-topics/44net-connect):
+
+- Paste the tunnel's WireGuard config from the portal and its private key. allstarVCR installs WireGuard,
+  puts the tunnel (`wg44`) in a firewall zone (`44NetConnect`) that lets **only IAX2** in, starts it, and
+  checks that the internet now sees the node at its 44.x address. If anything fails, it is undone.
+- The config is never used as is: only known WireGuard settings are kept, and `PostUp`/`Table`-style
+  lines (commands run as root) are refused. `DNS` is dropped, so the node keeps using your network's DNS.
+- It is the portal's full tunnel: all of the node's internet traffic goes through 44Net. The dashboard,
+  Cockpit and SSH stay reachable on your local network only.
+- AllStarLink picks up the new address at its next registration, within about 3 minutes.
+- **MTU:** how big a packet fits through the tunnel depends on the connection under it (mobile / T-Mobile
+  connections fit less). Too-big packets are often dropped silently: ping and small requests work, but the
+  dashboard page and SSH stall. Setup measures what fits and sets the tunnel's MTU a little below it. To
+  re-check a running tunnel without restarting it (safe over SSH through the tunnel):
+  `sudo bash /opt/allstarvcr/bin/wg44.sh mtu` (add `WG44_IF=wg0` for a tunnel set up by hand).
+  `allstarvcr-check.sh` tests it too.
+
+### Calendar and public widget (QRZ)
+
+**Calendar** shows your scheduled connections for the next 7 days. Click a session to turn **Record** or
+**Show on public widget** on or off.
+
+**Public widget.** A small page listing where you'll be on AllStarLink this week, with "ON AIR" while you're
+linked. Visitors see your timezone plus their own local time. It shows only schedules marked public.
+Set it up on the Calendar page.
+
+The widget is served by a **separate, read-only listener** that's off unless you set `PUBLIC_WIDGET_PORT`
+(e.g. `8090`). It only answers `/widget`, `/widget.svg` and `/widget.json`, everything else is 404, and it's
+rate-limited. Only ever expose this port, **never `APP_PORT`**.
+
+QRZ pages are `https://`, so the widget address must be too. Good options are a **Cloudflare Tunnel** (no port
+forwarding, home IP hidden) or a **reverse proxy with a certificate** (e.g. Caddy) pointing at
+`http://localhost:8090`. Without a domain, forward the widget port and use the plain-HTTP **link button**
+code instead of the iframe.
+
+### Security
+
+- The dashboard **only answers on private addresses**: localhost, your LAN, and VPN ranges such as
+  Tailscale (100.64.0.0/10). Requests that reach the node through a public address (for example a 44Net
+  address or a global IPv6 address) get `403`, even before the login check.
+- `ALLOW_PUBLIC_DASHBOARD=true` lifts that rule, leaving only the password. `DASHBOARD_ALLOW_IPS` allows just
+  your own remote addresses instead.
+- The live status and audio WebSockets only accept browsers on the dashboard's own address, so another
+  web page can't open them in the background (WebSockets aren't covered by the browser's same-origin
+  rules). Behind a reverse proxy that rewrites the Host header, add the address you browse to to
+  `DASHBOARD_ALLOWED_ORIGINS`. Clients that aren't browsers (no Origin header) still need the login.
+- For remote access, use a VPN, or an SSH tunnel:
+  `ssh -L 8080:localhost:8080 <user>@<node>`, then browse to `http://localhost:8080`.
+- `.env` holds your passwords. It's created readable only by its owner and ignored by git.
+
+### Automatic updates (optional)
+
+If you said yes during `install.sh`, two nightly jobs run, both designed not to break anything:
+
+| Time | What |
+|---|---|
+| 4:00 AM | **Debian security updates only** (`unattended-upgrades`). Nothing from AllStarLink or other third-party repos. Asterisk/ASL/DAHDI packages are blocked, and it **never reboots**. |
+| 4:30 AM | **The dashboard**: newest Node.js in the same major line (checksum-verified) and npm minor/patch fixes. It restarts only if something changed, health-checks, and **rolls back** on failure. It skips the night if a recording is running. New allstarVCR releases come from the apt repository; if it isn't reachable yet, its source waits in `/etc/allstarvcr/` (so `apt update` shows no errors) and is turned on automatically the first night it answers. |
+
+The footer shows the last results. A header warning appears when a reboot is needed or when Asterisk is still
+running replaced libraries. Neither happens automatically, so you can pick a time with no net running.
+
+### Net Guide JSON
+
+Export/Import uses this shape (`days`: 0 = Sunday … 6 = Saturday; `start` is 24-hour time in your
+`TIMEZONE`):
+
+```json
+{
+  "version": 1,
+  "timezone": "America/Chicago",
+  "nets": [
+    {
+      "name": "Tuesday Night Tech Net",
+      "netControl": "N0CALL",
+      "description": "Antennas, SDR, and Q&A.",
+      "node": "2000",
+      "hub": "Example Hub",
+      "hubCallsign": "W0XYZ",
+      "days": [2],
+      "start": "19:30",
+      "duration": 60,
+      "category": "technical",
+      "website": "https://example.org/tech-net"
+    }
+  ]
+}
+```
+
+Categories: `general`, `emergency`, `weather`, `technical`, `traffic`, `social`, `swap`, `other`.
+For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01-02"]` with `"days": []`.
+**Merge** updates nets that have the same `id`; **Replace** swaps out the whole list.
+
+### REST / WebSocket API
+
+| Method | Path | |
+|---|---|---|
+| GET | `/api/health` | liveness check (no auth) |
+| GET | `/api/config` · `/api/status` | station config (callsign, node, timezone) · live node status |
+| POST | `/api/node/connect` `{node, mode, localNode}` | `mode`: `transceive` \| `monitor`; `localNode` (optional) picks which of your nodes links; recording nodes always monitor |
+| POST | `/api/node/disconnect` `{node, localNode}` · `/api/node/disconnect-all` `{localNode}` | |
+| GET | `/api/nodes` · POST `/api/nodes/add` `{number, password}` · DELETE `/api/nodes/:number` | recording nodes (Settings → Nodes) |
+| PUT | `/api/nodes/:number` `{label}` · POST `/api/nodes/restart` | rename · restart Asterisk now |
+| POST | `/api/listen/tune` `{node}` | link a net for listening; returns `{localNode, autoLinked, hold}` |
+| POST | `/api/listen/release` `{hold}` | stop listening: drops the link Play made, unless a listener, recording or schedule still uses it |
+| GET | `/api/lookup/:node` | astdb + stats.allstarlink.org |
+| CRUD | `/api/favorites` · `/api/schedules` · `/api/nets` | GET list, POST, PUT `/:id`, DELETE `/:id` |
+| POST | `/api/schedules/:id/run` `{action}` | run connect/disconnect now |
+| GET/DELETE | `/api/history` | execution log |
+| GET | `/api/nets-export` · POST `/api/nets-import` `{nets, replace}` | |
+| GET/PUT | `/api/qso1` `{enabled}` · POST `/api/qso1/sync` · `/api/qso1/unhide` · DELETE `/api/qso1` | QSO1 sync |
+| GET | `/api/recordings` · POST `/api/recordings/start` · `/api/recordings/:id/stop` | |
+| PUT/DELETE | `/api/recordings/:id` · GET `/api/recordings/:id/audio` · PUT `/api/recordings-settings` | |
+| GET | `/api/calendar?days=7` | sessions over the next N days |
+| GET/PUT | `/api/widget` · GET `/api/widget/render` | public widget settings · preview |
+| GET | `/api/system` | update status, reboot needed, stale Asterisk libraries |
+| WS | `/ws` | pushes `hello`, `status`, `favstats`, `history`, `changed`, `config` |
+
+---
+
+## Development
+
+```bash
+cd backend && npm install && npm run dev       # AMI_MOCK=true (simulated node) on :8080
+cd frontend && npm install && npm run dev      # Vite on :5173, proxies /api and /ws
+cd backend && npm test                         # unit tests
+```
+
+Project layout:
+
+```
+allstarVCR/
+├── windows/                 Node Builder: Windows app that writes a ready-to-run Pi card
+├── deploy/pi-*.sh           Pi first boot: configure the ASL node, install allstarVCR
+├── setup.sh                 interactive settings → .env
+├── install.sh               bare-metal install (systemd)
+├── deploy/allstarvcr.service.example
+├── Dockerfile · docker-compose.yml · .env.example
+├── bin/update-dashboard.sh  nightly self-update (optional)
+├── backend/
+│   ├── server.js            Express REST API, WebSocket push, wiring
+│   ├── src/
+│   │   ├── settings.js      settings schema, .env read/write, validation
+│   │   ├── config.js        settings → runtime config
+│   │   ├── setup-server.js  first-run web wizard
+│   │   ├── ami.js           AMI client · mock-ami.js simulated node
+│   │   ├── node-control.js  status polling + connect/disconnect
+│   │   ├── scheduler.js     cron jobs (connect/disconnect/pre-drop/record)
+│   │   └── …                nodedb, recorder, qso1, widget, time, validate, store
+│   └── test/
+└── frontend/src/            Vue 3 + Tailwind (views, components, lib)
+```

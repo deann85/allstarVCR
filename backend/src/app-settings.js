@@ -1,0 +1,93 @@
+'use strict';
+/**
+ * Operator-adjustable behavior, edited on the Settings page and stored in db.json
+ * (settings.app). Every value has a recommended default, so a fresh install behaves well and
+ * "Reset to recommended" always has something to go back to.
+ *
+ * Station identity, AMI and the dashboard login stay in .env (they need a restart).
+ */
+const { HttpError } = require('./validate');
+
+// Recommended values. Keep in sync with the descriptions on the Settings page.
+const RECOMMENDED = {
+  scheduler: {
+    // Before a scheduled connect, disconnect what earlier schedules linked, so two nets never overlap
+    // on the node (best practice: clear the old link before bringing up the new one).
+    dropBeforeConnect: true,
+    // How many minutes before the connect the drop happens (gives the old link time to close).
+    dropLeadMinutes: 1,
+    // 'scheduled': only links made by schedules (hand-made links stay up). 'all': every link.
+    dropScope: 'scheduled',
+    // A scheduled connect/disconnect that fails is retried this many times in total...
+    attempts: 3,
+    // ...waiting this long between tries.
+    retryDelaySec: 10,
+  },
+  recorder: {
+    // Manual recordings stop by themselves after this long (scheduled ones use the schedule's end).
+    maxMinutes: 180,
+    // A scheduled recording starts this long after the link connects, so it doesn't catch the
+    // "connected" announcement.
+    startDelaySec: 4,
+  },
+  listen: {
+    // The shared listening call to the node hangs up this long after the last listener stops.
+    idleHangupSec: 10,
+  },
+};
+
+const LIMITS = {
+  scheduler: {
+    dropLeadMinutes: [1, 15],
+    attempts: [1, 5],
+    retryDelaySec: [2, 120],
+  },
+  recorder: {
+    maxMinutes: [5, 720],
+    startDelaySec: [0, 30],
+  },
+  listen: {
+    idleHangupSec: [0, 300],
+  },
+};
+
+const SCOPES = ['scheduled', 'all'];
+
+/** Current settings: stored values over the recommended defaults (new keys appear automatically). */
+function current(stored = {}) {
+  const out = {};
+  for (const [sec, defs] of Object.entries(RECOMMENDED)) out[sec] = { ...defs, ...(stored?.[sec] || {}) };
+  return out;
+}
+
+function int(v, [min, max], label) {
+  const n = Number(v);
+  if (!Number.isInteger(n) || n < min || n > max) throw new HttpError(400, `${label} must be a whole number from ${min} to ${max}`);
+  return n;
+}
+
+/** Validates a partial update ({ scheduler: { dropLeadMinutes: 2 } }) and returns the merged result. */
+function update(stored, patch) {
+  if (!patch || typeof patch !== 'object') throw new HttpError(400, 'Expected a settings object');
+  const next = current(stored);
+  for (const [sec, vals] of Object.entries(patch)) {
+    if (!(sec in RECOMMENDED)) throw new HttpError(400, `Unknown settings section "${sec}"`);
+    if (!vals || typeof vals !== 'object') throw new HttpError(400, `Settings "${sec}" must be an object`);
+    for (const [k, v] of Object.entries(vals)) {
+      if (!(k in RECOMMENDED[sec])) throw new HttpError(400, `Unknown setting "${sec}.${k}"`);
+      const def = RECOMMENDED[sec][k];
+      if (typeof def === 'boolean') {
+        if (typeof v !== 'boolean') throw new HttpError(400, `${sec}.${k} must be true or false`);
+        next[sec][k] = v;
+      } else if (k === 'dropScope') {
+        if (!SCOPES.includes(v)) throw new HttpError(400, `scheduler.dropScope must be one of: ${SCOPES.join(', ')}`);
+        next[sec][k] = v;
+      } else {
+        next[sec][k] = int(v, LIMITS[sec][k], `${sec}.${k}`);
+      }
+    }
+  }
+  return next;
+}
+
+module.exports = { RECOMMENDED, LIMITS, SCOPES, current, update };

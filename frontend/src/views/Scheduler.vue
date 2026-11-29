@@ -1,0 +1,189 @@
+<script setup>
+import { ref, computed, onMounted, watch } from 'vue';
+import { api } from '../lib/api';
+import { live } from '../lib/live';
+import { attempt } from '../lib/toast';
+import { DAYS, fmtTime, fmtDate, fmtStamp, toMin, prefs, ctParts, tz } from '../lib/ct';
+import Modal from '../components/Modal.vue';
+import ScheduleForm from '../components/ScheduleForm.vue';
+
+const schedules = ref([]);
+const editing = ref(null);
+const confirmDel = ref(null);
+
+async function load() {
+  schedules.value = await api.get('/schedules').catch(() => schedules.value);
+}
+onMounted(load);
+watch(() => live.rev.schedules, load);
+
+const sorted = computed(() =>
+  [...schedules.value].sort((a, b) => Number(b.enabled) - Number(a.enabled) || toMin(a.connect) - toMin(b.connect))
+);
+
+const blank = () => ({
+  label: '',
+  node: '',
+  mode: 'transceive',
+  connect: '19:00',
+  disconnect: '20:00',
+  days: [1, 2, 3, 4, 5],
+  oneTime: false,
+  date: ctParts().date,
+  enabled: true,
+});
+
+async function save(draft) {
+  const r = draft.id
+    ? await attempt(() => api.put(`/schedules/${draft.id}`, draft), 'Schedule updated')
+    : await attempt(() => api.post('/schedules', draft), 'Schedule created');
+  if (r) {
+    editing.value = null;
+    load();
+  }
+}
+const toggle = (s) => attempt(() => api.put(`/schedules/${s.id}`, { enabled: !s.enabled }), `${s.label} ${s.enabled ? 'disabled' : 'enabled'}`).then(load);
+const toggleRecord = (s) =>
+  attempt(() => api.put(`/schedules/${s.id}`, { record: !s.record }), s.record ? `${s.label}: recording off` : `${s.label}: will record when it connects`).then(load);
+const run = (s, action) => attempt(() => api.post(`/schedules/${s.id}/run`, { action }), `${action} ${s.node} sent`);
+function remove(s) {
+  if (confirmDel.value !== s.id) {
+    confirmDel.value = s.id;
+    setTimeout(() => confirmDel.value === s.id && (confirmDel.value = null), 3500);
+    return;
+  }
+  confirmDel.value = null;
+  attempt(() => api.del(`/schedules/${s.id}`), 'Schedule deleted').then(load);
+}
+
+const clearHistory = () => attempt(() => api.del('/history'));
+
+const actionCls = (a) =>
+  ({ connect: 'text-emerald-400', disconnect: 'text-red-400', expired: 'text-zinc-500' })[a] || 'text-sky-400';
+</script>
+
+<template>
+  <div class="space-y-4">
+    <div class="flex flex-wrap items-center justify-between gap-3">
+      <div>
+        <h1 class="text-lg font-semibold text-zinc-100">Connection Scheduler</h1>
+        <p class="text-sm text-zinc-500">Automatically link and unlink nodes on a weekly schedule. All times are {{ tz.name }} ({{ tz.id }}).</p>
+      </div>
+      <button class="btn btn-primary" @click="editing = blank()">+ New Schedule</button>
+    </div>
+
+    <!-- Schedule list -->
+    <section class="panel overflow-hidden">
+      <div class="panel-title px-4 pt-4"><span>Schedules</span><span class="font-mono normal-case tracking-normal text-zinc-500">{{ schedules.filter((s) => s.enabled).length }} active</span></div>
+      <div v-if="!schedules.length" class="px-4 pb-8 pt-4 text-center text-sm text-zinc-500">
+        No schedules yet. Create one here, or use <router-link to="/guide" class="text-amber-400 hover:underline">Auto-Tune</router-link> in the Net Guide.
+      </div>
+      <ul class="divide-y divide-zinc-800/80">
+        <li v-for="s in sorted" :key="s.id" class="flex flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3" :class="!s.enabled && 'opacity-50'">
+          <button class="switch" :class="s.enabled && 'switch-on'" role="switch" :aria-checked="s.enabled" :title="s.enabled ? 'Disable' : 'Enable'" @click="toggle(s)">
+            <span class="switch-knob"></span>
+          </button>
+          <div class="min-w-[12rem] flex-1">
+            <div class="flex items-center gap-2">
+              <span class="font-semibold text-zinc-100">{{ s.label }}</span>
+              <span class="badge" :class="s.mode === 'monitor' ? 'bg-sky-500/15 text-sky-300' : 'bg-emerald-500/15 text-emerald-300'">
+                {{ s.mode === 'monitor' ? 'Monitor' : 'Transceive' }}
+              </span>
+              <span v-if="s.netId" class="badge bg-violet-500/15 text-violet-300" title="Created from the Net Guide">auto-tune</span>
+              <span v-if="s.recordOnly" class="badge bg-red-600/20 text-red-300" title="Only records; another schedule tunes the net">record only</span>
+              <span v-if="s.localNode" class="badge bg-amber-500/15 text-amber-300" title="Links one of your recording nodes, not the main node">
+                {{ s.localNode === 'spare' ? 'any recording node' : `on node ${s.localNode}` }}
+              </span>
+            </div>
+            <div class="font-mono text-sm text-amber-300">
+              {{ s.node }}
+              <span v-if="s.completedAt" class="ml-2 font-sans text-xs text-zinc-500">completed</span>
+            </div>
+          </div>
+          <div class="font-mono text-sm">
+            <span class="text-emerald-400">{{ fmtTime(s.connect, prefs.h24) }}</span>
+            <template v-if="s.disconnect">
+              <span class="text-zinc-600"> → </span><span class="text-red-400">{{ fmtTime(s.disconnect, prefs.h24) }}</span>
+              <sup v-if="toMin(s.disconnect) <= toMin(s.connect)" class="text-amber-400">+1</sup>
+            </template>
+            <span v-else class="text-zinc-600"> → stay</span>
+            <span class="ml-1 text-[10px] text-amber-500">{{ tz.abbr }}</span>
+          </div>
+          <div class="flex gap-1">
+            <template v-if="!s.oneTime">
+              <span
+                v-for="d in DAYS"
+                :key="d.v"
+                class="w-8 rounded py-0.5 text-center text-[10px] font-bold"
+                :class="s.days.includes(d.v) ? 'bg-amber-500/90 text-zinc-950' : 'bg-zinc-800 text-zinc-600'"
+              >{{ d.l }}</span>
+            </template>
+            <span v-else class="badge bg-zinc-800 py-1 text-zinc-300">Once · {{ fmtDate(s.date, { weekday: 'short', month: 'short', day: 'numeric' }) }}</span>
+          </div>
+          <div class="ml-auto flex gap-1">
+            <button
+              class="btn btn-xs"
+              :class="s.record ? 'border-red-500 bg-red-600 text-white hover:bg-red-500' : 'border-zinc-700 text-zinc-400 hover:border-red-600 hover:text-red-300'"
+              :disabled="s.recordOnly"
+              :aria-pressed="Boolean(s.record)"
+              :title="s.recordOnly ? 'Record-only schedule (delete it to cancel)' : s.record ? 'Recording on: click to turn off' : 'Record each time this schedule connects'"
+              @click="toggleRecord(s)"
+            >
+              ● Rec
+            </button>
+            <template v-if="!s.recordOnly">
+              <button class="btn btn-ghost btn-xs" title="Connect now" @click="run(s, 'connect')">
+                <svg viewBox="0 0 10 10" class="h-2.5 w-2.5" aria-hidden="true"><path d="M1 0.5 L9.5 5 L1 9.5 Z" fill="currentColor" /></svg>
+                Run
+              </button>
+              <button v-if="s.disconnect" class="btn btn-ghost btn-xs" title="Disconnect now" @click="run(s, 'disconnect')">■ Stop</button>
+            </template>
+            <button class="btn btn-xs" @click="editing = { ...s }">Edit</button>
+            <button class="btn btn-xs" :class="confirmDel === s.id ? 'btn-danger animate-pulse' : 'hover:border-red-700'" @click="remove(s)">
+              {{ confirmDel === s.id ? 'Confirm' : 'Delete' }}
+            </button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
+    <!-- History -->
+    <section class="panel overflow-hidden">
+      <div class="panel-title px-4 pt-4">
+        <span>Execution History</span>
+        <button v-if="live.history.length" class="btn btn-ghost btn-xs normal-case tracking-normal" @click="clearHistory">Clear</button>
+      </div>
+      <div class="max-h-96 overflow-auto">
+        <table class="w-full min-w-[640px] text-xs">
+          <thead class="sticky top-0 bg-zinc-900 text-left uppercase tracking-wider text-zinc-500">
+            <tr class="border-y border-zinc-800">
+              <th class="px-4 py-2">Time ({{ tz.abbr }})</th>
+              <th class="px-4 py-2">Schedule</th>
+              <th class="px-4 py-2">Action</th>
+              <th class="px-4 py-2">Result</th>
+              <th class="px-4 py-2">Source</th>
+              <th class="px-4 py-2">Detail</th>
+            </tr>
+          </thead>
+          <tbody class="font-mono">
+            <tr v-if="!live.history.length">
+              <td colspan="6" class="px-4 py-6 text-center font-sans text-zinc-500">Nothing has run yet.</td>
+            </tr>
+            <tr v-for="h in live.history" :key="h.id" class="border-b border-zinc-800/60">
+              <td class="whitespace-nowrap px-4 py-1.5 text-zinc-400">{{ fmtStamp(h.ts, prefs.h24) }}</td>
+              <td class="px-4 py-1.5 font-sans text-zinc-200">{{ h.label || '—' }} <span v-if="h.node" class="font-mono text-amber-300/80">{{ h.node }}</span></td>
+              <td class="px-4 py-1.5" :class="actionCls(h.action)">{{ h.action }}</td>
+              <td class="px-4 py-1.5"><span :class="h.ok ? 'text-emerald-400' : 'text-red-400'">{{ h.ok ? 'OK' : 'FAIL' }}</span></td>
+              <td class="px-4 py-1.5 text-zinc-500">{{ h.source }}</td>
+              <td class="max-w-md truncate px-4 py-1.5 text-zinc-500" :title="h.message">{{ h.message }}</td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <Modal v-if="editing" :title="editing.id ? 'Edit Schedule' : 'New Schedule'" @close="editing = null">
+      <ScheduleForm :initial="editing" @save="save" @cancel="editing = null" />
+    </Modal>
+  </div>
+</template>

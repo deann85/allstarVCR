@@ -1,0 +1,42 @@
+import { createApp } from 'vue';
+import { createRouter, createWebHistory } from 'vue-router';
+import App from './App.vue';
+import Dashboard from './views/Dashboard.vue';
+import Scheduler from './views/Scheduler.vue';
+import NetGuide from './views/NetGuide.vue';
+import Recordings from './views/Recordings.vue';
+import Calendar from './views/Calendar.vue';
+import Settings from './views/Settings.vue';
+import { watch } from 'vue';
+import { connectLive, live } from './lib/live';
+import { setTimeZone } from './lib/ct';
+import './style.css';
+
+const router = createRouter({
+  history: createWebHistory(),
+  routes: [
+    { path: '/', component: Dashboard, meta: { title: 'Dashboard' } },
+    { path: '/scheduler', component: Scheduler, meta: { title: 'Scheduler' } },
+    { path: '/guide', component: NetGuide, meta: { title: 'Net Guide' } },
+    { path: '/calendar', component: Calendar, meta: { title: 'Calendar' } },
+    { path: '/recordings', component: Recordings, meta: { title: 'Recordings' } },
+    { path: '/settings', component: Settings, meta: { title: 'Settings' } },
+    { path: '/:pathMatch(.*)*', redirect: '/' },
+  ],
+});
+// Page title: "Dashboard · N0CALL 12345" (callsign and node come from the server's settings).
+const setTitle = () => {
+  const c = live.config;
+  const station = c ? [c.callsign, c.localNode].filter(Boolean).join(' ') : '';
+  document.title = `${router.currentRoute.value.meta.title || 'Dashboard'} · ${station || 'AllStar Node Dashboard'}`;
+};
+router.afterEach(setTitle);
+watch(() => live.config, setTitle);
+
+connectLive();
+// Load the node's timezone before the first render, so no view starts out in the wrong zone.
+fetch('/api/config')
+  .then((r) => (r.ok ? r.json() : null))
+  .then((c) => c && setTimeZone(c.timezone))
+  .catch(() => {})
+  .finally(() => createApp(App).use(router).mount('#app'));

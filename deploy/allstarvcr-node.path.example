@@ -1,0 +1,18 @@
+# systemd path unit for allstarVCR's Settings -> Nodes page (add/remove a recording node, restart
+# Asterisk). install.sh fills in @PREFIX@ and @SERVICE@ and installs it as
+# /etc/systemd/system/allstarvcr-node.path.
+#
+# The dashboard runs as a non-root user and can't edit /etc/asterisk. It writes
+# @PREFIX@/data/node-request.json; this unit sees the file and starts @SERVICE@-node.service
+# (bin/node-manage.sh, as root), which deletes the request, makes the change with AllStarLink's own
+# node-setup functions and writes @PREFIX@/data/node-result.json.
+
+[Unit]
+Description=Watch for allstarVCR node setup requests
+
+[Path]
+PathExists=@PREFIX@/data/node-request.json
+Unit=@SERVICE@-node.service
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,343 @@
+#!/usr/bin/env bash
+# allstarVCR bare-metal install (no Docker) for AllStarLink 3 on Debian 12/13:
+# x86_64 PCs/VMs and Raspberry Pi 4/5 (64-bit). Run ./setup.sh first (or let the web wizard ask later).
+#
+#   sudo ./install.sh             install or upgrade
+#   sudo ./install.sh uninstall   remove the service and the install folder (Asterisk is never touched)
+#
+# Options (environment variables):
+#   PREFIX=/opt/allstarvcr  SERVICE=allstarvcr  RUN_USER=asterisk
+#   YES=1                   answer "yes" to every question (unattended install)
+#   AUTO_UPDATES=yes|no     nightly OS security updates + allstarVCR updates (asked if unset)
+#   PACKAGED=1              set by the allstarvcr .deb's postinst: the web interface and npm packages
+#                           are prebuilt, and apt-get must not be called (apt is already running)
+#
+# What it does:
+#   - Downloads the official Node.js 22 LTS build for this CPU (x64 or arm64, SHA-256 verified) into
+#     $PREFIX/node. Nothing is added to apt and any system Node.js is left alone.
+#   - Builds the web interface and copies the app to $PREFIX, keeping data/ and .env on upgrades.
+#   - Installs a systemd service that runs as a non-root user, starts at boot and restarts on failure.
+#   - Optional (asks first): lame for recordings, a ufw rule for the public widget port, nightly updates.
+# It never edits /etc/asterisk. AMI setup is printed for you to do (see README, Step 1).
+set -euo pipefail
+
+SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+
+# Earlier versions installed as "asl-dashboard" in /opt/asl-dashboard. Upgrade that in place rather
+# than starting a second copy next to it (two schedulers would both send link commands).
+if [[ -z "${PREFIX:-}${SERVICE:-}" && -f /etc/systemd/system/asl-dashboard.service && ! -f /etc/systemd/system/allstarvcr.service ]]; then
+  PREFIX=/opt/asl-dashboard
+  SERVICE=asl-dashboard
+  echo "Found an existing install in /opt/asl-dashboard (service asl-dashboard); upgrading it in place."
+fi
+PREFIX=${PREFIX:-/opt/allstarvcr}
+SERVICE=${SERVICE:-allstarvcr}
+RUN_USER=${RUN_USER:-asterisk}
+UNIT_TEMPLATE="$SRC/deploy/allstarvcr.service.example"
+
+[[ $EUID -eq 0 ]] || { echo "Run with sudo: sudo $0 $*"; exit 1; }
+say() { printf '\n\033[1;33m==> %s\033[0m\n' "$*"; }
+ask() { # ask "question" -> 0 for yes
+  [[ "${YES:-}" == 1 ]] && return 0
+  [[ -t 0 ]] || return 1
+  local a
+  read -r -p "$1 [y/N]: " a
+  [[ "$a" =~ ^([yY]|[yY][eE][sS])$ ]]
+}
+envval() { # envval FILE KEY [ALIAS...] -> unquoted value
+  local f=$1 k v
+  shift
+  for k in "$@"; do
+    # `|| true`: a missing key makes grep fail, and under set -e + pipefail that would end install.sh.
+    v=$(grep -E "^[[:space:]]*$k=" "$f" 2>/dev/null | tail -1 | cut -d= -f2- | sed -E 's/^"(.*)"$/\1/; s/^'"'"'(.*)'"'"'$/\1/; s/[[:space:]]+#.*$//') || true
+    [[ -n "$v" ]] && { printf '%s' "$v"; return 0; }
+  done
+  return 0  # not found: print nothing, but don't fail the caller's $(...)
+}
+
+if [[ "${1:-}" == "uninstall" ]]; then
+  say "Removing service $SERVICE and $PREFIX"
+  systemctl disable --now "$SERVICE" "$SERVICE-update.timer" "$SERVICE-update.path" "$SERVICE-node.path" 2>/dev/null || true
+  rm -f "/etc/systemd/system/$SERVICE.service" "/etc/systemd/system/$SERVICE-update.service" "/etc/systemd/system/$SERVICE-update.timer" \
+    "/etc/systemd/system/$SERVICE-update.path" "/etc/systemd/system/$SERVICE-node.service" "/etc/systemd/system/$SERVICE-node.path"
+  # Our automatic OS security update settings (the unattended-upgrades package itself is left installed).
+  rm -f "/etc/apt/apt.conf.d/52$SERVICE-security-updates" "/etc/systemd/system/apt-daily-upgrade.timer.d/$SERVICE.conf"
+  rmdir /etc/systemd/system/apt-daily-upgrade.timer.d 2>/dev/null || true
+  # Screen settings (back to Raspberry Pi OS defaults at the next boot).
+  rm -f /etc/sysctl.d/99-allstarvcr-console.conf
+  for cfg in /boot/firmware/config.txt /boot/config.txt; do
+    [[ -f "$cfg" ]] && sed -i '/^# Added by allstarVCR: no under-voltage lightning bolt/,/^avoid_warnings=1$/d' "$cfg"
+  done
+  if command -v ufw >/dev/null; then
+    ufw status numbered 2>/dev/null | grep "$SERVICE public widget" | grep -oE '^\[ *[0-9]+\]' | tr -d '[] ' | sort -rn | while read -r n; do yes | ufw delete "$n" >/dev/null; done
+  fi
+  systemctl daemon-reload
+  if ask "Also delete $PREFIX (your settings, schedules and recordings)?"; then rm -rf "$PREFIX"; else echo "Kept $PREFIX."; fi
+  echo "Done. Your Asterisk configuration was not touched."
+  exit 0
+fi
+
+id "$RUN_USER" >/dev/null 2>&1 || { echo "User $RUN_USER not found. Is AllStarLink 3 installed? (or set RUN_USER=<user>)"; exit 1; }
+[[ -f "$UNIT_TEMPLATE" ]] || { echo "Missing $UNIT_TEMPLATE"; exit 1; }
+for cmd in curl tar xz; do command -v "$cmd" >/dev/null || { echo "Missing $cmd: sudo apt-get install -y curl tar xz-utils"; exit 1; }; done
+
+# ---------------------------------------------------------------- Node.js
+NODE_DIR="$PREFIX/node"
+if ! { [[ -x "$NODE_DIR/bin/node" ]] && "$NODE_DIR/bin/node" -e 'process.exit(+process.versions.node.split(".")[0] >= 20 ? 0 : 1)'; }; then
+  arch=$(dpkg --print-architecture 2>/dev/null || uname -m)
+  case "$arch" in
+    amd64 | x86_64) narch=x64 ;;
+    arm64 | aarch64) narch=arm64 ;;
+    armhf | armv7l) narch=armv7l; echo "Note: 32-bit ARM works but is untested; 64-bit Raspberry Pi OS / ASL3 is recommended." ;;
+    *) echo "Unsupported architecture: $arch (supported: amd64/x86_64, arm64/aarch64)"; exit 1 ;;
+  esac
+  say "Downloading Node.js 22 LTS for linux-$narch"
+  base=https://nodejs.org/dist/latest-v22.x
+  tmp=$(mktemp -d)
+  trap 'rm -rf "$tmp"' EXIT
+  curl -fsSL "$base/SHASUMS256.txt" -o "$tmp/SHASUMS256.txt"
+  file=$(grep -oE "node-v[0-9.]+-linux-$narch\.tar\.xz" "$tmp/SHASUMS256.txt" | head -1)
+  [[ -n "$file" ]] || { echo "Could not find a Node.js build for linux-$narch"; exit 1; }
+  curl -fsSL "$base/$file" -o "$tmp/$file"
+  (cd "$tmp" && grep " $file\$" SHASUMS256.txt | sha256sum -c -)
+  mkdir -p "$NODE_DIR"
+  rm -rf "${NODE_DIR:?}"/*
+  tar -xJf "$tmp/$file" -C "$NODE_DIR" --strip-components=1
+fi
+NPM="$NODE_DIR/bin/npm"
+export PATH="$NODE_DIR/bin:$PATH"
+echo "Node $("$NODE_DIR/bin/node" -v) ($(uname -m))"
+
+# ---------------------------------------------------------------- web interface
+if [[ -d "$SRC/frontend" ]]; then
+  say "Building the web interface"
+  owner=$(stat -c %U "$SRC")
+  sudo -u "$owner" env PATH="$PATH" bash -c "cd '$SRC/frontend' && '$NPM' install --no-audit --no-fund --loglevel=error && '$NPM' run build"
+else
+  [[ -f "$SRC/backend/public/index.html" ]] || { echo "No frontend/ to build and no prebuilt backend/public/"; exit 1; }
+  echo "Using the prebuilt web interface"
+fi
+
+# ---------------------------------------------------------------- app files
+say "Installing to $PREFIX"
+systemctl stop "$SERVICE" 2>/dev/null || true
+mkdir -p "$PREFIX/app" "$PREFIX/data"
+rm -rf "$PREFIX/app/src" "$PREFIX/app/public"
+cp -a "$SRC/backend/server.js" "$SRC/backend/package.json" "$SRC/backend/src" "$SRC/backend/public" "$PREFIX/app/"
+[[ -f "$SRC/backend/package-lock.json" ]] && cp -a "$SRC/backend/package-lock.json" "$PREFIX/app/"
+if [[ -d "$SRC/backend/node_modules" ]]; then
+  # Packaged install: npm packages come prebuilt with the release.
+  rm -rf "$PREFIX/app/node_modules"
+  cp -a "$SRC/backend/node_modules" "$PREFIX/app/"
+else
+  (cd "$PREFIX/app" && "$NPM" install --omit=dev --no-audit --no-fund --loglevel=error)
+fi
+[[ -f "$SRC/VERSION" ]] && cp "$SRC/VERSION" "$PREFIX/app/VERSION"
+chown -R root:root "$PREFIX/app" "$NODE_DIR"
+chown -R "$RUN_USER:$RUN_USER" "$PREFIX/data"
+
+# Settings: keep the installed .env unless the project's one (from ./setup.sh) is newer.
+if [[ -f "$SRC/.env" ]] && [[ ! -s "$PREFIX/.env" || "$SRC/.env" -nt "$PREFIX/.env" ]]; then
+  cp "$SRC/.env" "$PREFIX/.env"
+  echo "Settings copied from $SRC/.env"
+elif [[ ! -f "$PREFIX/.env" ]]; then
+  : >"$PREFIX/.env"
+  echo "No .env yet: the dashboard will open its setup page in your browser."
+fi
+# Owned by the service user so the first-run web wizard can write it; nobody else can read it.
+chown "$RUN_USER:$RUN_USER" "$PREFIX/.env"
+chmod 600 "$PREFIX/.env"
+
+# Recorder: Asterisk writes raw audio here; the dashboard converts it to MP3 with lame.
+REC_SPOOL=$(envval "$PREFIX/.env" RECORD_SPOOL_DIR)
+REC_SPOOL=${REC_SPOOL:-/var/spool/asterisk/monitor/asl-dashboard}
+mkdir -p "$REC_SPOOL"
+chown "$RUN_USER:$RUN_USER" "$REC_SPOOL"
+if ! command -v lame >/dev/null && [[ "${PACKAGED:-}" != 1 ]]; then # the package Depends on lame
+  if ask "Install lame (MP3 encoder, needed for the net recorder) with apt-get?"; then apt-get install -y lame; else echo "Skipped. Recording needs it later: sudo apt-get install -y lame"; fi
+fi
+
+# ---------------------------------------------------------------- systemd
+say "Installing systemd service $SERVICE"
+sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@RUN_USER@|$RUN_USER|g" -e "s|@REC_SPOOL@|$REC_SPOOL|g" -e "s|@SERVICE@|$SERVICE|g" "$UNIT_TEMPLATE" \
+  | grep -v '^#' >"/etc/systemd/system/$SERVICE.service"
+systemctl daemon-reload
+systemctl enable --now "$SERVICE"
+sleep 2
+systemctl --no-pager --lines=8 status "$SERVICE" || true
+
+# ---------------------------------------------------------------- Raspberry Pi screen
+# Many nodes have a screen on the Pi. Keep it free of kernel warnings such as "Undervoltage
+# detected!" and the lightning-bolt icon. They are still recorded: journalctl -k, vcgencmd get_throttled.
+cat >/etc/sysctl.d/99-allstarvcr-console.conf <<'EOF'
+# Installed by allstarVCR: only emergency/alert kernel messages on the screen (Raspberry Pi OS prints
+# critical ones too, e.g. under-voltage). Everything is still logged: journalctl -k
+kernel.printk = 2 4 1 3
+EOF
+sysctl -q -p /etc/sysctl.d/99-allstarvcr-console.conf 2>/dev/null || true
+PI_CFG=/boot/firmware/config.txt
+[[ -f "$PI_CFG" ]] || PI_CFG=/boot/config.txt
+if [[ -f "$PI_CFG" ]] && tr -d '\0' </proc/device-tree/model 2>/dev/null | grep -q 'Raspberry Pi' && ! grep -qE '^[[:space:]]*avoid_warnings=' "$PI_CFG"; then
+  # avoid_warnings=1 hides the icon only. (=2 would also allow turbo at low voltage: never use that.)
+  printf '\n[all]\n# Added by allstarVCR: no under-voltage lightning bolt on the screen\navoid_warnings=1\n' >>"$PI_CFG"
+  echo "Turned off the on-screen under-voltage icon (takes effect at the next reboot)"
+fi
+
+# ---------------------------------------------------------------- public widget port (firewall)
+PUB_PORT=$(envval "$PREFIX/.env" PUBLIC_WIDGET_PORT | tr -d ' ')
+DASH_PORT=$(envval "$PREFIX/.env" APP_PORT PORT)
+DASH_PORT=${DASH_PORT:-8080}
+if [[ -n "$PUB_PORT" && "$PUB_PORT" != "$DASH_PORT" ]] && command -v ufw >/dev/null && ufw status | grep -q "Status: active"; then
+  if ask "Allow the read-only public widget port $PUB_PORT/tcp through ufw?"; then
+    ufw allow "$PUB_PORT/tcp" comment "$SERVICE public widget (read-only)" >/dev/null
+    ufw status | grep -E "^$PUB_PORT/tcp" | sed 's/^/  /'
+  fi
+fi
+
+# ---------------------------------------------------------------- automatic updates (optional)
+want_updates=${AUTO_UPDATES:-}
+if [[ -z "$want_updates" ]]; then
+  if ask "Set up nightly automatic updates (Debian security updates at 04:00, allstarVCR + Node.js updates at 04:30)?"; then want_updates=yes; else want_updates=no; fi
+fi
+# Remembered for package upgrades (the .deb's postinst reads it).
+mkdir -p /etc/allstarvcr
+echo "$want_updates" >/etc/allstarvcr/auto-updates
+
+# The updater service is always installed: the dashboard's "Update now" button starts it through
+# $SERVICE-update.path (the dashboard runs as $RUN_USER and can't run apt itself; it drops a request file).
+install -d -m 755 "$PREFIX/bin"
+install -m 755 "$SRC/bin/update-dashboard.sh" "$PREFIX/bin/update-dashboard.sh"
+cat >"/etc/systemd/system/$SERVICE-update.service" <<EOF
+[Unit]
+Description=allstarVCR update (new allstarVCR release, Node.js patch/minor + npm fixes)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+Environment=PREFIX=$PREFIX
+Environment=SERVICE=$SERVICE
+Environment=RUN_USER=$RUN_USER
+ExecStart=$PREFIX/bin/update-dashboard.sh
+EOF
+sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@SERVICE@|$SERVICE|g" "$SRC/deploy/allstarvcr-update.path.example" | grep -v '^#' \
+  >"/etc/systemd/system/$SERVICE-update.path"
+
+# The node helper: Settings -> Nodes adds/removes recording nodes and restarts Asterisk through
+# $SERVICE-node.path (same request-file pattern as "Update now"). Only on ASL3 (needs node-setup).
+install -m 755 "$SRC/bin/node-manage.sh" "$PREFIX/bin/node-manage.sh"
+install -m 755 "$SRC/bin/wg44.sh" "$PREFIX/bin/wg44.sh"
+install -m 755 "$SRC/bin/asl-regmode.sh" "$PREFIX/bin/asl-regmode.sh"
+install -m 755 "$SRC/bin/allstarvcr-check.sh" "$PREFIX/bin/allstarvcr-check.sh"
+if [[ -x /usr/bin/node-setup && -f "$SRC/deploy/allstarvcr-node.path.example" ]]; then
+  cat >"/etc/systemd/system/$SERVICE-node.service" <<EOF
+[Unit]
+Description=allstarVCR node setup (add/remove a recording node, restart Asterisk)
+
+[Service]
+Type=oneshot
+Environment=PREFIX=$PREFIX
+Environment=RUN_USER=$RUN_USER
+ExecStart=$PREFIX/bin/node-manage.sh
+EOF
+  sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@SERVICE@|$SERVICE|g" "$SRC/deploy/allstarvcr-node.path.example" | grep -v '^#' \
+    >"/etc/systemd/system/$SERVICE-node.path"
+fi
+systemctl daemon-reload
+systemctl enable --now "$SERVICE-update.path" >/dev/null 2>&1
+[[ -f "/etc/systemd/system/$SERVICE-node.path" ]] && systemctl enable --now "$SERVICE-node.path" >/dev/null 2>&1
+
+if [[ "$want_updates" != "yes" ]]; then
+  systemctl disable --now "$SERVICE-update.timer" >/dev/null 2>&1 || true
+else
+  say "Setting up automatic updates"
+  # 1) Operating system: Debian security updates only, nightly at 04:00, never reboots.
+  if ! dpkg -s unattended-upgrades >/dev/null 2>&1; then
+    if [[ "${PACKAGED:-}" == 1 ]]; then # apt is running us; it can't install more packages now
+      echo "unattended-upgrades is not installed, so OS security updates are off."
+      echo "To turn them on: sudo apt install unattended-upgrades && sudo dpkg-reconfigure allstarvcr"
+    else
+      apt-get install -y unattended-upgrades
+    fi
+  fi
+  cat >"/etc/apt/apt.conf.d/52$SERVICE-security-updates" <<'EOF'
+// Installed by allstarVCR (install.sh). Delete this file to turn automatic OS updates off.
+//
+// Debian SECURITY updates only:
+//  - nothing from the AllStarLink or other third-party repos
+//  - no Debian point releases
+//  - never Asterisk / ASL / DAHDI packages (belt and braces)
+//  - never an automatic reboot (the dashboard shows when one is needed)
+APT::Periodic::Update-Package-Lists "1";
+APT::Periodic::Unattended-Upgrade "1";
+APT::Periodic::AutocleanInterval "7";
+#clear Unattended-Upgrade::Allowed-Origins;
+#clear Unattended-Upgrade::Origins-Pattern;
+Unattended-Upgrade::Origins-Pattern {
+        "origin=Debian,codename=${distro_codename}-security,label=Debian-Security";
+};
+Unattended-Upgrade::Package-Blacklist {
+        "asterisk";
+        "asl3";
+        "allstar";
+        "dahdi";
+};
+Unattended-Upgrade::Automatic-Reboot "false";
+Unattended-Upgrade::Remove-Unused-Dependencies "false";
+Unattended-Upgrade::MinimalSteps "true";
+Dpkg::Options { "--force-confdef"; "--force-confold"; };
+EOF
+  mkdir -p /etc/systemd/system/apt-daily-upgrade.timer.d
+  cat >"/etc/systemd/system/apt-daily-upgrade.timer.d/$SERVICE.conf" <<'EOF'
+# Installed by allstarVCR: install OS security updates at 04:00 local time (away from evening nets),
+# and don't catch up right after a reboot.
+[Timer]
+OnCalendar=
+OnCalendar=*-*-* 04:00
+RandomizedDelaySec=10m
+Persistent=false
+EOF
+
+  # 2) allstarVCR itself (new releases from the apt repository) + Node.js same-major updates, nightly
+  #    at 04:30, by the $SERVICE-update.service installed above.
+  cat >"/etc/systemd/system/$SERVICE-update.timer" <<'EOF'
+[Unit]
+Description=Nightly allstarVCR update
+
+[Timer]
+OnCalendar=*-*-* 04:30
+RandomizedDelaySec=10m
+Persistent=false
+
+[Install]
+WantedBy=timers.target
+EOF
+  systemctl daemon-reload
+  systemctl enable --now apt-daily.timer apt-daily-upgrade.timer "$SERVICE-update.timer"
+  if [[ "${PACKAGED:-}" == 1 ]]; then
+    echo "OS updates: Debian security fixes only, 04:00. allstarVCR updates: 04:30."
+  else # (the dry run can't run while apt is installing us)
+    echo "OS updates will come from:"
+    unattended-upgrade --dry-run --debug 2>&1 | grep -E "Allowed origins are|Initial blacklist" | sed 's/^/  /' || true
+  fi
+fi
+
+ip=$(hostname -I | awk '{print $1}')
+say "Done: http://$ip:$DASH_PORT"
+if [[ ! -s "$PREFIX/.env" ]]; then
+  echo "Open that address to finish setup in your browser."
+else
+  AMI_USER=$(envval "$PREFIX/.env" AMI_USERNAME); AMI_USER=${AMI_USER:-admin}
+  echo "If the dashboard says 'AMI offline', give it AMI access (this script never edits Asterisk):"
+  echo "  sudo cp /etc/asterisk/manager.conf /etc/asterisk/manager.conf.bak"
+  echo "  sudo nano /etc/asterisk/manager.conf     # [$AMI_USER] section with your AMI password (see README, Step 1)"
+  echo "  sudo asterisk -rx \"manager reload\""
+fi
+echo "Logs:     journalctl -u $SERVICE -f"
+if [[ "${PACKAGED:-}" == 1 ]]; then
+  echo "Settings: edit $PREFIX/.env, then: sudo systemctl restart $SERVICE"
+  echo "Upgrade:  sudo apt update && sudo apt upgrade (or Update now in the dashboard)"
+else
+  echo "Settings: re-run ./setup.sh then sudo ./install.sh (or edit $PREFIX/.env and: sudo systemctl restart $SERVICE)"
+  echo "Upgrade:  git pull && sudo ./install.sh"
+fi

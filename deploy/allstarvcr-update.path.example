@@ -1,0 +1,16 @@
+# systemd path unit for allstarVCR's "Update now" button. install.sh fills in @PREFIX@ and @SERVICE@
+# and installs it as /etc/systemd/system/allstarvcr-update.path.
+#
+# The dashboard runs as a non-root user and can't run apt. When the operator clicks "Update now" it
+# creates @PREFIX@/data/update-request; this unit sees the file and starts @SERVICE@-update.service
+# (bin/update-dashboard.sh, as root), which deletes the request and installs any update.
+
+[Unit]
+Description=Watch for allstarVCR "Update now" requests
+
+[Path]
+PathExists=@PREFIX@/data/update-request
+Unit=@SERVICE@-update.service
+
+[Install]
+WantedBy=multi-user.target

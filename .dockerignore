@@ -1,0 +1,10 @@
+.git
+**/node_modules
+backend/public
+backend/data
+data
+.env
+.env.*
+!.env.example
+*.log
+deploy

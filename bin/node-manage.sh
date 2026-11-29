@@ -1,0 +1,290 @@
+#!/usr/bin/env bash
+# Adds or removes a spare AllStar node (for recording several nets at once), or restarts Asterisk,
+# when the dashboard's Settings -> Nodes page asks for it. Run as root by <service>-node.path
+# (installed by install.sh) whenever the dashboard writes $PREFIX/data/node-request.json.
+#
+# It uses AllStarLink's own /usr/bin/node-setup functions (the code behind "sudo asl-menu"), running
+# the same steps as the menu's "Add node" / "Remove node" without its prompts. New nodes are always
+# "HUB node w/no radio interface" (Pseudo channel, duplex 2): no radio, so they can never transmit.
+#
+# Request (JSON, written by the dashboard, deleted here before anything else):
+#   { "id": "<12 hex>", "action": "add" | "remove" | "restart", "number": "<4-7 digits>", "password": "...",
+#     "sameAs": "<node>", "config64": "<base64>" }
+#   (wg-enable / wg-disable: the 44Net Connect tunnel, see bin/wg44.sh; config64 is the portal's
+#    WireGuard config with the private key filled in. regmode: "mode": "http" | "iax", how the
+#    nodes register with AllStarLink, see bin/asl-regmode.sh)   (add without a password: reuse that node's password; AllStarLink gives every
+#                             node on one server the same one)
+# Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
+#
+# Testing overrides: PREFIX, NODE_SETUP, CONFIG_DIR, NO_RESTART=1 (skip systemctl).
+set -uo pipefail
+
+PREFIX=${PREFIX:-/opt/allstarvcr}
+RUN_USER=${RUN_USER:-asterisk}
+NODE_BIN=${NODE_BIN:-$PREFIX/node/bin/node}
+NODE_SETUP=${NODE_SETUP:-/usr/bin/node-setup}
+REQUEST="$PREFIX/data/node-request.json"
+RESULT="$PREFIX/data/node-result.json"
+BACKUPS="$PREFIX/backups"
+
+log() { echo "[node-manage] $*"; }
+
+[[ -f "$REQUEST" ]] || exit 0
+req=$(head -c 4096 "$REQUEST")
+rm -f "$REQUEST"
+
+# Fields, one per line (JSON parsed by Node.js; nothing from the request is ever evaluated by bash).
+mapfile -t f < <("$NODE_BIN" -e '
+  let r = {};
+  try { r = JSON.parse(process.argv[1]); } catch {}
+  for (const k of ["id", "action", "number", "password", "sameAs", "config64", "mode"]) console.log(String(r[k] ?? "").replace(/[\r\n]/g, ""));
+' "$req")
+id=${f[0]:-}
+action=${f[1]:-}
+number=${f[2]:-}
+password=${f[3]:-}
+sameAs=${f[4]:-}
+config64=${f[5]:-}
+mode=${f[6]:-}
+unset req f
+
+# result <ok:true|false> <message>
+result() {
+  "$NODE_BIN" -e '
+    const [file, id, action, number, ok, message] = process.argv.slice(1);
+    require("fs").writeFileSync(file, JSON.stringify({ id, action, number, ok: ok === "true", message, at: new Date().toISOString() }, null, 2));
+  ' "$RESULT" "$id" "$action" "$number" "$1" "$2"
+  chown "$RUN_USER:$RUN_USER" "$RESULT" 2>/dev/null || true
+  log "$action ${number:-}: $1 $2"
+}
+fail() {
+  result false "$1"
+  exit 1
+}
+
+[[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode) ;; *) fail "Unknown request \"$action\"" ;; esac
+if [[ "$action" == add || "$action" == remove ]]; then
+  [[ "$number" =~ ^[1-9][0-9]{3,6}$ ]] || fail "The node number should be 4 to 7 digits."
+fi
+if [[ "$action" == add ]] && (( number >= 2000 )); then
+  if [[ -z "$password" && -n "$sameAs" ]]; then
+    [[ "$sameAs" =~ ^[1-9][0-9]{3,6}$ ]] || fail "Bad node number to copy the password from."
+  else
+    [[ "$password" =~ ^[0-9a-zA-Z_-]{6,40}$ ]] || fail "The node password should be letters and numbers (at least 6)."
+  fi
+fi
+
+# ---------------------------------------------------------------- 44Net Connect tunnel
+# The config holds the tunnel's private key: it only ever exists in a root-only temp file here.
+if [[ "$action" == wg-* ]]; then
+  WG44="$(cd "$(dirname "$0")" && pwd)/wg44.sh"
+  [[ -f "$WG44" ]] || fail "This installation has no 44Net Connect support yet (update allstarVCR)."
+  export WG44_STATE="$PREFIX/data/wg44.json" WG44_OWNER="$RUN_USER:$RUN_USER"
+  if [[ "$action" == wg-enable ]]; then
+    tmpconf=$(mktemp); chmod 600 "$tmpconf"
+    printf '%s' "$config64" | base64 -d >"$tmpconf" 2>/dev/null || { rm -f "$tmpconf"; fail "The tunnel config could not be read."; }
+    unset config64
+    out=$(bash "$WG44" enable "$tmpconf" 2>&1); rm -f "$tmpconf"
+  else
+    out=$(bash "$WG44" disable 2>&1)
+  fi
+  log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
+  last=$(tail -n 1 <<<"$out")
+  case "$last" in OK\ *) result true "${last#OK }" ;; FAIL\ *) result false "${last#FAIL }" ;; *) result false "The tunnel setup stopped unexpectedly: ${last:0:200}" ;; esac
+  exit 0
+fi
+
+# ---------------------------------------------------------------- restart
+if [[ "$action" == restart ]]; then
+  if [[ "${NO_RESTART:-}" == 1 ]]; then result true "Restart skipped (test)"; exit 0; fi
+  if systemctl restart asterisk; then
+    # Wait for Asterisk to answer again (up to a minute).
+    for _ in $(seq 1 30); do
+      if /usr/sbin/asterisk -rx 'core show version' >/dev/null 2>&1; then
+        result true "Asterisk restarted"
+        exit 0
+      fi
+      sleep 2
+    done
+    fail "Asterisk was restarted but is not answering yet. Give it a minute, then reload the page."
+  fi
+  fail "Asterisk could not be restarted (see: journalctl -u asterisk)"
+fi
+
+# ---------------------------------------------------------------- load node-setup's functions
+# Everything above its argument loop: functions and settings, without starting the menu (the same
+# way deploy/pi-node-config.sh does at first boot).
+[[ -r "$NODE_SETUP" ]] || fail "AllStarLink's node-setup was not found (is this an ASL3 system?)."
+grep -q '^while \[\[ \$# -gt 0 \]\]; do$' "$NODE_SETUP" || fail "This AllStarLink version is not supported for adding nodes here. Use: sudo asl-menu"
+_config_dir=${CONFIG_DIR:-}
+DESTDIR=${DESTDIR:-}
+set +u
+# shellcheck disable=SC1090
+source <(awk '/^while \[\[ \$# -gt 0 \]\]; do$/ { exit } { print }' "$NODE_SETUP")
+[[ -n "$_config_dir" ]] && CONFIG_DIR=$_config_dir
+logfile=/dev/null
+need=(TEMPLATE_EDIT_START TEMPLATE_EDIT_END TEMPLATE_CATEGORY_ADD TEMPLATE_CATEGORY_REMOVE get_iax_settings
+  get_node_settings do_node_set_defaults do_node_add_registration do_node_add_iax_registration
+  do_node_remove_registration do_node_remove_iax_registration do_update_chan_modules update_file_permissions)
+for fn in "${need[@]}"; do
+  declare -F "$fn" >/dev/null || fail "This AllStarLink version is not supported for adding nodes here (no $fn). Use: sudo asl-menu"
+done
+RPT="$CONFIG_DIR/rpt.conf"
+[[ -f "$RPT" ]] || fail "$RPT was not found."
+
+mapfile -t nodes < <(grep '^\[[0-9][0-9]*]' "$RPT" | sed -e 's/^\[//' -e 's/].*//')
+have() { local n; for n in "${nodes[@]}"; do [[ "$n" == "$1" ]] && return 0; done; return 1; }
+
+# ---------------------------------------------------------------- backup (restored on failure)
+mkdir -p "$BACKUPS"
+chmod 700 "$BACKUPS"
+backup="$BACKUPS/asterisk-$(date +%Y%m%d-%H%M%S)-$action-$number.tgz"
+tar -czf "$backup" -C "$(dirname "$CONFIG_DIR")" "$(basename "$CONFIG_DIR")" || fail "Could not back up $CONFIG_DIR; nothing was changed."
+ls -1t "$BACKUPS"/asterisk-*.tgz 2>/dev/null | tail -n +11 | xargs -r rm -f # keep the last 10
+restore() {
+  tar -xzf "$backup" -C "$(dirname "$CONFIG_DIR")" && log "restored $CONFIG_DIR from $backup"
+}
+# (No ERR trap: node-setup's functions use failing greps as tests. The outcome is checked at the end.)
+recheck() { mapfile -t nodes < <(grep '^\[[0-9][0-9]*]' "$RPT" | sed -e 's/^\[//' -e 's/].*//'); }
+
+REGMODE="$(cd "$(dirname "$0")" && pwd)/asl-regmode.sh"
+# Records the registration mode for the dashboard (DATA_DIR/regmode.json, no secrets).
+save_regmode() {
+  [[ -f "$REGMODE" ]] || return 0
+  local m; m=$(CONFIG_DIR="$CONFIG_DIR" bash "$REGMODE" status 2>/dev/null) || return 0
+  printf '{"mode":"%s","at":"%s"}\n' "$m" "$(date -u +%FT%TZ)" >"$PREFIX/data/regmode.json"
+  chown "$RUN_USER:$RUN_USER" "$PREFIX/data/regmode.json" 2>/dev/null || true
+}
+
+# ---------------------------------------------------------------- registration mode (HTTP / IAX)
+if [[ "$action" == regmode ]]; then
+  [[ "$mode" == http || "$mode" == iax ]] || fail "Unknown registration mode \"$mode\""
+  [[ -f "$REGMODE" ]] || fail "This installation can't change the registration mode yet (update allstarVCR)."
+  out=$(CONFIG_DIR="$CONFIG_DIR" NO_RELOAD="${NO_RESTART:-}" bash "$REGMODE" "$mode" 2>&1)
+  last=$(tail -n 1 <<<"$out")
+  if [[ "$last" == OK* ]]; then
+    save_regmode
+    result true "${last#OK }"
+    exit 0
+  fi
+  restore
+  fail "${last#FAIL }"
+fi
+
+# ---------------------------------------------------------------- add
+if [[ "$action" == add ]]; then
+  have "$number" && { fail "Node $number is already set up in rpt.conf."; }
+  # No password given: use the one node $sameAs registers with (same AllStarLink server, same password).
+  if (( number >= 2000 )) && [[ -z "$password" ]]; then
+    have "$sameAs" || fail "Node $sameAs is not set up here, so its password can't be reused. Enter the node password for $number."
+    CURRENT_NODE=$sameAs
+    get_node_settings
+    password=$CURRENT_PASSWORD
+    [[ "$password" =~ ^[0-9a-zA-Z_-]{6,40}$ ]] ||
+      fail "Node $sameAs has no AllStarLink password saved on this node, so it can't be reused. Enter the node password for $number from the AllStarLink portal."
+    log "node $number uses node $sameAs's password"
+  fi
+  main=${nodes[0]:-}
+  # The new node identifies with the station's callsign (the main node's, else CALLSIGN from .env).
+  callsign=""
+  if [[ -n "$main" ]]; then
+    CURRENT_NODE=$main
+    get_node_settings
+    callsign=$CURRENT_CALLSIGN
+  fi
+  if [[ -z "$callsign" || "$callsign" == NOTSET ]]; then
+    callsign=$(grep -E '^CALLSIGN=' "$PREFIX/.env" 2>/dev/null | head -1 | cut -d= -f2 | tr -d "'\" ")
+  fi
+  [[ "$callsign" =~ ^[A-Za-z0-9/]{3,}$ ]] || { fail "The station callsign is not set (Settings)."; }
+
+  # Same steps as do_node_add + do_query_node_defaults with "HUB node w/no radio interface".
+  CURRENT_NODE=$number
+  CURRENT_PASSWORD="=Not Set="
+  if (( number >= 2000 )); then NEW_PASSWORD=$password; else NEW_PASSWORD=""; fi
+  NEW_INTERFACE_TYPE=Pseudo
+  NEW_DUPLEX=2
+  NEW_CALLSIGN=${callsign^^}
+  CURRENT_CALLSIGN=NOTSET
+  NEW_CUSTOMIZATION_SELECTION=""
+  NEW_LINKTOLINK=${CURRENT_LINKTOLINK:-no}
+
+  TEMPLATE_EDIT_START "$RPT"
+  TEMPLATE_CATEGORY_ADD "$CURRENT_NODE" "node-main" "$RPT"
+  ex "$RPT" <<_END_OF_INPUT
+/^\[nodes]
+/^\[
+i
+${CURRENT_NODE} = radio@127.0.0.1/${CURRENT_NODE},NONE
+
+.
+:wq
+_END_OF_INPUT
+  get_iax_settings
+  sed -i -E -e "/^${CURRENT_NODE}\s*=\s*radio@/ { s/:[0-9]+\//\//; s/\//:$CURRENT_BINDPORT\//; s/:4569\//\// }" "$RPT"
+  TEMPLATE_EDIT_END "$RPT"
+
+  if (( CURRENT_NODE >= 2000 )); then
+    do_node_add_registration
+    do_node_add_iax_registration
+  fi
+  do_node_set_defaults
+
+  update_file_permissions "$CONFIG_DIR/extensions.conf" "$CONFIG_DIR/iax.conf" "$CONFIG_DIR/modules.conf" "$RPT" \
+    "$CONFIG_DIR/rpt_http_registrations.conf"
+
+  # Check the result before declaring success: the new node exists, the main node is untouched,
+  # and a registered node has its registration line.
+  recheck
+  ok=1
+  have "$number" || ok=0
+  [[ -z "$main" ]] || have "$main" || ok=0
+  grep -q "^${number} = radio@" "$RPT" || ok=0
+  if (( number >= 2000 )); then
+    grep -q "^register *=> *${number}:" "$CONFIG_DIR/rpt_http_registrations.conf" || ok=0
+  fi
+  if (( ! ok )); then
+    restore
+    fail "AllStarLink did not set up node $number correctly; nothing was changed."
+  fi
+  # Register the new node the same way as the others (IAX on T-Mobile and similar connections).
+  if [[ -f "$REGMODE" && "$(CONFIG_DIR="$CONFIG_DIR" bash "$REGMODE" status 2>/dev/null)" == iax ]]; then
+    CONFIG_DIR="$CONFIG_DIR" NO_RELOAD=1 bash "$REGMODE" iax >/dev/null 2>&1 || log "could not switch node $number to IAX registration"
+  fi
+  result true "Node $number was added. Asterisk restarts when nothing is going on."
+  exit 0
+fi
+
+# ---------------------------------------------------------------- remove
+if [[ "$action" == remove ]]; then
+  have "$number" || { result true "Node $number was not in rpt.conf (nothing to remove)."; exit 0; }
+  [[ "$number" == "${nodes[0]}" ]] && { fail "Node $number is the station's main node; it can't be removed here."; }
+  REM_NODE=$number
+
+  # Same steps as do_node_remove (without its prompt).
+  TEMPLATE_EDIT_START "$RPT"
+  TEMPLATE_CATEGORY_REMOVE "$REM_NODE" "$RPT"
+  sed -i -e "/^\[nodes]/,/^\[/ { /^${REM_NODE}\s*=/d }" "$RPT"
+  for cat in events functions morse telemetry wait-times; do
+    TEMPLATE_CATEGORY_REMOVE "${cat}-${REM_NODE}" "$RPT"
+  done
+  TEMPLATE_EDIT_END "$RPT"
+  do_node_remove_registration
+  do_node_remove_iax_registration
+  for conf in simpleusb usbradio voter; do
+    [[ -f "$CONFIG_DIR/$conf.conf" ]] || continue
+    TEMPLATE_EDIT_START "$CONFIG_DIR/$conf.conf"
+    TEMPLATE_CATEGORY_REMOVE "$REM_NODE" "$CONFIG_DIR/$conf.conf"
+    TEMPLATE_EDIT_END "$CONFIG_DIR/$conf.conf"
+  done
+  do_update_chan_modules
+  update_file_permissions "$CONFIG_DIR/iax.conf" "$CONFIG_DIR/modules.conf" "$RPT" "$CONFIG_DIR/rpt_http_registrations.conf"
+  main=${nodes[0]}
+  recheck
+  if have "$number" || ! have "$main"; then
+    restore
+    fail "AllStarLink did not remove node $number correctly; nothing was changed."
+  fi
+  result true "Node $number was removed. Asterisk restarts when nothing is going on."
+  exit 0
+fi

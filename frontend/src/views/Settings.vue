@@ -1,0 +1,189 @@
+<script setup>
+import { ref, computed, onMounted, watch } from 'vue';
+import { api } from '../lib/api';
+import { live } from '../lib/live';
+import { attempt } from '../lib/toast';
+import { tz } from '../lib/ct';
+import NodesPanel from '../components/NodesPanel.vue';
+import Net44Panel from '../components/Net44Panel.vue';
+import RegistrationPanel from '../components/RegistrationPanel.vue';
+
+const s = ref(null); // { values, recommended, limits, scopes }
+const keepDays = ref(0);
+const saving = ref(false);
+
+const load = async () => {
+  s.value = await api.get('/settings').catch(() => s.value);
+  keepDays.value = (await api.get('/recordings').catch(() => null))?.settings?.keepDays ?? keepDays.value;
+};
+onMounted(load);
+watch(() => live.rev.settings, load);
+
+const mins = (n) => (n === 1 ? '1 minute' : `${n} minutes`);
+const secs = (n) => (n === 0 ? 'right away' : n === 1 ? '1 second' : `${n} seconds`);
+const scopeLabel = { scheduled: 'Only links made by schedules', all: 'All links (including ones made by hand)' };
+
+// One entry per setting: how to show it. Values, recommendations and limits come from the server.
+const SECTIONS = [
+  {
+    key: 'scheduler',
+    title: 'Scheduler',
+    fields: [
+      {
+        key: 'dropBeforeConnect',
+        label: 'Disconnect before connecting the next net',
+        help: 'Best practice: clear the previous scheduled link before bringing up the next one, so two nets never play over each other.',
+        type: 'toggle',
+      },
+      { key: 'dropLeadMinutes', label: 'How long before', help: 'Gives the old link time to close before the new one connects.', type: 'select', options: [1, 2, 3, 5, 10, 15], fmt: mins, needs: 'dropBeforeConnect' },
+      {
+        key: 'dropScope',
+        label: 'What to disconnect',
+        help: 'Links you made by hand usually matter to you (a hub you sit on), so by default they stay up.',
+        type: 'select',
+        options: ['scheduled', 'all'],
+        fmt: (v) => scopeLabel[v],
+        needs: 'dropBeforeConnect',
+      },
+      { key: 'attempts', label: 'Tries for a scheduled connect/disconnect', help: 'A busy or unreachable node is tried again.', type: 'select', options: [1, 2, 3, 4, 5], fmt: (n) => (n === 1 ? 'once' : `${n} times`) },
+      { key: 'retryDelaySec', label: 'Wait between tries', type: 'select', options: [5, 10, 20, 30, 60, 120], fmt: secs },
+    ],
+  },
+  {
+    key: 'recorder',
+    title: 'Recorder',
+    fields: [
+      { key: 'maxMinutes', label: 'Default length limit for manual recordings', help: 'A safety stop if you forget. Scheduled recordings end with their schedule.', type: 'select', options: [30, 60, 90, 120, 180, 240, 360, 480, 720], fmt: mins },
+      { key: 'startDelaySec', label: 'Start scheduled recordings after the link connects by', help: 'Skips the "connected" announcement at the start of the recording.', type: 'select', options: [0, 2, 4, 6, 10, 15, 30], fmt: secs },
+    ],
+  },
+  {
+    key: 'listen',
+    title: 'Live listening',
+    fields: [
+      { key: 'idleHangupSec', label: 'Keep the listening connection open after the last listener stops', help: 'A short delay makes switching pages or nets instant.', type: 'select', options: [0, 5, 10, 30, 60, 120, 300], fmt: secs },
+    ],
+  },
+];
+
+const val = (sec, key) => s.value?.values?.[sec]?.[key];
+const rec = (sec, key) => s.value?.recommended?.[sec]?.[key];
+const isRec = (sec, key) => val(sec, key) === rec(sec, key);
+const show = (f, v) => (f.type === 'toggle' ? (v ? 'On' : 'Off') : f.fmt ? f.fmt(v) : String(v));
+// Keep a stored value selectable even if it isn't in the usual option list.
+const opts = (sec, f) => [...new Set([...f.options, val(sec, f.key)])].filter((x) => x !== undefined).sort((a, b) => (typeof a === 'number' ? a - b : 0));
+const changedCount = computed(() => (s.value ? SECTIONS.reduce((n, sec) => n + sec.fields.filter((f) => !isRec(sec.key, f.key)).length, 0) : 0));
+
+async function set(sec, key, value) {
+  saving.value = true;
+  const r = await attempt(() => api.put('/settings', { [sec]: { [key]: value } }), 'Saved');
+  saving.value = false;
+  if (r) s.value = r;
+}
+async function resetAll() {
+  const patch = {};
+  for (const sec of SECTIONS) patch[sec.key] = { ...s.value.recommended[sec.key] };
+  const r = await attempt(() => api.put('/settings', patch), 'All settings back to recommended');
+  if (r) s.value = r;
+}
+const setKeep = async (d) => {
+  const r = await attempt(() => api.put('/recordings-settings', { keepDays: Number(d) }), 'Saved');
+  if (r) keepDays.value = r.settings.keepDays;
+};
+</script>
+
+<template>
+  <div class="mx-auto max-w-4xl space-y-4">
+    <div class="flex flex-wrap items-center gap-3">
+      <h1 class="text-xl font-bold text-zinc-100">Settings</h1>
+      <span class="text-sm text-zinc-500">Recommended values are marked. Changes apply right away.</span>
+      <button v-if="changedCount" class="btn btn-ghost btn-xs ml-auto" :disabled="saving" @click="resetAll">
+        Reset {{ changedCount }} change{{ changedCount === 1 ? '' : 's' }} to recommended
+      </button>
+    </div>
+
+    <div v-if="!s" class="panel p-6 text-sm text-zinc-500">Loading…</div>
+
+    <template v-else>
+      <section v-for="sec in SECTIONS" :key="sec.key" class="panel p-4">
+        <div class="panel-title">{{ sec.title }}</div>
+        <div class="divide-y divide-zinc-800/80">
+          <div
+            v-for="f in sec.fields"
+            :key="f.key"
+            class="grid gap-x-6 gap-y-2 py-3 sm:grid-cols-[minmax(0,1fr)_16rem]"
+            :class="f.needs && !val(sec.key, f.needs) && 'opacity-40'"
+          >
+            <div>
+              <div class="flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-100">
+                {{ f.label }}
+                <span v-if="isRec(sec.key, f.key)" class="badge bg-emerald-500/15 text-emerald-400">recommended</span>
+                <span v-else class="badge bg-amber-500/15 text-amber-300">changed</span>
+              </div>
+              <div v-if="f.help" class="mt-0.5 text-xs text-zinc-500">{{ f.help }}</div>
+            </div>
+            <div class="flex flex-col items-stretch gap-1 sm:items-end">
+              <label v-if="f.type === 'toggle'" class="flex cursor-pointer items-center gap-2 text-sm text-zinc-300">
+                <input
+                  type="checkbox"
+                  class="h-4 w-4 accent-amber-500"
+                  :checked="val(sec.key, f.key)"
+                  :disabled="saving"
+                  @change="set(sec.key, f.key, $event.target.checked)"
+                />
+                {{ val(sec.key, f.key) ? 'On' : 'Off' }}
+              </label>
+              <select
+                v-else
+                class="input py-1.5 text-sm"
+                :value="val(sec.key, f.key)"
+                :disabled="saving || (f.needs && !val(sec.key, f.needs))"
+                @change="set(sec.key, f.key, typeof val(sec.key, f.key) === 'number' ? Number($event.target.value) : $event.target.value)"
+              >
+                <option v-for="o in opts(sec.key, f)" :key="o" :value="o">{{ show(f, o) }}{{ o === rec(sec.key, f.key) ? ' (recommended)' : '' }}</option>
+              </select>
+              <button v-if="!isRec(sec.key, f.key)" class="self-end text-xs text-amber-400 hover:underline" :disabled="saving" @click="set(sec.key, f.key, rec(sec.key, f.key))">
+                Reset to {{ show(f, rec(sec.key, f.key)) }}
+              </button>
+            </div>
+          </div>
+
+          <div v-if="sec.key === 'recorder'" class="grid gap-x-6 gap-y-2 py-3 sm:grid-cols-[minmax(0,1fr)_16rem]">
+            <div>
+              <div class="text-sm font-medium text-zinc-100">Keep recordings</div>
+              <div class="mt-0.5 text-xs text-zinc-500">Older recordings are deleted at 4:15 AM. Same setting as on the Recordings page.</div>
+            </div>
+            <select class="input py-1.5 text-sm" :value="keepDays" @change="setKeep($event.target.value)">
+              <option :value="0">forever</option>
+              <option v-for="d in [7, 14, 30, 60, 90, 180, 365]" :key="d" :value="d">{{ d }} days</option>
+            </select>
+          </div>
+        </div>
+      </section>
+
+      <NodesPanel />
+
+      <RegistrationPanel />
+
+      <Net44Panel />
+
+      <section class="panel p-4">
+        <div class="panel-title">Station</div>
+        <dl class="grid gap-x-6 gap-y-2 text-sm sm:grid-cols-[10rem_minmax(0,1fr)]">
+          <dt class="text-zinc-500">Callsign</dt>
+          <dd class="font-mono text-zinc-200">{{ live.config?.callsign || '—' }}</dd>
+          <dt class="text-zinc-500">Node</dt>
+          <dd class="font-mono text-zinc-200">{{ live.config?.localNode }}</dd>
+          <dt class="text-zinc-500">Time zone</dt>
+          <dd class="text-zinc-200">{{ tz.name }} ({{ live.config?.timezone }})</dd>
+          <dt class="text-zinc-500">Version</dt>
+          <dd class="font-mono text-zinc-200">allstarVCR {{ live.config?.version }}</dd>
+        </dl>
+        <p class="mt-3 text-xs text-zinc-500">
+          These come from the node's settings file and need a restart to change: on the node,
+          <code class="font-mono">sudo nano /opt/allstarvcr/.env</code> then <code class="font-mono">sudo systemctl restart allstarvcr</code>.
+        </p>
+      </section>
+    </template>
+  </div>
+</template>

@@ -1,0 +1,32 @@
+# allstarVCR with Docker Compose (amd64 or arm64 / Raspberry Pi 4/5).
+#
+#   ./setup.sh                      # writes .env (do this first: the .env file must exist)
+#   docker compose up -d --build
+#   docker compose logs -f
+services:
+  allstarvcr:
+    build: .
+    image: allstarvcr:latest
+    container_name: allstarvcr
+    restart: unless-stopped
+    # Host networking: AMI on a stock ASL3 install only listens on 127.0.0.1:5038, and this lets the
+    # container reach it. The dashboard is then served on the host's APP_PORT (default 8080).
+    network_mode: host
+    volumes:
+      # Your settings (written by ./setup.sh or the first-run web wizard). Must be a file, not a folder:
+      # if Docker created a folder named .env, remove it and run ./setup.sh.
+      - ./.env:/app/.env
+      # Schedules, nets, favorites, history (db.json) and finished recordings
+      - ./data:/app/data
+      # ASL node database (astdb.txt) for callsign/description lookups. Read-only.
+      - /var/lib/asterisk:/var/lib/asterisk:ro
+      # Recorder: Asterisk (on the host) writes raw audio here; same path inside and out.
+      # Create it first so Asterisk can write to it:
+      #   sudo install -d -o asterisk -g asterisk /var/spool/asterisk/monitor/asl-dashboard
+      - /var/spool/asterisk/monitor/asl-dashboard:/var/spool/asterisk/monitor/asl-dashboard
+    # SD-card friendly: small rotating logs.
+    logging:
+      driver: json-file
+      options:
+        max-size: 5m
+        max-file: "3"

@@ -1,0 +1,1144 @@
+'use strict';
+/**
+ * ASL Node Dashboard: Express REST API + WebSocket live status + Central Time scheduler.
+ *
+ *   REST  /api/...   (see README for the full list)
+ *   WS    /ws        pushes: hello, status, favstats, history, changed, config
+ */
+const http = require('http');
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const express = require('express');
+const { WebSocketServer } = require('ws');
+
+const cfg = require('./src/config');
+
+// Not configured yet: serve only the first-run setup wizard (it restarts us when done).
+if (cfg.needsSetup) {
+  require('./src/setup-server').start(cfg);
+  return; // eslint-disable-line no-unreachable -- CommonJS module scope
+}
+
+const v = require('./src/validate');
+const { Store } = require('./src/store');
+const { AMIClient } = require('./src/ami');
+const { MockAMI } = require('./src/mock-ami');
+const { NodeDB } = require('./src/nodedb');
+const { NodeControl } = require('./src/node-control');
+const { Scheduler } = require('./src/scheduler');
+const qso1 = require('./src/qso1');
+const { Recorder } = require('./src/recorder');
+const { ListenerPool } = require('./src/listener');
+const { Nodes } = require('./src/nodes');
+const { NodeManager } = require('./src/node-manager');
+const { ReleaseCheck } = require('./src/release-check');
+const appSettings = require('./src/app-settings');
+const { systemStatus } = require('./src/system');
+const { upcoming } = require('./src/occurrences');
+const widget = require('./src/widget');
+const { scheduleTimesFromNet } = require('./src/schedule-utils');
+const cron = require('node-cron');
+
+const { HttpError } = v;
+const { isPrivateAddress, parseAllowList } = require('./src/netguard');
+const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
+// True when a request reached us on a public address and isn't from an allow-listed remote address.
+const onPublicAddress = (req) =>
+  !cfg.allowPublicDashboard && !isPrivateAddress(req.socket.localAddress) && !remoteAllowed(req.socket.remoteAddress);
+
+// ------------------------------------------------------------------ services
+
+const store = new Store(path.join(cfg.dataDir, 'db.json'), {
+  settings: {
+    qso1: { enabled: false, lastSync: null, lastResult: null, hidden: [] },
+    recordings: { keepDays: 0 },
+    widget: { ...widget.DEFAULTS },
+  },
+  recordings: [],
+  favorites: [],
+  schedules: [],
+  nets: [
+    {
+      id: crypto.randomUUID(),
+      name: 'Example Evening Net (edit me)',
+      netControl: 'N0CALL',
+      description: 'Sample entry. Edit or delete it, or import your own nets as JSON.',
+      node: cfg.localNode,
+      hub: 'Local Node',
+      hubCallsign: '',
+      days: [2],
+      start: '19:00',
+      duration: 60,
+      category: 'social',
+    },
+  ],
+  history: [],
+});
+
+// Drop leftovers of removed features (DTMF/macro pad, rpt.conf scheduler method) from older installs.
+{
+  let dirty = false;
+  if ('macros' in store.data) dirty = delete store.data.macros;
+  for (const k of ['schedulerMethod', 'rptConfManaged']) if (k in store.data.settings) dirty = delete store.data.settings[k];
+  if (dirty) store.save();
+}
+
+const ami = cfg.ami.mock ? new MockAMI(cfg) : new AMIClient(cfg.ami);
+const nodedb = new NodeDB(cfg);
+const nodes = new Nodes({ cfg, store });
+const control = new NodeControl({ ami, cfg, nodedb, nodes });
+const scheduler = new Scheduler({ store, control, cfg });
+const recorder = new Recorder({ ami, control, store, cfg });
+scheduler.recorder = recorder;
+// Settings page values. First run: carry over RECORD_MAX_MINUTES / LISTEN_IDLE_HANGUP_SEC from .env
+// if they were changed there (those variables are superseded by the Settings page).
+if (!store.data.settings.app) {
+  const seed = {};
+  if (cfg.recordMaxMinutes !== appSettings.RECOMMENDED.recorder.maxMinutes) seed.recorder = { maxMinutes: Math.min(720, Math.max(5, cfg.recordMaxMinutes)) };
+  if (cfg.listen.idleHangupSec !== appSettings.RECOMMENDED.listen.idleHangupSec) seed.listen = { idleHangupSec: Math.min(300, cfg.listen.idleHangupSec) };
+  store.data.settings.app = seed;
+  store.save();
+}
+const prefs = () => appSettings.current(store.data.settings.app);
+const listeners = new ListenerPool({ ami, cfg, settings: prefs });
+const releases = new ReleaseCheck(cfg);
+const nodeManager = new NodeManager({
+  cfg,
+  store,
+  nodes,
+  control,
+  recorder,
+  listeners: () => listeners.listeners,
+  onChange: () => {
+    broadcast('config', publicConfig());
+    broadcast('changed', 'nodes');
+  },
+  onSchedulesChanged: () => {
+    store.save();
+    broadcast('changed', 'schedules');
+    scheduler.apply();
+  },
+});
+// ------------------------------------------------------------------ automatic links
+// Links the dashboard made on its own (Net Guide Play, "Record now") rather than the operator or a
+// schedule: { "local>target": { local, target, holds: Set<holdId>, at } }. Such a link is dropped
+// once nothing needs it any more: no browser that pressed Play (holds), no recording on it, and no
+// schedule that has taken it over. Release is decided here, on the server, which sees all of them.
+const autoLinks = new Map();
+const listenHolds = new Map(); // holdId -> key in autoLinks
+const linkKey = (local, target) => `${local}>${target}`;
+const isLinked = (local, target) => (control.statusOf(local).connections || []).some((c) => c.node === String(target));
+const recordingOn = (local, target) =>
+  recorder.list.find((r) => r.status === 'recording' && r.node === String(local) && r.targetNode === String(target));
+
+/** `owner`: the spare-node reservation made for it, let go as soon as the link is dropped. */
+function markAutoLink(local, target, owner = '') {
+  const key = linkKey(local, target);
+  if (!autoLinks.has(key)) autoLinks.set(key, { local: String(local), target: String(target), holds: new Set(), at: Date.now(), owner });
+  return autoLinks.get(key);
+}
+
+/** Why automatic link local>target must stay up ('' = nothing needs it). `ignoreRec`: a recording to not count. */
+function linkNeededBy(local, target, ignoreRec = null) {
+  const a = autoLinks.get(linkKey(local, target));
+  if (a?.holds.size) return 'someone is listening';
+  if (scheduler.linksOf(local)[target]) return 'a schedule uses it';
+  const rec = recordingOn(local, target);
+  if (rec && rec !== ignoreRec) return 'it is being recorded';
+  return '';
+}
+
+/** Drops automatic link local>target if nothing needs it. Resolves to { unlinked, reason }. */
+async function releaseAutoLink(local, target, ignoreRec = null) {
+  const key = linkKey(local, target);
+  if (!autoLinks.has(key)) return { unlinked: false, reason: 'not an automatic link' };
+  const why = linkNeededBy(local, target, ignoreRec);
+  if (why) {
+    // A recording now depends on it: unlink when that recording ends instead.
+    const rec = why === 'it is being recorded' && recordingOn(local, target);
+    if (rec && !rec.autoUnlink) {
+      rec.autoUnlink = true;
+      store.save();
+    }
+    return { unlinked: false, reason: why };
+  }
+  const { owner } = autoLinks.get(key);
+  autoLinks.delete(key);
+  scheduler.releaseSpare(local, owner); // free for the next Play / Record now right away
+  if (!isLinked(local, target)) return { unlinked: false, reason: 'already unlinked' };
+  await control.disconnect(target, local);
+  return { unlinked: true, reason: '' };
+}
+
+// Forget automatic links that are gone (dropped by hand, a schedule, or the far end). New ones get a
+// grace period: the link takes a moment to show up in the status.
+control.on('status', () => {
+  for (const [key, a] of autoLinks) {
+    if (!a.holds.size && Date.now() - a.at > 30e3 && !isLinked(a.local, a.target)) autoLinks.delete(key);
+  }
+});
+
+// A link made for a recording ("Record now" on a spare node) is dropped when the recording ends,
+// unless someone else (a listener, another recording, a schedule) still needs it.
+recorder.on('ended', (rec) => {
+  if (!rec.autoUnlink || !rec.targetNode) return;
+  // The main node only when it's a link the dashboard made itself (Play); never the operator's.
+  if (!nodes.isSpare(rec.node) && !autoLinks.has(linkKey(rec.node, rec.targetNode))) return;
+  markAutoLink(rec.node, rec.targetNode); // after a dashboard restart the registry is empty
+  releaseAutoLink(rec.node, rec.targetNode, rec).catch((e) => console.warn(`[rec] unlink ${rec.targetNode} from ${rec.node}: ${e.message}`));
+});
+
+// ------------------------------------------------------------------ auth
+
+const authEnabled = Boolean(cfg.web.user || cfg.web.password);
+const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
+const safeEqual = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
+
+function authOk(req) {
+  if (!authEnabled) return true;
+  const [type, b64] = (req.headers.authorization || '').split(' ');
+  if (type !== 'Basic' || !b64) return false;
+  const decoded = Buffer.from(b64, 'base64').toString('utf8');
+  const i = decoded.indexOf(':');
+  if (i < 0) return false;
+  return safeEqual(decoded.slice(0, i), cfg.web.user) & safeEqual(decoded.slice(i + 1), cfg.web.password);
+}
+
+// ------------------------------------------------------------------ app
+
+const app = express();
+app.disable('x-powered-by');
+// Refuse everything that arrives on a public address of this host (see netguard.js).
+app.use((req, res, next) => {
+  if (!onPublicAddress(req)) return next();
+  console.warn(`[guard] refused ${req.method} ${req.path} from ${req.socket.remoteAddress} via public ${req.socket.localAddress}`);
+  res
+    .status(403)
+    .type('text')
+    .send(
+      'The ASL dashboard only answers on the local network, because it can key your transmitter.\n\n' +
+        'Remote access: forward the port over SSH and browse to http://localhost:' + cfg.port + '\n' +
+        '  VS Code: Ports panel > Forward a Port > ' + cfg.port + '\n' +
+        '  Terminal: ssh -L ' + cfg.port + ':localhost:' + cfg.port + ' <user>@<this host>\n' +
+        'Or add your address to DASHBOARD_ALLOW_IPS in .env. Your address: ' + String(req.socket.remoteAddress).replace(/^::ffff:/, '') + '\n\n' +
+        '(The public schedule widget is on its own port and is not affected.)\n'
+    );
+});
+app.use(express.json({ limit: '2mb' }));
+
+app.get('/api/health', (req, res) => res.json({ ok: true, ami: ami.connected }));
+
+app.use((req, res, next) => {
+  if (authOk(req)) return next();
+  res.set('WWW-Authenticate', 'Basic realm="ASL Dashboard"').status(401).send('Authentication required');
+});
+
+const api = express.Router();
+const wrap = (fn) => (req, res, next) =>
+  Promise.resolve()
+    .then(() => fn(req, res))
+    .then((r) => {
+      if (r !== undefined && !res.headersSent) res.json(r);
+    })
+    .catch(next);
+
+// Identifies the installed frontend build, so open browser tabs can tell when they're out of date.
+let buildId = 'dev';
+try {
+  buildId = crypto.createHash('sha1').update(fs.readFileSync(path.join(cfg.staticDir, 'index.html'))).digest('hex').slice(0, 12);
+} catch {
+  /* frontend not built */
+}
+
+// CALLSIGN from settings; installs that predate it fall back to the node's entry in astdb.txt.
+const stationCallsign = () => cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase();
+
+const publicConfig = () => ({
+  version: cfg.version,
+  build: buildId,
+  localNode: cfg.localNode,
+  // Every local node (main first). Spare nodes record extra nets at the same time.
+  nodes: nodes.list(),
+  callsign: stationCallsign(),
+  nodeDescription: cfg.nodeDescription,
+  nodeLocation: cfg.nodeLocation,
+  timezone: cfg.timezone,
+  commandMode: cfg.commandMode,
+  dtmf: cfg.dtmf,
+  dtmfSuffix: cfg.dtmfSuffix,
+  amiMock: cfg.ami.mock,
+  authEnabled,
+  categories: v.CATEGORIES,
+});
+
+api.get('/config', wrap(() => publicConfig()));
+api.get('/status', wrap(() => control.status));
+
+// --- node control
+const MODES = ['transceive', 'monitor'];
+// `localNode` (optional) picks which of this station's nodes links; the main node by default.
+const localParam = (b) => {
+  const n = b?.localNode ? String(b.localNode) : cfg.localNode;
+  if (!nodes.isLocal(n)) throw new HttpError(400, `Node ${n} is not one of this station's nodes`);
+  return n;
+};
+api.post('/node/connect', wrap(async (req) => {
+  const node = v.node(req.body.node);
+  const local = localParam(req.body);
+  if (nodes.isLocal(node)) throw new HttpError(400, `Node ${node} is one of this station's own nodes`);
+  // Spare (recording) nodes only ever monitor.
+  const mode = local !== cfg.localNode ? 'monitor' : MODES.includes(req.body.mode) ? req.body.mode : 'transceive';
+  return { ok: true, localNode: local, output: await control.connect(node, mode, local), command: control.linkCommand(mode, node, local) };
+}));
+api.post('/node/disconnect', wrap(async (req) => {
+  const node = v.node(req.body.node);
+  return { ok: true, output: await control.disconnect(node, localParam(req.body)) };
+}));
+api.post('/node/disconnect-all', wrap(async (req) => ({ ok: true, output: await control.disconnectAll(localParam(req.body)) })));
+
+/**
+ * Net Guide play button: which local node to listen on for `node`. One that already has it linked;
+ * otherwise a free recording node (so the main node and its radio aren't touched); otherwise the
+ * main node. Links it in monitor mode when needed.
+ * Returns { localNode, autoLinked, hold }: `hold` (when the link is an automatic one) is passed to
+ * /listen/release when this browser stops, and the server decides whether the link can go.
+ */
+api.post('/listen/tune', wrap(async (req) => {
+  const node = v.node(req.body.node);
+  if (nodes.isLocal(node)) throw new HttpError(400, `Node ${node} is one of this station's own nodes`);
+  const hold = crypto.randomUUID();
+  const on = scheduler.nodeLinkedTo(node);
+  if (on) {
+    // Someone else's automatic link (another Play, a Record now): share it.
+    const a = autoLinks.get(linkKey(on, node));
+    if (!a) return { localNode: on, autoLinked: false, hold: null };
+    a.holds.add(hold);
+    listenHolds.set(hold, linkKey(on, node));
+    return { localNode: on, autoLinked: true, hold };
+  }
+  const owner = `listen:${hold}`;
+  const spare = scheduler.reserveSpare(owner);
+  const local = spare || cfg.localNode;
+  try {
+    await control.connect(node, 'monitor', local);
+  } catch (e) {
+    scheduler.releaseSpare(spare, owner);
+    throw e;
+  }
+  scheduler.settleSpare(spare, owner);
+  markAutoLink(local, node, owner).holds.add(hold);
+  listenHolds.set(hold, linkKey(local, node));
+  return { localNode: local, autoLinked: true, hold };
+}));
+
+/** The browser stopped listening: drop the link it made, unless something else now needs it. */
+api.post('/listen/release', wrap(async (req) => {
+  const hold = String(req.body.hold || '');
+  const key = listenHolds.get(hold);
+  if (!key) return { ok: true, unlinked: false, reason: 'unknown or already released' };
+  listenHolds.delete(hold);
+  const a = autoLinks.get(key);
+  if (!a) return { ok: true, unlinked: false, reason: 'already unlinked' };
+  a.holds.delete(hold);
+  return { ok: true, ...(await releaseAutoLink(a.local, a.target)) };
+}));
+
+// --- local nodes (Settings -> Nodes)
+const nodesView = () => ({ nodes: nodes.list(), asterisk: nodes.asterisk, setup: nodeManager.info });
+const nodesChanged = () => {
+  broadcast('config', publicConfig());
+  broadcast('changed', 'nodes');
+};
+api.get('/nodes', wrap(() => nodesView()));
+api.post('/nodes/add', wrap((req) => {
+  nodeManager.add({ number: req.body.number, password: req.body.password, sameAs: req.body.sameAs });
+  return nodesView();
+}));
+api.post('/nodes/restart', wrap(() => {
+  nodeManager.restart();
+  return nodesView();
+}));
+api.put('/nodes/:number', wrap((req) => {
+  if (!nodes.setLabel(req.params.number, v.text(req.body.label, 40))) throw new HttpError(404, 'Node not found');
+  nodesChanged();
+  return nodesView();
+}));
+api.delete('/nodes/:number', wrap((req) => {
+  nodeManager.remove(req.params.number);
+  return nodesView();
+}));
+// --- 44Net Connect (Settings -> Network): a WireGuard tunnel that gives a node behind CGNAT a public
+// 44.x.x.x address. Set up as root by bin/wg44.sh through the node helper (see NodeManager).
+let seenIp = { at: 0, ip: '', error: '' };
+async function publicIp() {
+  if (Date.now() - seenIp.at < 60e3) return seenIp;
+  try {
+    const r = await fetch('https://www.allstarlink.org/myip.php', { signal: AbortSignal.timeout(8000) });
+    seenIp = { at: Date.now(), ip: (await r.text()).trim().slice(0, 64), error: '' };
+  } catch (e) {
+    seenIp = { at: Date.now(), ip: '', error: e.message };
+  }
+  return seenIp;
+}
+const net44View = async () => {
+  const state = nodeManager.wgState;
+  const iface = state?.interface || 'wg44';
+  const addrs = (require('os').networkInterfaces()[iface] || []).map((a) => a.address);
+  const last = nodeManager.saved.lastResult;
+  const seen = !cfg.ami.mock && (state?.enabled || addrs.length) ? await publicIp() : null;
+  return {
+    helperInstalled: nodeManager.helperInstalled,
+    busy: nodeManager.info.busy?.action?.startsWith('wg-') ? nodeManager.info.busy : null,
+    otherBusy: Boolean(nodeManager.info.busy && !nodeManager.info.busy.action.startsWith('wg-')),
+    enabled: Boolean(state?.enabled),
+    address: state?.address || '',
+    up: addrs.length > 0,
+    publicIp: seen?.ip || '',
+    publicIpError: seen?.error || '',
+    lastResult: last && String(last.action).startsWith('wg-') ? last : null,
+  };
+};
+api.get('/net44', wrap(() => net44View()));
+api.post('/net44', wrap(async (req) => {
+  nodeManager.wgEnable({ config: req.body.config, privateKey: req.body.privateKey });
+  seenIp.at = 0;
+  return net44View();
+}));
+api.delete('/net44', wrap(async () => {
+  nodeManager.wgDisable();
+  seenIp.at = 0;
+  return net44View();
+}));
+
+// --- AllStarLink registration: HTTP (default) or IAX (T-Mobile Home Internet and other CGNAT /
+// cellular connections). Switched as root by bin/asl-regmode.sh through the node helper. The live
+// state comes from Asterisk: `iax2 show registry` lists the nodes registering over IAX.
+async function iaxRegistry() {
+  if (cfg.ami.mock || !ami.connected) return null;
+  const out = await ami.command('iax2 show registry').catch(() => null);
+  if (out === null) return null;
+  const rows = [];
+  for (const line of String(out).split(/\r?\n/)) {
+    const t = line.trim().split(/\s+/);
+    if (t.length >= 6 && nodes.isLocal(t[2])) rows.push({ node: t[2], perceived: t[3], state: t.slice(5).join(' ') });
+  }
+  return rows;
+}
+const regView = async () => {
+  const rows = await iaxRegistry();
+  const saved = nodeManager.regModeSaved;
+  const busy = nodeManager.info.busy;
+  const last = nodeManager.saved.lastResult;
+  return {
+    mode: rows ? (rows.length ? 'iax' : 'http') : saved?.mode || 'http',
+    live: rows !== null,
+    iax: rows || [],
+    helperInstalled: nodeManager.helperInstalled,
+    busy: busy?.action === 'regmode' ? busy : null,
+    otherBusy: Boolean(busy && busy.action !== 'regmode'),
+    lastResult: last?.action === 'regmode' ? last : null,
+  };
+};
+api.get('/registration', wrap(() => regView()));
+api.put('/registration', wrap(async (req) => {
+  nodeManager.setRegMode(String(req.body.mode || ''));
+  return regView();
+}));
+
+api.get('/lookup/:node', wrap(async (req) => {
+  const node = v.node(req.params.node);
+  return { node, ...(nodedb.lookup(node) || {}), stats: await nodedb.stats(node) };
+}));
+
+// --- generic CRUD for the JSON collections
+function crud(name, sanitize, after, hooks = {}) {
+  const list = () => store.data[name];
+  const done = async (item) => {
+    store.save();
+    const extra = after ? await after() : null;
+    broadcast('changed', name);
+    return extra?.error ? { ...item, warning: `Saved, but scheduler sync failed: ${extra.error}` } : item;
+  };
+  const find = (id) => {
+    const i = list().findIndex((x) => x.id === id);
+    if (i < 0) throw new HttpError(404, `${name} item not found`);
+    return i;
+  };
+  api.get(`/${name}`, wrap(() => list()));
+  api.post(`/${name}`, wrap(async (req) => {
+    const item = { id: crypto.randomUUID(), ...sanitize(req.body || {}), createdAt: new Date().toISOString() };
+    list().push(item);
+    return done(item);
+  }));
+  api.put(`/${name}/:id`, wrap(async (req) => {
+    const i = find(req.params.id);
+    const prev = list()[i];
+    const item = { ...prev, ...sanitize({ ...prev, ...(req.body || {}) }), id: prev.id, updatedAt: new Date().toISOString() };
+    if (item.enabled && !prev.enabled) delete item.completedAt;
+    hooks.onUpdate?.(prev, item);
+    list()[i] = item;
+    return done(item);
+  }));
+  api.delete(`/${name}/:id`, wrap(async (req) => {
+    const [item] = list().splice(find(req.params.id), 1);
+    hooks.onDelete?.(item);
+    return done(item);
+  }));
+}
+
+const sanitizeFavorite = (b) => ({
+  node: v.node(b.node),
+  label: v.text(b.label, 40),
+  note: v.text(b.note, 120),
+});
+/**
+ * schedule.localNode: '' = main node, 'spare' = any free recording node, or a spare node's number.
+ * Spare nodes only monitor, and must have an end time (or they'd stay linked forever).
+ */
+function scheduleLocalNode(b) {
+  const want = String(b.localNode ?? '');
+  if (!want || want === cfg.localNode) return '';
+  if (want !== 'spare' && !nodes.isSpare(want)) throw new HttpError(400, `Node ${want} is not one of this station's recording nodes`);
+  if (want === 'spare' && !nodes.spares().length) throw new HttpError(400, 'This station has no recording nodes yet (Settings -> Nodes)');
+  if (!b.recordOnly && !b.disconnect) throw new HttpError(400, 'A schedule on a recording node needs a disconnect time');
+  return want;
+}
+function sanitizeSchedule(b) {
+  const node = v.node(b.node);
+  if (nodes.isLocal(node)) throw new HttpError(400, `Node ${node} is one of this station's own nodes`);
+  const oneTime = Boolean(b.oneTime);
+  const localNode = scheduleLocalNode(b);
+  return {
+    label: v.text(b.label, 60) || `Node ${node}`,
+    node,
+    localNode,
+    mode: localNode ? 'monitor' : MODES.includes(b.mode) ? b.mode : 'transceive',
+    connect: v.time(b.connect, 'connect time'),
+    disconnect: b.disconnect ? v.time(b.disconnect, 'disconnect time') : '',
+    oneTime,
+    date: oneTime ? v.date(b.date) : '',
+    days: oneTime ? [] : v.days(b.days),
+    enabled: b.enabled !== false,
+    netId: v.text(b.netId, 80),
+    // Minutes early an Auto-Tune schedule connects; lets it follow later changes to the net's time.
+    netLead: b.netLead === undefined || b.netLead === null || b.netLead === '' ? null : v.int(b.netLead, 0, 120, 'netLead'),
+    record: Boolean(b.record),
+    // recordOnly: never connects/disconnects, only records (used when another schedule already tunes the net)
+    recordOnly: Boolean(b.recordOnly),
+    // created by a Record button (cancelling it deletes the schedule instead of just un-ticking record)
+    fromRecordButton: Boolean(b.fromRecordButton),
+    // listed on the public widget (connect schedules only)
+    public: b.public !== false,
+  };
+}
+function sanitizeNet(b) {
+  // `dates` (specific CT dates) is used for monthly nets such as "1st Saturday"; otherwise weekly `days`.
+  const dates = Array.isArray(b.dates) ? [...new Set(b.dates.slice(0, 24).map((d) => v.date(d)))].sort() : [];
+  const website = v.text(b.website, 200);
+  return {
+    name: v.text(b.name, 80, true, 'Net name'),
+    netControl: v.text(b.netControl, 40).toUpperCase(),
+    description: String(b.description ?? '').replace(/\r/g, '').replace(/[\u0000-\u0009\u000b-\u001f\u007f]+/g, ' ').trim().slice(0, 600),
+    node: v.node(b.node),
+    hub: v.text(b.hub, 60),
+    hubCallsign: v.text(b.hubCallsign, 20).toUpperCase(),
+    days: v.days(b.days, dates.length === 0),
+    dates,
+    start: v.time(b.start, 'start time'),
+    duration: v.int(b.duration, 5, 720, 'Duration (minutes)'),
+    category: v.CATEGORIES.includes(b.category) ? b.category : 'general',
+    website: /^https?:\/\/\S+$/i.test(website) ? website : '',
+    source: ['qso1', 'qso1-edited'].includes(b.source) ? b.source : 'local',
+    origin: v.text(b.origin, 60),
+    recurrenceLabel: v.text(b.recurrenceLabel, 60),
+  };
+}
+
+/**
+ * Re-computes weekly Auto-Tune schedules from their net's current time (the net was edited, or
+ * a QSO1 sync moved it, e.g. for DST). Returns the number of schedules changed.
+ */
+function retuneSchedules() {
+  const nets = new Map(store.data.nets.map((n) => [n.id, n]));
+  let changed = 0;
+  for (const s of store.data.schedules) {
+    if (!s.netId || s.oneTime || s.netLead === null || s.netLead === undefined) continue;
+    const net = nets.get(s.netId);
+    if (!net || !net.days?.length || net.dates?.length) continue;
+    const t = scheduleTimesFromNet(net, s.netLead, Boolean(s.disconnect));
+    if (t.connect !== s.connect || t.disconnect !== s.disconnect || t.days.join() !== s.days.join()) {
+      scheduler.log({
+        scheduleId: s.id,
+        label: s.label,
+        node: s.node,
+        action: 'retune',
+        ok: true,
+        message: `Net time changed: ${s.connect}-${s.disconnect || ''} -> ${t.connect}-${t.disconnect || ''}`,
+      });
+      Object.assign(s, t, { updatedAt: new Date().toISOString() });
+      changed++;
+    }
+  }
+  return changed;
+}
+async function afterNetsChange() {
+  if (!retuneSchedules()) return null;
+  store.save();
+  broadcast('changed', 'schedules');
+  return scheduler.apply();
+}
+
+crud('favorites', sanitizeFavorite, () => refreshFavStats());
+crud('schedules', sanitizeSchedule, () => scheduler.apply());
+crud('nets', sanitizeNet, afterNetsChange, {
+  // Editing an imported net keeps your version (it stops syncing); deleting one keeps it deleted.
+  onUpdate: (prev, item) => {
+    if (prev.source === 'qso1') item.source = 'qso1-edited';
+  },
+  onDelete: (item) => {
+    if (item.source?.startsWith('qso1')) {
+      const q = store.data.settings.qso1;
+      if (!q.hidden.includes(item.id)) q.hidden.push(item.id);
+    }
+  },
+});
+
+// ------------------------------------------------------------------ QSO1 net directory sync
+
+let qso1Busy = null;
+function qso1Status() {
+  const q = store.data.settings.qso1;
+  const counts = { synced: 0, edited: 0 };
+  for (const n of store.data.nets) {
+    if (n.source === 'qso1') counts.synced++;
+    else if (n.source === 'qso1-edited') counts.edited++;
+  }
+  return {
+    enabled: q.enabled,
+    lastSync: q.lastSync,
+    lastResult: q.lastResult,
+    hiddenCount: q.hidden.length,
+    syncing: Boolean(qso1Busy),
+    source: qso1.SOURCE_URL, // credited on the page
+    via: cfg.qso1Url, // where nodes get it: allstarVCR's cached copy
+    ...counts,
+  };
+}
+
+function syncQso1(trigger) {
+  if (qso1Busy) return qso1Busy;
+  qso1Busy = (async () => {
+    const q = store.data.settings.qso1;
+    const at = new Date().toISOString();
+    try {
+      const r = await qso1.fetchQso1({ tz: cfg.timezone, url: cfg.qso1Url, version: cfg.version });
+      const hidden = new Set(q.hidden);
+      const keep = store.data.nets.filter((n) => n.source !== 'qso1');
+      const keepIds = new Set(keep.map((n) => n.id));
+      const incoming = [];
+      let invalid = 0;
+      for (const n of r.nets) {
+        if (hidden.has(n.id) || keepIds.has(n.id)) continue;
+        if (!n.hub) {
+          // QSO1 rarely names the node; fill the channel name from the local ASL node database.
+          const info = nodedb.astdbInfo(n.node);
+          if (info) Object.assign(n, { hub: info.description, hubCallsign: info.callsign });
+        }
+        try {
+          incoming.push({ id: n.id, ...sanitizeNet(n), syncedAt: at });
+        } catch {
+          invalid++;
+        }
+      }
+      if (!incoming.length && r.fetched > 20) throw new Error(`parsed ${r.fetched} nets but none converted; page format may have changed`);
+      store.data.nets = [...keep, ...incoming];
+      const retuned = retuneSchedules();
+      q.lastSync = at;
+      q.lastResult = { ok: true, at, trigger, fetched: r.fetched, imported: incoming.length, retuned, skipped: { ...r.skipped, invalid, hidden: hidden.size } };
+      store.save();
+      scheduler.log({ action: 'qso1-sync', ok: true, source: trigger, message: `Imported ${incoming.length} nets from QSO One (qso1.net, via allstarVCR's copy; ${r.fetched} listed)${retuned ? `; re-tuned ${retuned} schedules` : ''}` });
+      broadcast('changed', 'nets');
+      if (retuned) {
+        broadcast('changed', 'schedules');
+        await scheduler.apply();
+      }
+      qso1Busy = null;
+      return qso1Status();
+    } catch (e) {
+      q.lastResult = { ok: false, at, trigger, error: e.message };
+      store.save();
+      scheduler.log({ action: 'qso1-sync', ok: false, source: trigger, message: e.message });
+      throw new HttpError(502, `QSO1 sync failed: ${e.message}`);
+    } finally {
+      qso1Busy = null;
+    }
+  })();
+  return qso1Busy;
+}
+
+api.get('/qso1', wrap(() => qso1Status()));
+api.put('/qso1', wrap(async (req) => {
+  const q = store.data.settings.qso1;
+  q.enabled = Boolean(req.body.enabled);
+  store.save();
+  if (q.enabled && !q.lastSync) return syncQso1('enable');
+  return qso1Status();
+}));
+api.post('/qso1/sync', wrap(() => syncQso1('manual')));
+api.post('/qso1/unhide', wrap(() => {
+  store.data.settings.qso1.hidden = [];
+  store.save();
+  return qso1Status();
+}));
+api.delete('/qso1', wrap(() => {
+  const q = store.data.settings.qso1;
+  const before = store.data.nets.length;
+  store.data.nets = store.data.nets.filter((n) => n.source !== 'qso1');
+  Object.assign(q, { enabled: false, hidden: [], lastResult: null });
+  store.save();
+  broadcast('changed', 'nets');
+  return { ...qso1Status(), removed: before - store.data.nets.length };
+}));
+
+// Daily refresh at 03:30 Central, plus a catch-up shortly after startup if the last sync is stale.
+cron.schedule('30 3 * * *', () => store.data.settings.qso1.enabled && syncQso1('daily').catch(() => {}), { timezone: cfg.timezone });
+setTimeout(() => {
+  const q = store.data.settings.qso1;
+  if (q.enabled && (!q.lastSync || Date.now() - Date.parse(q.lastSync) > 20 * 3600e3)) syncQso1('startup').catch(() => {});
+}, 15e3);
+
+// --- schedules extras
+api.post('/schedules/:id/run', wrap(async (req) => {
+  const action = req.body.action === 'disconnect' ? 'disconnect' : 'connect';
+  return scheduler.fire(req.params.id, action, 'manual');
+}));
+api.get('/history', wrap(() => store.data.history));
+api.delete('/history', wrap(() => {
+  store.data.history = [];
+  store.save();
+  broadcast('history', []);
+  return { ok: true };
+}));
+
+// --- calendar + public widget
+api.get('/calendar', wrap((req) => {
+  const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 31);
+  return { now: new Date().toISOString(), days, occurrences: upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, days }) };
+}));
+const widgetCtx = () => ({ store, cfg, nodedb, control });
+api.get('/widget', wrap(() => ({
+  settings: { ...widget.DEFAULTS, ...store.data.settings.widget },
+  defaultCallsign: nodedb.astdbInfo(cfg.localNode)?.callsign || '',
+  publicPort: cfg.publicPort || null,
+  publicListening: Boolean(publicServer?.listening),
+})));
+api.put('/widget', wrap((req) => {
+  const b = req.body || {};
+  const url = v.text(b.publicUrl, 200).replace(/\/+$/, '');
+  if (url && !/^https?:\/\/[^\s/]+(\/\S*)?$/i.test(url)) throw new HttpError(400, 'Public address must start with http:// or https://');
+  store.data.settings.widget = {
+    enabled: Boolean(b.enabled),
+    callsign: v.text(b.callsign, 12).toUpperCase().replace(/[^A-Z0-9/]/g, ''),
+    title: v.text(b.title, 80),
+    days: [3, 7, 14].includes(Number(b.days)) ? Number(b.days) : 7,
+    theme: b.theme === 'light' ? 'light' : 'dark',
+    showNode: b.showNode !== false,
+    publicUrl: url,
+  };
+  store.save();
+  return store.data.settings.widget;
+}));
+// Authenticated preview (works even while the public widget is turned off)
+api.get('/widget/render', (req, res) => {
+  const d = widget.widgetData(widgetCtx());
+  const theme = req.query.theme === 'light' ? 'light' : req.query.theme === 'dark' ? 'dark' : undefined;
+  if (req.query.format === 'svg') res.type('image/svg+xml').send(widget.renderSvg(d, { theme }));
+  else res.type('html').send(widget.renderHtml(d, { theme }));
+});
+
+// --- system update status (read-only)
+// --- Settings page
+const settingsView = () => ({ values: prefs(), recommended: appSettings.RECOMMENDED, limits: appSettings.LIMITS, scopes: appSettings.SCOPES });
+api.get('/settings', wrap(() => settingsView()));
+api.put('/settings', wrap(async (req) => {
+  const before = prefs().scheduler;
+  const next = appSettings.update(store.data.settings.app, req.body);
+  store.data.settings.app = next;
+  store.save();
+  // The drop-before-connect timers are armed per schedule; re-arm them if their timing changed.
+  if (before.dropBeforeConnect !== next.scheduler.dropBeforeConnect || before.dropLeadMinutes !== next.scheduler.dropLeadMinutes) await scheduler.apply();
+  broadcast('changed', 'settings');
+  return settingsView();
+}));
+
+api.get('/system', wrap(async () => ({ ...(await systemStatus(cfg)), release: releases.info })));
+api.post('/update/check', wrap(() => releases.check()));
+api.post('/update/now', wrap(() => {
+  if (!releases.info.repoConfigured) throw new HttpError(409, 'This node is not set up for allstarVCR updates yet (no apt source)');
+  return releases.request();
+}));
+
+// --- nets import / export
+api.get('/nets-export', wrap((req, res) => {
+  const stamp = new Date().toISOString().slice(0, 10);
+  res.set('Content-Disposition', `attachment; filename="asl-nets-${stamp}.json"`);
+  res.json({ version: 1, timezone: cfg.timezone, exportedAt: new Date().toISOString(), nets: store.data.nets });
+}));
+api.post('/nets-import', wrap((req) => {
+  const incoming = Array.isArray(req.body) ? req.body : req.body.nets;
+  if (!Array.isArray(incoming)) throw new HttpError(400, 'Expected an array of nets or { "nets": [...] }');
+  const replace = req.query.replace === '1' || req.body.replace === true;
+  const ok = [];
+  const errors = [];
+  incoming.forEach((n, i) => {
+    try {
+      const id = typeof n.id === 'string' && /^[\w-]{1,64}$/.test(n.id) ? n.id : crypto.randomUUID();
+      ok.push({ id, ...sanitizeNet(n) });
+    } catch (e) {
+      errors.push(`#${i + 1} ${n?.name || ''}: ${e.message}`);
+    }
+  });
+  if (replace) store.data.nets = ok;
+  else {
+    const byId = new Map(store.data.nets.map((n) => [n.id, n]));
+    for (const n of ok) byId.set(n.id, n);
+    store.data.nets = [...byId.values()];
+  }
+  store.save();
+  broadcast('changed', 'nets');
+  return { imported: ok.length, errors, total: store.data.nets.length };
+}));
+
+// --- recordings
+const publicRec = (r) => {
+  const { wav, ...rest } = r; // eslint-disable-line no-unused-vars
+  return rest;
+};
+api.get('/recordings', wrap(() => ({ recordings: store.data.recordings.map(publicRec), settings: store.data.settings.recordings })));
+api.post('/recordings/start', wrap(async (req) => {
+  const label = v.text(req.body.label, 80);
+  const maxMinutes = req.body.maxMinutes ? v.int(req.body.maxMinutes, 1, 720, 'Max minutes') : undefined;
+  const netId = v.text(req.body.netId, 80);
+  if (netId && store.data.recordings.some((r) => r.status === 'recording' && r.netId === netId)) {
+    throw new HttpError(409, 'This net is already being recorded');
+  }
+  const targetNode = req.body.targetNode ? v.node(req.body.targetNode, 'target node') : '';
+  let localNode = localParam(req.body);
+  let autoUnlink = false;
+  let linkedHere = false; // this request made the link (so it undoes it if recording fails)
+  const owner = `record:${crypto.randomUUID()}`;
+  let spare = null;
+  // link: true (Net Guide "Record now"): record from the local node that already has the net, or
+  // link one in monitor mode first: a free recording node (unlinked again afterwards), else, on a
+  // station without recording nodes, the main node.
+  if (req.body.link && targetNode) {
+    const on = scheduler.nodeLinkedTo(targetNode);
+    if (on) {
+      localNode = on;
+      // Joining an automatic link (e.g. one Play made): unlink it when done, unless a listener
+      // still needs it then.
+      autoUnlink = autoLinks.has(linkKey(on, targetNode));
+    } else {
+      spare = scheduler.reserveSpare(owner);
+      if (!spare && nodes.spares().length) {
+        // Never fall back to the main node here: it may be on another net, and the operator was
+        // promised that recording leaves it alone.
+        throw new HttpError(409, 'All recording nodes are busy (linked or recording). Try again when one is free.');
+      }
+      localNode = spare || cfg.localNode;
+      autoUnlink = Boolean(spare);
+      try {
+        await control.connect(targetNode, 'monitor', localNode);
+      } catch (e) {
+        scheduler.releaseSpare(spare, owner);
+        throw e;
+      }
+      linkedHere = true;
+      scheduler.settleSpare(spare, owner);
+      if (spare) markAutoLink(localNode, targetNode, owner);
+      await new Promise((r) => setTimeout(r, 3000)); // let the link come up before recording
+    }
+  }
+  try {
+    return publicRec(await recorder.start({ label, maxMinutes, netId, targetNode, localNode, autoUnlink, source: 'manual' }));
+  } catch (e) {
+    // No recording started, so nothing will ever unlink what we just linked: undo it now, unless
+    // something else (a listener, a schedule, another recording) has started using it meanwhile.
+    if (linkedHere) {
+      scheduler.releaseSpare(spare, owner);
+      markAutoLink(localNode, targetNode, owner);
+      await releaseAutoLink(localNode, targetNode).catch((err) => console.warn(`[rec] unlink ${targetNode} from ${localNode}: ${err.message}`));
+    }
+    throw e;
+  }
+}));
+api.post('/recordings/:id/stop', wrap(async (req) => publicRec(await recorder.stop(req.params.id, 'stopped by user'))));
+api.put('/recordings/:id', wrap((req) => {
+  const r = recorder.find(req.params.id);
+  if (!r) throw new HttpError(404, 'Recording not found');
+  r.label = v.text(req.body.label, 80, true, 'Label');
+  store.save();
+  broadcast('changed', 'recordings');
+  return publicRec(r);
+}));
+api.delete('/recordings/:id', wrap((req) => publicRec(recorder.remove(req.params.id))));
+api.put('/recordings-settings', wrap((req) => {
+  store.data.settings.recordings.keepDays = v.int(req.body.keepDays ?? 0, 0, 3650, 'Keep days');
+  store.save();
+  const pruned = recorder.prune();
+  return { settings: store.data.settings.recordings, pruned };
+}));
+api.get('/recordings/:id/audio', (req, res, next) => {
+  const r = recorder.find(req.params.id);
+  const file = r && recorder.filePath(r);
+  if (!file || !fs.existsSync(file)) return next(new HttpError(404, 'Audio not available'));
+  if (req.query.download) {
+    const safe = (r.label || r.id).replace(/[^\w .-]+/g, '_').slice(0, 60);
+    res.attachment(`${safe}${path.extname(file)}`);
+  }
+  res.sendFile(file, { acceptRanges: true }); // Range support so the player can seek
+});
+
+app.use('/api', api);
+app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
+
+// --- static frontend (built by Vite into ./public)
+if (fs.existsSync(path.join(cfg.staticDir, 'index.html'))) {
+  app.use(express.static(cfg.staticDir, { index: false, maxAge: '1h' }));
+  app.get('*', (req, res) => res.sendFile(path.join(cfg.staticDir, 'index.html')));
+} else {
+  app.get('/', (req, res) => res.type('text').send('Frontend not built. Run `npm run build` in ./frontend (or use Docker).'));
+}
+
+// eslint-disable-next-line no-unused-vars
+app.use((err, req, res, next) => {
+  const status = err.status || err.statusCode || 500;
+  if (status >= 500) console.error('[api]', err);
+  res.status(status).json({ error: err.message || 'Server error' });
+});
+
+// ------------------------------------------------------------------ websocket
+
+// HTTPS when TLS_CERT_FILE/TLS_KEY_FILE are set. One port serves both: a TLS handshake goes to the
+// HTTPS server, anything else gets a redirect to https://, so old http:// bookmarks keep working.
+function loadTls() {
+  if (!cfg.tls.cert || !cfg.tls.key) return null;
+  try {
+    return { cert: fs.readFileSync(cfg.tls.cert), key: fs.readFileSync(cfg.tls.key) };
+  } catch (e) {
+    console.error(`[http] TLS_CERT_FILE/TLS_KEY_FILE set but not readable (${e.message}); serving plain http`);
+    return null;
+  }
+}
+const tlsOpts = loadTls();
+const server = tlsOpts ? require('https').createServer(tlsOpts, app) : http.createServer(app);
+let listener = server;
+if (tlsOpts) {
+  const redirect = http.createServer((req, res) => {
+    const host = String(req.headers.host || `localhost:${cfg.port}`).replace(/[^\w.:\[\]-]/g, '');
+    res.writeHead(301, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain' });
+    res.end(`This dashboard uses https: https://${host}${req.url}\n`);
+  });
+  listener = require('net').createServer((sock) => {
+    sock.once('data', (buf) => {
+      sock.pause();
+      sock.unshift(buf);
+      (buf[0] === 0x16 ? server : redirect).emit('connection', sock); // 0x16: TLS handshake record
+      process.nextTick(() => sock.resume());
+    });
+    sock.on('error', () => {});
+  });
+  server.on('tlsClientError', () => {}); // e.g. a browser that doesn't trust the certificate yet
+}
+const wss = new WebSocketServer({ noServer: true });
+// Live node audio for the browser's Listen button: binary messages of 16-bit 8 kHz mono PCM.
+const listenWss = new WebSocketServer({ noServer: true, perMessageDeflate: false });
+
+/**
+ * WebSockets aren't protected by the browser's same-origin rules: any web page can open one to the
+ * dashboard, and the browser sends its saved login along. So a browser (it always sends Origin) may
+ * only connect from the dashboard's own address, or one listed in DASHBOARD_ALLOWED_ORIGINS.
+ * Non-browser clients send no Origin; they still need the login like every other request.
+ */
+const allowedOrigins = new Set(
+  String(cfg.allowedOrigins || '')
+    .split(/[\s,]+/)
+    .filter(Boolean)
+    .map((o) => {
+      try {
+        return new URL(o).origin.toLowerCase();
+      } catch {
+        console.warn(`[http] ignoring bad DASHBOARD_ALLOWED_ORIGINS entry "${o}"`);
+        return null;
+      }
+    })
+    .filter(Boolean)
+);
+function originOk(req) {
+  const origin = req.headers.origin;
+  if (origin === undefined) return true;
+  let u;
+  try {
+    u = new URL(origin);
+  } catch {
+    return false; // "null" (sandboxed frames, file://) and anything unparsable
+  }
+  if (allowedOrigins.has(u.origin.toLowerCase())) return true;
+  return (u.protocol === 'http:' || u.protocol === 'https:') && u.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
+}
+
+server.on('upgrade', (req, socket, head) => {
+  const p = req.url.split('?')[0];
+  if (!originOk(req)) {
+    console.warn(`[guard] refused WebSocket ${p} from origin ${req.headers.origin} (host ${req.headers.host})`);
+    socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (onPublicAddress(req) || (p !== '/ws' && p !== '/ws/listen') || !authOk(req)) {
+    socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
+    socket.destroy();
+    return;
+  }
+  if (p === '/ws/listen') {
+    // ?node=<local node> listens to that node (default: the main node).
+    const want = new URLSearchParams(req.url.split('?')[1] || '').get('node') || cfg.localNode;
+    if (!nodes.isLocal(want)) {
+      socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    return listenWss.handleUpgrade(req, socket, head, (ws) => listeners.get(want).addClient(ws));
+  }
+  wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
+});
+
+let favStats = {};
+
+wss.on('connection', (ws) => {
+  ws.isAlive = true;
+  ws.on('pong', () => (ws.isAlive = true));
+  ws.send(
+    JSON.stringify({
+      type: 'hello',
+      data: { config: publicConfig(), status: control.status, favStats, history: store.data.history.slice(0, 100) },
+    })
+  );
+});
+
+setInterval(() => {
+  for (const ws of wss.clients) {
+    if (!ws.isAlive) ws.terminate();
+    else {
+      ws.isAlive = false;
+      ws.ping();
+    }
+  }
+}, 30e3);
+
+function broadcast(type, data) {
+  const msg = JSON.stringify({ type, data });
+  for (const c of wss.clients) if (c.readyState === 1) c.send(msg);
+}
+
+// ------------------------------------------------------------------ wiring
+
+let favBusy = false;
+async function refreshFavStats() {
+  if (favBusy) return;
+  favBusy = true;
+  try {
+    const out = {};
+    for (const node of [...new Set(store.data.favorites.map((f) => f.node))]) {
+      out[node] = await nodedb.stats(node).catch((e) => ({ node, error: e.message }));
+    }
+    favStats = out;
+    broadcast('favstats', favStats);
+  } finally {
+    favBusy = false;
+  }
+}
+
+control.on('status', (s) => broadcast('status', s));
+scheduler.on('history', (h) => broadcast('history', h));
+scheduler.on('changed', () => broadcast('changed', 'schedules'));
+recorder.on('changed', () => broadcast('changed', 'recordings'));
+let recovered = false;
+ami.on('ready', () => {
+  if (recovered) return;
+  recovered = true;
+  recorder.recover().catch((e) => console.warn('[rec] recover:', e.message));
+});
+cron.schedule('15 4 * * *', () => recorder.prune(), { timezone: cfg.timezone });
+ami.on('ready', () => console.log(`[ami] logged in${cfg.ami.mock ? ' (mock)' : ` to ${cfg.ami.host}:${cfg.ami.port}`}`));
+ami.on('disconnected', () => console.warn('[ami] disconnected; reconnecting'));
+
+ami.start();
+control.start();
+listeners.listen();
+nodeManager.start();
+releases.start();
+scheduler.apply().then((r) => console.log(`[scheduler] ${r.armed} jobs armed`));
+refreshFavStats();
+setInterval(refreshFavStats, 120e3);
+
+listener.listen(cfg.port, cfg.host, () => {
+  console.log(`[http] ASL dashboard for ${cfg.callsign ? `${cfg.callsign} ` : ''}node ${cfg.localNode} on ${tlsOpts ? 'https' : 'http'}://${cfg.host}:${cfg.port} (scheduler TZ ${cfg.timezone})`);
+  if (!authEnabled) console.warn('[http] DASHBOARD_ADMIN_USER/DASHBOARD_ADMIN_PASSWORD not set: anyone who can reach this port can key your node.');
+});
+
+// ------------------------------------------------------------------ public widget listener
+// A separate, minimal server that serves ONLY the read-only widget. No dashboard, no API, no
+// auth needed, so this is the only port that should ever be reachable from the internet.
+var publicServer = null; // eslint-disable-line no-var
+if (cfg.publicPort) {
+  if (cfg.publicPort === cfg.port) throw new Error('PUBLIC_WIDGET_PORT must differ from PORT');
+  const pub = express();
+  pub.disable('x-powered-by');
+  pub.set('trust proxy', false);
+  const hits = new Map(); // ip -> { n, reset }
+  setInterval(() => hits.clear(), 10 * 60e3).unref();
+  pub.use((req, res, next) => {
+    const ip = req.socket.remoteAddress || '';
+    const now = Date.now();
+    const h = hits.get(ip) || { n: 0, reset: now + 60e3 };
+    if (now > h.reset) Object.assign(h, { n: 0, reset: now + 60e3 });
+    h.n++;
+    hits.set(ip, h);
+    if (h.n > 60) return res.status(429).type('text').send('Too many requests');
+    res.set({
+      'X-Content-Type-Options': 'nosniff',
+      'Referrer-Policy': 'no-referrer',
+      // Allow framing anywhere (QRZ); nothing else may load.
+      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'",
+      'Cache-Control': 'public, max-age=120',
+    });
+    if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).end();
+    if (!store.data.settings.widget?.enabled) return res.status(404).type('text').send('This widget is turned off.');
+    next();
+  });
+  const theme = (q) => (q === 'light' ? 'light' : q === 'dark' ? 'dark' : undefined);
+  pub.get(['/', '/widget'], (req, res) => res.type('html').send(widget.renderHtml(widget.widgetData(widgetCtx()), { theme: theme(req.query.theme) })));
+  pub.get('/widget.svg', (req, res) => res.type('image/svg+xml').send(widget.renderSvg(widget.widgetData(widgetCtx()), { theme: theme(req.query.theme) })));
+  pub.get('/widget.json', (req, res) => {
+    const d = widget.widgetData(widgetCtx());
+    res.json({ callsign: d.callsign, node: d.node, timezone: d.timezone, generatedAt: d.generatedAt, sessions: d.sessions });
+  });
+  pub.use((req, res) => res.status(404).type('text').send('Not found'));
+  publicServer = http.createServer(pub);
+  publicServer.on('error', (e) => console.error(`[public] could not listen on ${cfg.publicHost}:${cfg.publicPort}: ${e.message}`));
+  publicServer.listen(cfg.publicPort, cfg.publicHost, () => console.log(`[public] widget-only listener on http://${cfg.publicHost}:${cfg.publicPort}/widget`));
+}
+
+for (const sig of ['SIGINT', 'SIGTERM']) {
+  process.on(sig, () => {
+    console.log(`[app] ${sig}, shutting down`);
+    ami.stop?.();
+    listeners.close();
+    nodeManager.stop();
+    publicServer?.close();
+    listener.close(() => process.exit(0));
+    setTimeout(() => process.exit(0), 2000).unref();
+  });
+}
