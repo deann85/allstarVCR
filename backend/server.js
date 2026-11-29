@@ -34,6 +34,7 @@ const { Streamer } = require('./src/streamer');
 const { Nodes } = require('./src/nodes');
 const { NodeManager } = require('./src/node-manager');
 const { ReleaseCheck } = require('./src/release-check');
+const { RadioSetup, moduleRequest } = require('./src/radio');
 const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
 const { upcoming } = require('./src/occurrences');
@@ -114,6 +115,8 @@ const streamer = new Streamer({
   nodeStatus: (node) => control.statusOf(node),
   localNodes: () => nodes.numbers(),
 });
+// Radio page: the SimpleUSB interface and an SA818 radio module.
+const radio = new RadioSetup({ ami, cfg, nodes, statusOf: (n) => control.statusOf(n) });
 const nodeManager = new NodeManager({
   cfg,
   store,
@@ -459,6 +462,26 @@ api.get('/registration', wrap(() => regView()));
 api.put('/registration', wrap(async (req) => {
   nodeManager.setRegMode(String(req.body.mode || ''));
   return regView();
+}));
+
+// --- radio setup (SimpleUSB interface, SA818 module)
+const radioNode = (q) => {
+  const n = String(q || cfg.localNode);
+  if (!nodes.numbers().includes(n)) throw Object.assign(new Error(`Node ${n} is not one of this station's nodes`), { status: 400 });
+  return n;
+};
+const radioHelper = () => {
+  const busy = nodeManager.info.busy;
+  const last = nodeManager.saved.lastResult;
+  return { helperInstalled: nodeManager.helperInstalled, busy: busy?.action === 'sa818' ? busy : null, otherBusy: Boolean(busy && busy.action !== 'sa818'), lastResult: last?.action === 'sa818' ? last : null };
+};
+api.get('/radio', wrap(async (req) => ({ ...(await radio.info(radioNode(req.query.node))), helper: radioHelper() })));
+api.put('/radio', wrap(async (req) => ({ ...(await radio.apply(radioNode(req.body?.node), req.body?.changes, { save: Boolean(req.body?.save) })), helper: radioHelper() })));
+api.get('/radio/rx', wrap((req) => radio.rx(radioNode(req.query.node))));
+api.post('/radio/test-tone', wrap((req) => radio.testTone(radioNode(req.body?.node), req.body?.level)));
+api.post('/radio/module', wrap((req) => {
+  nodeManager.programRadio(moduleRequest(req.body || {}));
+  return radioHelper();
 }));
 
 // --- beta testing (a tester's code from ./beta-tester.sh on the update server)

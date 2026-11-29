@@ -13,6 +13,7 @@ const links = [
   { to: '/calendar', label: 'Calendar' },
   { to: '/recordings', label: 'Recordings' },
   { to: '/streaming', label: 'Streaming' },
+  { to: '/radio', label: 'Radio' },
   { to: '/settings', label: 'Settings' },
 ];
 
