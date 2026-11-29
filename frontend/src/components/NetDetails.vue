@@ -1,9 +1,9 @@
 <script setup>
-import { ref, computed } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt } from '../lib/toast';
-import { nodeActions } from '../lib/node-actions';
+import { nodeActions, spareNodes, linkedOn, statusOf } from '../lib/node-actions';
 import { catOf } from '../lib/categories';
 import { fromMin, toMin, fmtTime, fmtDate, daysLabel, nextNetDate, netWhen, addDays, prefs, tz } from '../lib/ct';
 import { recordState, recordTitle, toggleRecord, toggleSeries } from '../lib/net-record';
@@ -18,7 +18,23 @@ const emit = defineEmits(['edit', 'changed']);
 const net = computed(() => props.block.net);
 const end = computed(() => fromMin(toMin(net.value.start) + net.value.duration));
 const cat = computed(() => catOf(net.value.category));
-const link = computed(() => (live.status?.connections || []).find((c) => c.node === net.value.node));
+// Which of this station's nodes tunes in ('' = the main node). Only offered when there are spare
+// (recording) nodes; starts on the node that already has this net linked, if any.
+const spares = computed(() => spareNodes());
+const mainNode = computed(() => String(live.config?.localNode || ''));
+const fromNode = ref('');
+// The local node that has this net linked right now (any of them), and that link.
+const linkedNode = computed(() => linkedOn(net.value.node));
+const link = computed(() => (linkedNode.value ? (statusOf(linkedNode.value)?.connections || []).find((c) => c.node === net.value.node) : null));
+watch(
+  () => net.value.node,
+  () => {
+    const n = linkedOn(net.value.node);
+    fromNode.value = n && n !== mainNode.value ? n : '';
+  },
+  { immediate: true }
+);
+const fromLabel = (n) => (n && n !== mainNode.value ? ` on node ${n}` : '');
 const existing = computed(() => props.schedules.filter((s) => s.netId === net.value.id && s.enabled));
 
 const mode = ref('transceive');
@@ -56,6 +72,7 @@ async function autoTune(recurring) {
     netId: net.value.id,
     netLead: recurring ? lead.value : null,
     record: record.value,
+    localNode: fromNode.value,
     oneTime: !recurring,
     days: recurring ? net.value.days.map((d) => (d + 7 + shift) % 7) : [],
     date: recurring ? '' : addDays(onceDate.value, shift),
@@ -135,13 +152,21 @@ async function cancelAutoTune(s) {
     <!-- Tune now -->
     <div class="space-y-2">
       <div class="label">Tune</div>
+      <label v-if="spares.length" class="flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+        From
+        <select v-model="fromNode" class="input w-auto py-1 text-xs">
+          <option value="">Main node {{ mainNode }} (your radio)</option>
+          <option v-for="n in spares" :key="n.number" :value="n.number">{{ n.label }} · node {{ n.number }}</option>
+        </select>
+      </label>
+      <p v-if="fromNode" class="text-xs text-zinc-500">Recording nodes only listen: Tune / Connect monitors the net from node {{ fromNode }}.</p>
       <div v-if="link" class="rounded-md border border-amber-600/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
-        Already linked to {{ net.node }} ({{ link.mode }}).
+        Already linked to {{ net.node }}{{ fromLabel(linkedNode) }} ({{ link.mode }}).
       </div>
       <div class="grid grid-cols-3 gap-2">
-        <button class="btn btn-green" @click="nodeActions.connect(net.node, 'transceive')">Tune / Connect</button>
-        <button class="btn btn-sky" @click="nodeActions.connect(net.node, 'monitor')">Monitor</button>
-        <button class="btn" :disabled="!link" @click="nodeActions.disconnect(net.node)">Disconnect</button>
+        <button class="btn btn-green" @click="nodeActions.connect(net.node, 'transceive', fromNode)">Tune / Connect</button>
+        <button class="btn btn-sky" @click="nodeActions.connect(net.node, 'monitor', fromNode)">Monitor</button>
+        <button class="btn" :disabled="!link" @click="nodeActions.disconnect(net.node, linkedNode === mainNode ? '' : linkedNode)">Disconnect</button>
       </div>
     </div>
 
@@ -176,6 +201,7 @@ async function cancelAutoTune(s) {
     <!-- Auto-tune -->
     <div class="space-y-3 rounded-lg border border-violet-800/50 bg-violet-950/20 p-3">
       <div class="label !text-violet-300">Auto-Tune (schedule connect)</div>
+      <p v-if="spares.length" class="text-xs text-zinc-500">From {{ fromNode ? `recording node ${fromNode} (monitor only)` : `the main node ${mainNode}` }}: change it under Tune above.</p>
       <div class="flex flex-wrap items-center gap-2 text-xs">
         <button class="pill" :class="mode === 'transceive' ? 'pill-on' : 'pill-off'" @click="mode = 'transceive'">Transceive</button>
         <button class="pill" :class="mode === 'monitor' ? 'pill-on' : 'pill-off'" @click="mode = 'monitor'">Monitor</button>
