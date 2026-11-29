@@ -16,8 +16,17 @@ install_packages() {
 set -x
 echo "allstarVCR install: $(date)"
 
-# ---- Node.js for allstarVCR, from the drive: its install script then finds it in place and doesn't
-# try to download it (there may be no internet here)
+# ---- the package pool, read straight from the USB drive
+mkdir -p $T/media/allstarvcr-pool
+mount --bind $M/pool $T/media/allstarvcr-pool || { mkdir -p $T/media/allstarvcr-pool && cp -a $M/pool/. $T/media/allstarvcr-pool/; }
+echo 'deb [trusted=yes] file:/media/allstarvcr-pool ./' >$T/etc/apt/allstarvcr-media.list
+APTOPT="-o Dir::Etc::SourceList=/etc/apt/allstarvcr-media.list -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0"
+in-target sh -c "apt-get $APTOPT update"
+# xz first: the Node.js archive below needs it, and the base system doesn't have it yet.
+in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT -y -q install xz-utils"
+
+# ---- Node.js for allstarVCR, from the drive, before the allstarvcr package: its install script
+# then finds it in place and doesn't try to download it (there's no internet here)
 nfile=$(cat $M/node/FILE)
 mkdir -p $T/opt/allstarvcr/node $T/var/tmp
 cp $M/node/$nfile $T/var/tmp/$nfile
@@ -25,12 +34,6 @@ in-target tar -xJf /var/tmp/$nfile -C /opt/allstarvcr/node --strip-components=1
 rm -f $T/var/tmp/$nfile
 in-target /opt/allstarvcr/node/bin/node -v
 
-# ---- the package pool, read straight from the USB drive
-mkdir -p $T/media/allstarvcr-pool
-mount --bind $M/pool $T/media/allstarvcr-pool || { mkdir -p $T/media/allstarvcr-pool && cp -a $M/pool/. $T/media/allstarvcr-pool/; }
-echo 'deb [trusted=yes] file:/media/allstarvcr-pool ./' >$T/etc/apt/allstarvcr-media.list
-APTOPT="-o Dir::Etc::SourceList=/etc/apt/allstarvcr-media.list -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0"
-in-target sh -c "apt-get $APTOPT update"
 PKGS=$(cat $M/packages.txt)
 if ! in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $PKGS"; then
   # One retry (a package script can fail when run before its dependencies settle).
@@ -61,8 +64,9 @@ cp $M/src/packaging/allstarvcr.sources $T/etc/apt/sources.list.d/allstarvcr.sour
 chmod 644 $T/usr/share/keyrings/allstarvcr-archive-keyring.gpg $T/etc/apt/sources.list.d/allstarvcr.sources
 
 # ---- network: NetworkManager runs it (Cockpit shows and changes it, like on the Pi appliance).
-# A wired connection the installer set up in /etc/network/interfaces moves over to NetworkManager; a
-# Wi-Fi network entered in the installer becomes a NetworkManager connection.
+# The installer doesn't set up the network (netcfg/enable=false), but if a customized drive does,
+# a wired connection moves over to NetworkManager and a Wi-Fi network becomes a NetworkManager
+# connection.
 IF=$T/etc/network/interfaces
 if [ -f $IF ]; then
   ssid=$(sed -n 's/^[[:space:]]*wpa-ssid[[:space:]]*//p' $IF | head -n 1)

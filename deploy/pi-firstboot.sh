@@ -44,15 +44,24 @@ log "network is up"
 # The ASL3 appliance installs updates and may reboot during its first boot (20-30 minutes).
 # Wait until boot has finished and apt/dpkg have been idle for 3 minutes in a row (max ~90 min).
 log "waiting for the AllStarLink first-boot setup to finish"
-timeout 1800 systemctl is-system-running --wait >/dev/null 2>&1 || true
+# A PC set up from the allstarVCR USB drive runs this from its setup screen, which is itself part of
+# boot (AV_PC_SETUP=1): don't wait for boot to finish, and one idle check of apt is enough.
+need_idle=6
+if [[ "${AV_PC_SETUP:-}" == 1 ]]; then
+  need_idle=1
+else
+  timeout 1800 systemctl is-system-running --wait >/dev/null 2>&1 || true
+fi
 idle=0
 for i in $(seq 1 180); do
-  if pgrep -x 'apt|apt-get|dpkg|unattended-upgr|packagekitd' >/dev/null || fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
+  # (unattended-upgrades' long-running shutdown helper doesn't count: only a real upgrade run does)
+  if pgrep -x 'apt|apt-get|dpkg|packagekitd' >/dev/null || pgrep -f '/usr/bin/unattended-upgrade( |$)' >/dev/null ||
+     fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
     idle=0
   else
     idle=$((idle + 1))
   fi
-  [[ $idle -ge 6 ]] && break
+  [[ $idle -ge $need_idle ]] && break
   sleep 30
 done
 systemctl is-active --quiet asterisk || systemctl start asterisk || true

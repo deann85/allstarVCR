@@ -8,19 +8,16 @@
 d-i debian-installer/locale string en_US.UTF-8
 d-i keyboard-configuration/xkb-keymap select us
 
-# Network: wired DHCP if there is one. No network is fine: everything needed is on the USB drive.
-d-i netcfg/choose_interface select auto
-d-i netcfg/link_wait_timeout string 10
-d-i netcfg/dhcp_timeout string 30
-d-i netcfg/dhcp_failed note
-d-i netcfg/no_interfaces note
-d-i netcfg/dhcp_options select Do not configure the network at this time
+# Network: not used during the install (everything needed is on the USB drive), so there are no
+# network questions at all. NetworkManager takes over at first boot, where the setup screen
+# offers Ethernet and Wi-Fi. (netcfg/enable=false is also on the kernel command line.)
+d-i netcfg/enable boolean false
 d-i netcfg/get_hostname string allstarvcr
 d-i netcfg/get_domain string
 d-i netcfg/hostname string allstarvcr
 d-i hw-detect/load_firmware boolean true
 
-# Debian mirror for later updates (used during the install only if the network is up)
+# No Debian mirror during the install (late.sh writes the apt sources for later updates)
 d-i mirror/country string manual
 d-i mirror/http/hostname string deb.debian.org
 d-i mirror/http/directory string /debian

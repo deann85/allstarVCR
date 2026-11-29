@@ -131,7 +131,7 @@ asl=$(dpkg-deb -f "$(ls "$S"/allstarvcr/pool/asl3_*.deb | sort -V | tail -n 1)" 
 # ---------------------------------------------------------------- 4. boot menus
 # The first entry installs allstarVCR. Neither menu starts anything by itself (no timeout), and the
 # installer still asks before it erases the disk.
-BOOTARGS="auto=true priority=critical preseed/file=/cdrom/allstarvcr/preseed.cfg debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=us netcfg/get_hostname=allstarvcr netcfg/get_domain="
+BOOTARGS="auto=true priority=critical netcfg/enable=false preseed/file=/cdrom/allstarvcr/preseed.cfg debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=us netcfg/get_hostname=allstarvcr netcfg/get_domain="
 cd "$WORK"
 7z e -y -o"$WORK/orig" "$ISO" isolinux/menu.cfg isolinux/gtk.cfg isolinux/spkgtk.cfg boot/grub/grub.cfg >/dev/null
 # Debian's BIOS menu starts the speech-synthesis installer after 30 seconds without a key. On this

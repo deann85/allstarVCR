@@ -47,12 +47,12 @@ ask_password() { # ask_password VAR "what"
   local var=$1 what=$2 a b
   while :; do
     ask a "$what\n\n(8 or more characters. Nothing shows while you type.)" "" '^[^[:space:]:]{8,64}$' "Use 8 to 64 characters, without spaces or \":\"." --passwordbox
-    ask b "Type the $what again." "" '.*' "" --passwordbox
+    ask b "Type the same password again." "" '.*' "" --passwordbox
     [[ "$a" == "$b" ]] && { printf -v "$var" '%s' "$a"; return 0; }
     W --msgbox "The two passwords didn't match. Try again." 8 50
   done
 }
-rand() { tr -dc 'A-Za-z0-9' </dev/urandom | head -c "$1"; }
+rand() { tr -dc 'A-Za-z0-9' </dev/urandom 2>/dev/null | head -c "$1"; }
 
 # ---------------------------------------------------------------- welcome
 W --msgbox "Welcome! AllStarLink and allstarVCR are installed on this computer.\n\nA few questions set up your node. You'll need:\n\n  - your call sign\n  - your AllStar node number and its password, from\n    https://www.allstarlink.org (Portal -> Node Settings)\n    (or use a private node number, 1000-1999, to try things out)\n\nThis computer must be connected to the internet (Ethernet cable, or set up Wi-Fi on the next screen)." 20 72 || true
@@ -71,10 +71,14 @@ until online; do
 done
 
 # ---------------------------------------------------------------- questions
-ask_password LOGIN_PW "password for logging in to this computer (user \"$USER_NAME\": for the screen, SSH and Cockpit)"
+ask_password LOGIN_PW "Choose a password for logging in to this computer (user \"$USER_NAME\": for this screen, SSH and Cockpit)"
 
 ask CALLSIGN "Your call sign:" "" '^[A-Za-z0-9]{3,10}$' "A call sign is 3 to 10 letters and digits, like N0CALL."
 CALLSIGN=${CALLSIGN^^}
+while [[ $CALLSIGN == N0CALL || $CALLSIGN == NOCALL ]]; do
+  ask CALLSIGN "N0CALL is only a placeholder. Your own call sign:" "" '^[A-Za-z0-9]{3,10}$' "A call sign is 3 to 10 letters and digits."
+  CALLSIGN=${CALLSIGN^^}
+done
 
 while :; do
   ask NODE "Your AllStar node number:\n\n(1000-1999 = a private node, for trying things out without registering.)" "" '^[0-9]{4,6}$' "A node number is 4 to 6 digits."
@@ -84,11 +88,11 @@ while :; do
 done
 NODE_PW=""
 if (( NODE >= 2000 )); then
-  ask NODE_PW "The password for node $NODE (from allstarlink.org, Portal -> Server Settings):" "" '^[0-9A-Za-z_-]{6,}$' "The node password is letters, digits, _ or -, at least 6 characters." --passwordbox
+  ask NODE_PW "The password for node $NODE (from the AllStarLink portal, where the node was created):" "" '^[0-9A-Za-z_-]{6,}$' "The node password is letters, digits, _ or -, at least 6 characters." --passwordbox
 fi
 
-NODE_TYPE=$(W --default-item hotspot --menu "What kind of node is this?" 16 76 4 \
-  hotspot "Hotspot: a radio interface, half duplex, with telemetry tones" \
+NODE_TYPE=$(W --default-item hotspot --menu "What kind of node is this?" 16 78 4 \
+  hotspot "Hotspot: a radio, half duplex, with telemetry tones" \
   hotspot-quiet "Hotspot without telemetry tones" \
   repeater "Repeater (full duplex)" \
   hub "Hub: no radio, links other nodes together")
@@ -111,7 +115,7 @@ ask DASH_USER "allstarVCR dashboard login name:" "admin" '^[^[:space:]:]{1,32}$'
 if W --yesno "Use the same password for the dashboard as for logging in to this computer?" 9 60; then
   DASH_PW=$LOGIN_PW
 else
-  ask_password DASH_PW "dashboard password"
+  ask_password DASH_PW "Choose a password for the dashboard"
 fi
 
 ask HOST "Name for this computer on your network (the dashboard will be at http://NAME.local:8080):" "allstarvcr" '^[a-z0-9]([a-z0-9-]{0,30}[a-z0-9])?$' "Lowercase letters, digits and -, up to 32 characters."
@@ -151,6 +155,7 @@ umask 077
   printf 'AV_AUTO_UPDATES=%q\n' yes
   printf 'AV_REG_IAX=%q\n' "$REG_IAX"
   echo 'AV_ATTEMPT=0'
+  echo 'AV_PC_SETUP=1'
 } >"$CONF"
 umask 022
 unset LOGIN_PW DASH_PW NODE_PW
