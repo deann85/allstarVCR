@@ -34,6 +34,8 @@ const { Nodes } = require('./src/nodes');
 const { NodeManager } = require('./src/node-manager');
 const { ReleaseCheck } = require('./src/release-check');
 const { RadioSetup, moduleRequest } = require('./src/radio');
+const { Announcements, SCRIPTS } = require('./src/announcements');
+const announceSchedule = require('./src/announce-schedule');
 const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
 const { upcoming } = require('./src/occurrences');
@@ -59,6 +61,8 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
   recordings: [],
   favorites: [],
   schedules: [],
+  announcements: [],
+  announceSchedules: [],
   nets: [
     {
       id: crypto.randomUUID(),
@@ -106,6 +110,9 @@ const listeners = new ListenerPool({ ami, cfg, settings: prefs });
 const releases = new ReleaseCheck(cfg);
 // Radio page: the SimpleUSB interface and an SA818 radio module.
 const radio = new RadioSetup({ ami, cfg, nodes, statusOf: (n) => control.statusOf(n) });
+// Announcement library (recorded, imported, text to speech), played by hand or by schedule.
+const announcer = new Announcements({ store, cfg, ami, statusOf: (n) => control.statusOf(n), isLocal: (n) => nodes.isLocal(n), prefs });
+scheduler.announcer = announcer;
 const nodeManager = new NodeManager({
   cfg,
   store,
@@ -471,6 +478,86 @@ api.post('/radio/module', wrap((req) => {
   return radioHelper();
 }));
 
+// --- announcements
+const ttsView = () => {
+  const busy = nodeManager.info.busy;
+  const last = nodeManager.saved.lastResult;
+  return {
+    ...announcer.voices(),
+    helperInstalled: nodeManager.helperInstalled,
+    busy: busy?.action === 'install-tts' ? busy : null,
+    otherBusy: Boolean(busy && busy.action !== 'install-tts'),
+    lastResult: last?.action === 'install-tts' ? last : null,
+  };
+};
+api.get('/announcements', wrap(() => announcer.list));
+api.get('/announcements/scripts', wrap(() => SCRIPTS));
+// Audio from the browser (a microphone recording, or a file it already converted to WAV) or a file
+// as is (.ulaw, .gsm, ...). Title and file name come in the query string.
+api.post(
+  '/announcements',
+  express.raw({ type: () => true, limit: '40mb' }),
+  wrap(async (req) => {
+    const item = await announcer.addAudio(req.body, {
+      title: req.query.title,
+      description: req.query.description,
+      source: req.query.source === 'mic' ? 'mic' : 'upload',
+      name: String(req.query.name || ''),
+    });
+    broadcast('changed', 'announcements');
+    return item;
+  })
+);
+api.post('/announcements/tts', wrap(async (req) => {
+  const item = await announcer.tts(req.body || {});
+  broadcast('changed', 'announcements');
+  return item;
+}));
+api.put('/announcements/:id', wrap((req) => {
+  const a = announcer.update(req.params.id, req.body || {});
+  broadcast('changed', 'announcements');
+  return a;
+}));
+api.delete('/announcements/:id', wrap((req) => {
+  const a = announcer.remove(req.params.id);
+  broadcast('changed', 'announcements');
+  return a;
+}));
+api.get('/announcements/:id/audio', (req, res, next) => {
+  let a;
+  try {
+    a = announcer.find(req.params.id);
+  } catch (e) {
+    return next(e);
+  }
+  const file = announcer.filePath(a);
+  if (!fs.existsSync(file)) return next(new HttpError(404, 'Audio not available'));
+  if (req.query.download) res.attachment(`${(a.title || a.id).replace(/[^\w .-]+/g, '_').slice(0, 60)}.wav`);
+  res.sendFile(file, { acceptRanges: true });
+});
+// Test Play: right away (wait: false), or after the channel is quiet (wait: true).
+api.post('/announcements/:id/play', wrap(async (req) => {
+  const node = String(req.body?.node || cfg.localNode);
+  const r = await announcer.play(req.params.id, node, { mode: req.body?.mode === 'global' ? 'global' : 'local', wait: Boolean(req.body?.wait) });
+  const a = announcer.find(req.params.id);
+  scheduler.log({ label: a.title, node, action: r.skipped ? 'announce-skip' : 'announce', mode: req.body?.mode === 'global' ? 'global' : 'local', ok: r.ok, message: r.message, source: 'manual' });
+  return r;
+}));
+api.get('/tts', wrap(() => ttsView()));
+api.post('/tts/install', wrap(() => {
+  nodeManager.installTts();
+  return ttsView();
+}));
+api.post('/tts/voices/:id', wrap((req) => {
+  announcer.installVoice(req.params.id);
+  return ttsView();
+}));
+api.delete('/tts/voices/:id', wrap((req) => {
+  announcer.removeVoice(req.params.id);
+  return ttsView();
+}));
+announcer.on('voices', () => broadcast('changed', 'tts'));
+
 // --- beta testing (a tester's code from ./beta-tester.sh on the update server)
 const betaView = () => {
   const busy = nodeManager.info.busy;
@@ -638,6 +725,15 @@ async function afterNetsChange() {
 
 crud('favorites', sanitizeFavorite, () => refreshFavStats());
 crud('schedules', sanitizeSchedule, () => scheduler.apply());
+crud(
+  'announceSchedules',
+  (b) => {
+    const s = announceSchedule.sanitize(b, { isLocal: (n) => nodes.isLocal(n), main: cfg.localNode, hasAnnouncement: (id) => store.data.announcements.some((a) => a.id === id) });
+    return { ...s, label: s.label || store.data.announcements.find((a) => a.id === s.announcementId).title };
+  },
+  () => scheduler.apply()
+);
+api.post('/announceSchedules/:id/run', wrap((req) => scheduler.announce(req.params.id, 'manual')));
 crud('nets', sanitizeNet, afterNetsChange, {
   // Editing an imported net keeps your version (it stops syncing); deleting one keeps it deleted.
   onUpdate: (prev, item) => {
@@ -1109,7 +1205,10 @@ async function refreshFavStats() {
 
 control.on('status', (s) => broadcast('status', s));
 scheduler.on('history', (h) => broadcast('history', h));
-scheduler.on('changed', () => broadcast('changed', 'schedules'));
+scheduler.on('changed', () => {
+  broadcast('changed', 'schedules');
+  broadcast('changed', 'announceSchedules');
+});
 recorder.on('changed', () => broadcast('changed', 'recordings'));
 let recovered = false;
 ami.on('ready', () => {

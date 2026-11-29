@@ -2,10 +2,11 @@
 import { ref, computed, onMounted, watch } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
-import { attempt } from '../lib/toast';
+import { attempt, toast } from '../lib/toast';
 import { DAYS, fmtTime, fmtDate, fmtStamp, toMin, prefs, ctParts, tz } from '../lib/ct';
 import Modal from '../components/Modal.vue';
 import ScheduleForm from '../components/ScheduleForm.vue';
+import AnnounceScheduleForm from '../components/AnnounceScheduleForm.vue';
 
 const schedules = ref([]);
 const editing = ref(null);
@@ -16,6 +17,43 @@ async function load() {
 }
 onMounted(load);
 watch(() => live.rev.schedules, load);
+
+// ------------------------------------------------------------------ announcement schedules
+const announces = ref([]);
+const library = ref([]);
+const editingAnn = ref(null);
+async function loadAnn() {
+  [announces.value, library.value] = await Promise.all([
+    api.get('/announceSchedules').catch(() => announces.value),
+    api.get('/announcements').catch(() => library.value),
+  ]);
+}
+onMounted(loadAnn);
+watch(() => [live.rev.announceSchedules, live.rev.announcements], loadAnn);
+const titleOf = (id) => library.value.find((a) => a.id === id)?.title || '(deleted announcement)';
+const sortedAnn = computed(() => [...announces.value].sort((a, b) => Number(b.enabled) - Number(a.enabled) || toMin(a.time) - toMin(b.time)));
+const blankAnn = () => ({ label: '', announcementId: library.value[0]?.id || '', localNode: '', mode: 'local', time: '19:00', repeatEvery: 0, repeatUntil: '', days: [1, 2, 3, 4, 5], oneTime: false, date: ctParts().date, enabled: true });
+async function saveAnn(draft) {
+  const r = draft.id
+    ? await attempt(() => api.put(`/announceSchedules/${draft.id}`, draft), 'Schedule updated')
+    : await attempt(() => api.post('/announceSchedules', draft), 'Announcement scheduled');
+  if (r) {
+    editingAnn.value = null;
+    loadAnn();
+  }
+}
+const toggleAnn = (s) => attempt(() => api.put(`/announceSchedules/${s.id}`, { enabled: !s.enabled }), `${s.label} ${s.enabled ? 'disabled' : 'enabled'}`).then(loadAnn);
+const runAnn = (s) => attempt(() => api.post(`/announceSchedules/${s.id}/run`)).then((r) => r && toast(r.message, r.ok ? 'ok' : 'warn'));
+function removeAnn(s) {
+  if (confirmDel.value !== s.id) {
+    confirmDel.value = s.id;
+    setTimeout(() => confirmDel.value === s.id && (confirmDel.value = null), 3500);
+    return;
+  }
+  confirmDel.value = null;
+  attempt(() => api.del(`/announceSchedules/${s.id}`), 'Schedule deleted').then(loadAnn);
+}
+const everyLabel = (m) => (m < 60 ? `${m} min` : `${m / 60} h`);
 
 const sorted = computed(() =>
   [...schedules.value].sort((a, b) => Number(b.enabled) - Number(a.enabled) || toMin(a.connect) - toMin(b.connect))
@@ -59,7 +97,7 @@ function remove(s) {
 const clearHistory = () => attempt(() => api.del('/history'));
 
 const actionCls = (a) =>
-  ({ connect: 'text-emerald-400', disconnect: 'text-red-400', expired: 'text-zinc-500' })[a] || 'text-sky-400';
+  ({ connect: 'text-emerald-400', disconnect: 'text-red-400', expired: 'text-zinc-500', announce: 'text-amber-400', 'announce-skip': 'text-zinc-400' })[a] || 'text-sky-400';
 </script>
 
 <template>
@@ -67,9 +105,12 @@ const actionCls = (a) =>
     <div class="flex flex-wrap items-center justify-between gap-3">
       <div>
         <h1 class="text-lg font-semibold text-zinc-100">Connection Scheduler</h1>
-        <p class="text-sm text-zinc-500">Automatically link and unlink nodes on a weekly schedule. All times are {{ tz.name }} ({{ tz.id }}).</p>
+        <p class="text-sm text-zinc-500">Automatically link and unlink nodes, and play announcements, on a schedule. All times are {{ tz.name }} ({{ tz.id }}).</p>
       </div>
-      <button class="btn btn-primary" @click="editing = blank()">+ New Schedule</button>
+      <div class="flex gap-2">
+        <button class="btn" @click="editingAnn = blankAnn()">+ Announcement</button>
+        <button class="btn btn-primary" @click="editing = blank()">+ New Schedule</button>
+      </div>
     </div>
 
     <!-- Schedule list -->
@@ -147,6 +188,54 @@ const actionCls = (a) =>
       </ul>
     </section>
 
+    <!-- Announcement schedules -->
+    <section v-if="announces.length" class="panel overflow-hidden">
+      <div class="panel-title px-4 pt-4"><span>Announcements</span><span class="font-mono normal-case tracking-normal text-zinc-500">{{ announces.filter((s) => s.enabled).length }} active</span></div>
+      <ul class="divide-y divide-zinc-800/80">
+        <li v-for="s in sortedAnn" :key="s.id" class="flex flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3" :class="!s.enabled && 'opacity-50'">
+          <button class="switch" :class="s.enabled && 'switch-on'" role="switch" :aria-checked="s.enabled" :title="s.enabled ? 'Disable' : 'Enable'" @click="toggleAnn(s)">
+            <span class="switch-knob"></span>
+          </button>
+          <div class="min-w-[12rem] flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-semibold text-zinc-100">{{ s.label }}</span>
+              <span class="badge" :class="s.mode === 'global' ? 'bg-amber-500/15 text-amber-300' : 'bg-zinc-700/60 text-zinc-300'">{{ s.mode === 'global' ? 'Node + links' : 'This node' }}</span>
+              <span v-if="s.localNode" class="badge bg-amber-500/15 text-amber-300">on node {{ s.localNode }}</span>
+            </div>
+            <div class="text-sm text-zinc-400">Plays “{{ titleOf(s.announcementId) }}”<span v-if="s.completedAt" class="ml-2 text-xs text-zinc-500">completed</span></div>
+          </div>
+          <div class="font-mono text-sm">
+            <span class="text-amber-400">{{ fmtTime(s.time, prefs.h24) }}</span>
+            <template v-if="s.repeatEvery">
+              <span class="text-zinc-500"> every {{ everyLabel(s.repeatEvery) }} → </span><span class="text-amber-400">{{ fmtTime(s.repeatUntil, prefs.h24) }}</span>
+            </template>
+            <span class="ml-1 text-[10px] text-amber-500">{{ tz.abbr }}</span>
+          </div>
+          <div class="flex gap-1">
+            <template v-if="!s.oneTime">
+              <span
+                v-for="d in DAYS"
+                :key="d.v"
+                class="w-8 rounded py-0.5 text-center text-[10px] font-bold"
+                :class="s.days.includes(d.v) ? 'bg-amber-500/90 text-zinc-950' : 'bg-zinc-800 text-zinc-600'"
+              >{{ d.l }}</span>
+            </template>
+            <span v-else class="badge bg-zinc-800 py-1 text-zinc-300">Once · {{ fmtDate(s.date, { weekday: 'short', month: 'short', day: 'numeric' }) }}</span>
+          </div>
+          <div class="ml-auto flex gap-1">
+            <button class="btn btn-ghost btn-xs" title="Play it on the air now" @click="runAnn(s)">
+              <svg viewBox="0 0 10 10" class="h-2.5 w-2.5" aria-hidden="true"><path d="M1 0.5 L9.5 5 L1 9.5 Z" fill="currentColor" /></svg>
+              Play now
+            </button>
+            <button class="btn btn-xs" @click="editingAnn = { ...s }">Edit</button>
+            <button class="btn btn-xs" :class="confirmDel === s.id ? 'btn-danger animate-pulse' : 'hover:border-red-700'" @click="removeAnn(s)">
+              {{ confirmDel === s.id ? 'Confirm' : 'Delete' }}
+            </button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <!-- History -->
     <section class="panel overflow-hidden">
       <div class="panel-title px-4 pt-4">
@@ -182,6 +271,9 @@ const actionCls = (a) =>
       </div>
     </section>
 
+    <Modal v-if="editingAnn" :title="editingAnn.id ? 'Edit Announcement Schedule' : 'Schedule an Announcement'" @close="editingAnn = null">
+      <AnnounceScheduleForm :initial="editingAnn" :announcements="library" @save="saveAnn" @cancel="editingAnn = null" />
+    </Modal>
     <Modal v-if="editing" :title="editing.id ? 'Edit Schedule' : 'New Schedule'" @close="editing = null">
       <ScheduleForm :initial="editing" @save="save" @cancel="editing = null" />
     </Modal>

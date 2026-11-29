@@ -21,8 +21,9 @@ ENV NODE_ENV=production \
     STATIC_DIR=/app/public
 WORKDIR /app
 
-# lame: MP3 encoding for the net recorder
-RUN apt-get update && apt-get install -y --no-install-recommends lame && rm -rf /var/lib/apt/lists/*
+# lame: MP3 encoding for the net recorder; sox: converting announcements (text to speech needs
+# Piper from the host: asl3-tts is an AllStarLink package, so in Docker announcements are recorded or imported)
+RUN apt-get update && apt-get install -y --no-install-recommends lame sox libsox-fmt-mp3 && rm -rf /var/lib/apt/lists/*
 
 COPY backend/package*.json ./
 RUN npm ci --omit=dev --no-audit --no-fund && npm cache clean --force

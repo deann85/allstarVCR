@@ -390,6 +390,41 @@ schedule or Auto-Tune with **Record** ticked, which records from its connect tim
 Playback is in the browser only. Nothing is replayed over the air: Part 97 restricts retransmitting other
 stations.
 
+### Announcements
+
+The **Announcements** page keeps a library of audio your node plays on the air: station IDs, net
+reminders, club bulletins. There are three ways to add one:
+
+- **Type it.** Your node speaks the text with [Piper](https://github.com/rhasspy/piper), which runs
+  on the node itself with no online service. It comes from AllStarLink's own `asl3-tts` package,
+  which the page installs on request (about 110 MB). Ready-made scripts cover a station ID, a hub
+  welcome, "net starts in 15 minutes", a weekly net reminder, "please pause between transmissions",
+  a weather net, a club meeting, a drill and an end-of-net thank-you. Fill in your call sign, node
+  and net, and pick a voice. Call signs are read letter by letter and node numbers digit by digit.
+  Besides the bundled voice, about a dozen free Piper voices (male and female, US and British) can
+  be downloaded from the page, about 63 MB each, each checked against a pinned checksum.
+- **Record it** with your computer's or phone's microphone (the dashboard must be opened over https).
+- **Import a file**: WAV, MP3, OGG, M4A, FLAC, or Asterisk `.ulaw` / `.gsm`, up to 10 minutes.
+
+Everything is stored the same way, as an 8 kHz 16-bit mono WAV in `DATA_DIR/announcements/`, which
+Asterisk plays natively. sox converts it: 300-3000 Hz band-limiting, a gentle compressor, peaks
+normalized to -3 dBFS so every announcement is equally loud without over-deviating, dead air
+trimmed, and a short lead-in so the first word isn't lost while the transmitter keys up.
+
+**Test Play** plays an announcement now, on *this node only* (`rpt localplay`) or on *the node and
+its links* (`rpt playback`: every connected node hears it too; ask a hub's owner before doing that
+on a big hub).
+
+**Scheduling:** on the Scheduler page, **+ Announcement** plays one at a set time, weekly or once,
+and can repeat (for example a station ID every 10 minutes from 19:00 until 21:00). A scheduled
+announcement never cuts into a conversation. It waits until the channel has been quiet for 5
+seconds (nothing received, not transmitting, no linked node talking) and skips that play if the
+channel stays busy for 3 minutes. Skipped plays show in the history. Both times are on the Settings
+page.
+
+On a Pi Zero 2 W, speaking a long text takes up to about a minute. That only happens once, when the
+announcement is created.
+
 ### Recording several nets at once (recording nodes)
 
 One node can only follow one net cleanly. To record nets that overlap, add **recording nodes**: extra
@@ -576,6 +611,12 @@ For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01
 | GET/PUT | `/api/qso1` `{enabled}` · POST `/api/qso1/sync` · `/api/qso1/unhide` · DELETE `/api/qso1` | QSO1 sync |
 | GET | `/api/recordings` · POST `/api/recordings/start` · `/api/recordings/:id/stop` | |
 | PUT/DELETE | `/api/recordings/:id` · GET `/api/recordings/:id/audio` · PUT `/api/recordings-settings` | |
+| GET | `/api/announcements` · `/api/announcements/scripts` · `/api/announcements/:id/audio` | library · example scripts · WAV |
+| POST | `/api/announcements?title=&name=&source=` (audio body) · `/api/announcements/tts` `{title, text, voice, speed}` | add from audio · speak text |
+| PUT/DELETE | `/api/announcements/:id` `{title, description}` | |
+| POST | `/api/announcements/:id/play` `{node, mode, wait}` | `mode`: `local` \| `global` |
+| GET | `/api/tts` · POST `/api/tts/install` · POST/DELETE `/api/tts/voices/:id` | text to speech status · install · voices |
+| CRUD | `/api/announceSchedules` · POST `/api/announceSchedules/:id/run` | announcement schedules · play now |
 | GET | `/api/calendar?days=7` | sessions over the next N days |
 | GET/PUT | `/api/widget` · GET `/api/widget/render` | public widget settings · preview |
 | GET | `/api/system` | update status, reboot needed, stale Asterisk libraries |

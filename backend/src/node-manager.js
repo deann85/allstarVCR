@@ -163,6 +163,11 @@ class NodeManager {
     return this._request({ action: 'sa818', radio });
   }
 
+  /** Installs ASL3's text to speech (Piper) for announcements. */
+  installTts() {
+    return this._request({ action: 'install-tts' });
+  }
+
   /** What the helper last recorded (DATA_DIR/regmode.json), or null. */
   get regModeSaved() {
     try {

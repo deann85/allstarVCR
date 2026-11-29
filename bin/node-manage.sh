@@ -15,7 +15,8 @@
 #    nodes register with AllStarLink, see bin/asl-regmode.sh. beta-join: "code": a beta tester's
 #    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only.
 #    sa818: "radio": JSON {port, frequency, bw, squelch, ctcss | dcs, tail}: programs an SA818 radio
-#    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818)   (add without a password: reuse that node's password; AllStarLink gives every
+#    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818. install-tts: installs ASL3's
+#    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support)   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -70,7 +71,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | sa818) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | sa818 | install-tts) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -176,6 +177,19 @@ if [[ "$action" == beta-leave ]]; then
     exit 0
   fi
   fail "Left beta testing, but going back to allstarVCR $rel failed (still on $inst). Run: sudo apt install --allow-downgrades allstarvcr=$rel"
+fi
+
+# ---------------------------------------------------------------- text to speech (announcements)
+# ASL3's asl3-tts package: the Piper engine (/usr/bin/piper), its default voice, and sox. The
+# dashboard downloads any other voices into its own data folder.
+if [[ "$action" == install-tts ]]; then
+  apt-get -qq update >/dev/null 2>&1 || true
+  if out=$(DEBIAN_FRONTEND=noninteractive timeout 900 apt-get install -y -q --no-install-recommends asl3-tts sox libsox-fmt-mp3 2>&1); then
+    [[ -x /usr/bin/piper ]] || fail "asl3-tts installed, but /usr/bin/piper is missing."
+    result true "Text to speech is installed."
+    exit 0
+  fi
+  fail "Installing text to speech failed: $(printf '%s' "$out" | grep -E '^E:' | tail -n 1 | cut -c1-200)"
 fi
 if [[ "$action" == add || "$action" == remove ]]; then
   [[ "$number" =~ ^[1-9][0-9]{3,6}$ ]] || fail "The node number should be 4 to 7 digits."
