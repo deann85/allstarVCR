@@ -154,7 +154,9 @@ from_repo=0
 if [[ -s "$KEY_SRC" ]]; then
   install -m 644 "$KEY_SRC" /usr/share/keyrings/allstarvcr-archive-keyring.gpg
   if apt-get -qq -o Dir::Etc::SourceList="$SRC/packaging/allstarvcr.sources" -o Dir::Etc::SourceParts=- \
-       -o APT::Get::List-Cleanup=0 update 2>/dev/null && apt-cache policy allstarvcr 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+       -o APT::Get::List-Cleanup=0 update 2>/dev/null &&
+     # apt-cache only reads lists of configured sources: ask with the same source, or it never sees the package.
+     apt-cache -o Dir::Etc::SourceList="$SRC/packaging/allstarvcr.sources" -o Dir::Etc::SourceParts=- policy allstarvcr 2>/dev/null | grep -q 'Candidate: [0-9]'; then
     from_repo=1
     install -m 644 "$SRC/packaging/allstarvcr.sources" /etc/apt/sources.list.d/allstarvcr.sources
   else

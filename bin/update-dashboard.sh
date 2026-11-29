@@ -77,7 +77,8 @@ PARKED=/etc/allstarvcr/allstarvcr.sources
 pkg_installed() { [[ "$(dpkg-query -W -f='${db:Status-Status}' allstarvcr 2>/dev/null)" == installed ]]; }
 if [[ ! -f "$SOURCES" && -f "$PARKED" ]]; then
   if apt-get -qq -o Dir::Etc::SourceList="$PARKED" -o Dir::Etc::SourceParts=- -o APT::Get::List-Cleanup=0 update 2>/dev/null &&
-     apt-cache policy allstarvcr 2>/dev/null | grep -q 'Candidate: [0-9]'; then
+     # apt-cache only reads lists of configured sources: ask with the parked one, or it never sees the package.
+     apt-cache -o Dir::Etc::SourceList="$PARKED" -o Dir::Etc::SourceParts=- policy allstarvcr 2>/dev/null | grep -q 'Candidate: [0-9]'; then
     install -m 644 "$PARKED" "$SOURCES" && rm -f "$PARKED"
     log "The allstarVCR repository answers: updates now come from it"
     changes+=("allstarVCR updates: repository turned on")
