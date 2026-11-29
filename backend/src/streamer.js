@@ -236,7 +236,10 @@ class Streamer extends EventEmitter {
       if (!/^rtmps?:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[^\s]*)?$/i.test(url)) throw bad('Server URL: starts with rtmp:// or rtmps://');
       Object.assign(d, { url: url.replace(/\/+$/, ''), caption: body.caption !== false });
     }
-    const secret = body.secret == null ? null : String(body.secret).trim();
+    let secret = body.secret == null ? null : String(body.secret).trim();
+    // A whole stream URL pasted as the key (rtmp://a.rtmp.youtube.com/live2/abcd-...): keep the key.
+    if (secret && p.kind === 'rtmp' && /^rtmps?:\/\//i.test(secret)) secret = secret.replace(/\/+$/, '').split('/').pop();
+    if (secret && p.kind === 'rtmp' && /\s/.test(secret)) throw bad('The stream key has a space in it: copy just the key');
     if (secret !== null && secret !== '' && /[\r\n\0]/.test(secret)) throw bad('The password or stream key has an invalid character');
     const have = prev ? Boolean(this._secrets()[prev.id]) : false;
     if (!secret && !have) throw bad(p.kind === 'icecast' ? 'Enter the password' : 'Enter the stream key');
@@ -566,8 +569,12 @@ class Streamer extends EventEmitter {
     enc.on('exit', (code) => {
       if (r.enc !== enc || r.stopped) return;
       const why = errText.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '<key>').trim().split('\n').pop() || `exit ${code}`;
-      const auth = /401|403|unauthorized|forbidden|invalid.*key/i.test(why);
-      this._retry(d, r, `The video stream stopped: ${why.slice(0, 160)}.`, { auth });
+      // The server took the connection, then refused the stream (YouTube: "Input/output error").
+      const refused = /input\/output error|401|403|unauthorized|forbidden|invalid.*key/i.test(why) && !/connection refused|timed out|resolve|network is unreachable/i.test(errText);
+      const msg = refused
+        ? `${PRESETS[d.preset]?.label || 'The server'} refused the stream (${why.slice(0, 80)}). Check the stream key${d.preset === 'youtube' ? ', and that live streaming is enabled on the channel: the first time, YouTube makes you wait up to 24 hours' : ''}.`
+        : `The video stream stopped: ${why.slice(0, 160)}.`;
+      this._retry(d, r, msg, { auth: refused });
     });
     this._tap(d, r, (pcm) => {
       r.bytes += pcm.length;
