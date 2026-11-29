@@ -13,7 +13,8 @@
 #   (wg-enable / wg-disable: the 44Net Connect tunnel, see bin/wg44.sh; config64 is the portal's
 #    WireGuard config with the private key filled in. regmode: "mode": "http" | "iax", how the
 #    nodes register with AllStarLink, see bin/asl-regmode.sh. beta-join: "code": a beta tester's
-#    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only)   (add without a password: reuse that node's password; AllStarLink gives every
+#    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only.
+#    install-ffmpeg: apt-get install ffmpeg, for video live streams)   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -65,7 +66,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- beta testing (apt.allstarvcr.com)
 # Beta builds live in the repository's "beta" suite, which the server only serves to testers (one
@@ -130,6 +131,19 @@ if [[ "$action" == beta-leave ]]; then
     exit 0
   fi
   fail "Left beta testing, but going back to allstarVCR $rel failed (still on $inst). Run: sudo apt install --allow-downgrades allstarvcr=$rel"
+fi
+
+# ---------------------------------------------------------------- ffmpeg (video live streams)
+# Only the Debian package, without recommended extras. Nothing else on the system is touched.
+if [[ "$action" == install-ffmpeg ]]; then
+  if command -v ffmpeg >/dev/null 2>&1; then result true "ffmpeg is already installed."; exit 0; fi
+  export DEBIAN_FRONTEND=noninteractive
+  if ! timeout 300 apt-get update -qq >/dev/null 2>&1; then log "apt-get update failed; trying the install anyway"; fi
+  if out=$(timeout 540 apt-get install -y -q --no-install-recommends ffmpeg 2>&1); then
+    result true "ffmpeg is installed: video streams can start."
+    exit 0
+  fi
+  fail "Could not install ffmpeg: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"
 fi
 if [[ "$action" == add || "$action" == remove ]]; then
   [[ "$number" =~ ^[1-9][0-9]{3,6}$ ]] || fail "The node number should be 4 to 7 digits."

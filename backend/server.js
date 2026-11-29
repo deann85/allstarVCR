@@ -30,6 +30,7 @@ const { Scheduler } = require('./src/scheduler');
 const qso1 = require('./src/qso1');
 const { Recorder } = require('./src/recorder');
 const { ListenerPool } = require('./src/listener');
+const { Streamer } = require('./src/streamer');
 const { Nodes } = require('./src/nodes');
 const { NodeManager } = require('./src/node-manager');
 const { ReleaseCheck } = require('./src/release-check');
@@ -56,6 +57,7 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
     widget: { ...widget.DEFAULTS },
   },
   recordings: [],
+  streams: [],
   favorites: [],
   schedules: [],
   nets: [
@@ -103,6 +105,15 @@ if (!store.data.settings.app) {
 const prefs = () => appSettings.current(store.data.settings.app);
 const listeners = new ListenerPool({ ami, cfg, settings: prefs });
 const releases = new ReleaseCheck(cfg);
+// Live streaming (Broadcastify, Icecast, YouTube, ...): taps the same per-node audio as live listening.
+const streamer = new Streamer({
+  store,
+  cfg,
+  listeners,
+  station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
+  nodeStatus: (node) => control.statusOf(node),
+  localNodes: () => nodes.numbers(),
+});
 const nodeManager = new NodeManager({
   cfg,
   store,
@@ -115,6 +126,8 @@ const nodeManager = new NodeManager({
     broadcast('changed', 'nodes');
     // Joined or left beta testing: look for the matching version right away.
     if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
+    // ffmpeg may have just been installed: look again, and start video streams that were waiting.
+    if (nodeManager?.saved?.lastResult?.action === 'install-ffmpeg') streamer?.refreshTools().catch(() => {});
   },
   onSchedulesChanged: () => {
     store.save();
@@ -469,6 +482,28 @@ api.delete('/beta', wrap(() => {
   nodeManager.betaLeave();
   return betaView();
 }));
+
+// --- live streaming (Broadcastify, Icecast, YouTube, Facebook, Twitch, any RTMP server)
+api.get('/streams', wrap(() => streamer.list()));
+api.post('/streams', wrap((req) => streamer.create(req.body || {})));
+api.put('/streams/:id', wrap((req) => streamer.update(req.params.id, req.body || {})));
+api.delete('/streams/:id', wrap(async (req) => {
+  await streamer.remove(req.params.id);
+  return { ok: true };
+}));
+api.post('/streams/:id/on', wrap((req) => streamer.turnOn(req.params.id)));
+api.post('/streams/:id/off', wrap((req) => streamer.turnOff(req.params.id)));
+api.put('/streams/:id/image', express.raw({ type: ['image/png', 'image/jpeg'], limit: '6mb' }), wrap((req) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw Object.assign(new Error('Send a PNG or JPEG picture'), { status: 400 });
+  return streamer.setImage(req.params.id, req.body);
+}));
+api.delete('/streams/:id/image', wrap((req) => streamer.setImage(req.params.id, null)));
+// ffmpeg (video streams) is installed by the root helper on request: it's large, and only video needs it.
+api.post('/streams/install-ffmpeg', wrap(() => {
+  nodeManager.installFfmpeg();
+  return { ok: true, setup: nodeManager.info };
+}));
+api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTools() })));
 
 api.get('/lookup/:node', wrap(async (req) => {
   const node = v.node(req.params.node);
@@ -1088,6 +1123,17 @@ control.on('status', (s) => broadcast('status', s));
 scheduler.on('history', (h) => broadcast('history', h));
 scheduler.on('changed', () => broadcast('changed', 'schedules'));
 recorder.on('changed', () => broadcast('changed', 'recordings'));
+// Stream status changes come in bursts (connect, live, retry): tell browsers at most every half second.
+let streamsTimer = null;
+const streamsChanged = () => {
+  if (streamsTimer) return;
+  streamsTimer = setTimeout(() => {
+    streamsTimer = null;
+    broadcast('changed', 'streams');
+  }, 500);
+};
+streamer.on('changed', streamsChanged);
+streamer.on('status', streamsChanged);
 let recovered = false;
 ami.on('ready', () => {
   if (recovered) return;
@@ -1102,6 +1148,7 @@ ami.start();
 control.start();
 listeners.listen();
 nodeManager.start();
+streamer.start().catch((e) => console.warn('[stream] start:', e.message));
 releases.start();
 scheduler.apply().then((r) => console.log(`[scheduler] ${r.armed} jobs armed`));
 refreshFavStats();
@@ -1159,6 +1206,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     console.log(`[app] ${sig}, shutting down`);
     ami.stop?.();
+    streamer.close();
     listeners.close();
     nodeManager.stop();
     publicServer?.close();

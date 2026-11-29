@@ -421,6 +421,44 @@ Then:
 This needs the root helper `allstarvcr-node.path` → `bin/node-manage.sh`, which `install.sh` sets up on ASL3 systems.
 Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_NODES=612345`.
 
+### Live streaming (Broadcastify, YouTube, Facebook, Twitch, Icecast, any RTMP server)
+
+The **Streaming** page sends a node's audio live to the internet. Add a stream, pick where it goes,
+paste the server details, and turn it on. Several streams can run at once, for example a 24/7
+Broadcastify feed plus YouTube during a net.
+
+| Where to | What you paste | Where to find it |
+|---|---|---|
+| **Broadcastify** | Server, Port, Mount, Password | Your approved feed on broadcastify.com: My Feeds > the feed > Technicals. 16 kbps mono, 22.05 kHz is preset. |
+| **Icecast** (any Icecast 2 server) | Server, Port, Mount, Password (user `source`) | Your server's source settings. Bitrate, sample rate, TLS and directory listing under "More settings". |
+| **YouTube Live** | Stream key | YouTube Studio > Create > Go live > Stream. New channels need live streaming verified (can take 24 hours). |
+| **Facebook Live** | Stream key | Live Producer > Streaming software. |
+| **Twitch** | Stream key | Creator Dashboard > Settings > Stream > Primary Stream key. |
+| **Other (RTMP)** | Server URL + stream key | Restream, Owncast, Kick, your own RTMP server. |
+
+How it works:
+
+- **Audio** comes from the same listen-only phone-mode call as live listening in the browser
+  (AudioSocket into `Rpt(<node>,P)`): one Asterisk call per node feeds every stream and browser, it
+  can never key the transmitter, and nothing in `/etc/asterisk` is changed.
+- **Audio-only streams** (Broadcastify, Icecast) are encoded to MP3 with `lame` and sent with an
+  Icecast source connection.
+- **Video sites** (YouTube, Facebook, Twitch, RTMP) need a picture with the audio: `ffmpeg` shows a
+  still picture (the allstarVCR "Live audio" card, or your own PNG/JPEG via "Use my own picture"),
+  with an optional caption showing your callsign, node and who is talking right now, at
+  1280x720, 10 frames/s, AAC audio. ffmpeg is not installed by default (about 100 MB): the
+  Streaming page installs it with one click (the root helper runs `apt-get install ffmpeg`), or run
+  `sudo apt install ffmpeg` yourself.
+- **Quiet nets stay connected:** silence is sent while nobody talks and while the node's call
+  reconnects, so servers never see a gap.
+- **On means on:** a stream you turn on starts again after a dashboard restart or a reboot, and
+  reconnects by itself if the server or the internet drops it (after 5 s, 10 s, 20 s ... up to
+  2 minutes; 5 minutes after a refused password, so a wrong password doesn't get the node banned).
+- **Secrets:** passwords and stream keys are kept in `DATA_DIR/stream-secrets.json` (readable only by
+  the service user), never in `db.json`, and never sent back to the browser.
+
+Settings: `FFMPEG_BIN` (default `ffmpeg`) and `LAME_BIN` (default `lame`) if they live elsewhere.
+
 ### AllStarLink registration: HTTP or IAX (T-Mobile and other CGNAT connections)
 
 AllStarLink normally registers nodes over HTTP. On T-Mobile Home Internet, many other cellular
