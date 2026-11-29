@@ -121,9 +121,10 @@ cd allstarVCR
 ./setup.sh
 ```
 
-> This repository is private. To clone it you need access from the owner, then either an SSH key added to
-> your GitHub account (`git clone git@github.com:deann85/allstarVCR.git`) or a personal access token as the
-> HTTPS password.
+> **Most people don't need these steps.** On an AllStarLink 3 node, the signed package installs with one
+> command and updates itself: `curl -fsSL https://apt.allstarvcr.com/setup.sh | sudo bash`, then finish
+> in the browser (see [allstarvcr.com/install](https://allstarvcr.com/install/)). For a new Raspberry Pi
+> node, use the Node Builder for Windows from the same page. The steps here install from source.
 
 `./setup.sh` (no sudo needed):
 
