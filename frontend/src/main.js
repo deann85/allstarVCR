@@ -10,6 +10,7 @@ import Settings from './views/Settings.vue';
 import Streaming from './views/Streaming.vue';
 import Radio from './views/Radio.vue';
 import Announcements from './views/Announcements.vue';
+import SettingsLayout from './views/SettingsLayout.vue';
 import { watch } from 'vue';
 import { connectLive, live } from './lib/live';
 import { setTimeZone } from './lib/ct';
@@ -23,10 +24,20 @@ const router = createRouter({
     { path: '/guide', component: NetGuide, meta: { title: 'Net Guide' } },
     { path: '/calendar', component: Calendar, meta: { title: 'Calendar' } },
     { path: '/recordings', component: Recordings, meta: { title: 'Recordings' } },
-    { path: '/streaming', component: Streaming, meta: { title: 'Streaming' } },
-    { path: '/radio', component: Radio, meta: { title: 'Radio' } },
-    { path: '/announcements', component: Announcements, meta: { title: 'Announcements' } },
-    { path: '/settings', component: Settings, meta: { title: 'Settings' } },
+    {
+      path: '/settings',
+      component: SettingsLayout,
+      children: [
+        { path: '', component: Settings, meta: { title: 'Settings' } },
+        { path: 'announcements', component: Announcements, meta: { title: 'Announcements' } },
+        { path: 'streaming', component: Streaming, meta: { title: 'Streaming' } },
+        { path: 'radio', component: Radio, meta: { title: 'Radio' } },
+      ],
+    },
+    // Their old addresses (bookmarks, links in older messages).
+    { path: '/streaming', redirect: '/settings/streaming' },
+    { path: '/radio', redirect: '/settings/radio' },
+    { path: '/announcements', redirect: '/settings/announcements' },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],
 });

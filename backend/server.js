@@ -570,6 +570,11 @@ api.post('/tts/voices/:id', wrap((req) => {
   announcer.installVoice(req.params.id);
   return ttsView();
 }));
+// Which languages' voices are offered (so nobody scrolls past languages they don't speak).
+api.put('/tts/languages', wrap((req) => {
+  announcer.setLanguages(req.body?.languages);
+  return ttsView();
+}));
 api.delete('/tts/voices/:id', wrap((req) => {
   announcer.removeVoice(req.params.id);
   return ttsView();

@@ -42,7 +42,7 @@ function submit() {
   <form class="space-y-5" @submit.prevent="submit">
     <div v-if="!announcements.length" class="rounded-lg border border-amber-600/40 bg-amber-500/10 p-3 text-sm text-amber-200">
       Your announcement library is empty. Create one on the
-      <router-link to="/announcements" class="underline">Announcements</router-link> page first.
+      <router-link to="/settings/announcements" class="underline">Settings → Announcements</router-link> first.
     </div>
 
     <div class="grid gap-3 sm:grid-cols-2">

@@ -392,7 +392,7 @@ stations.
 
 ### Announcements
 
-The **Announcements** page keeps a library of audio your node plays on the air: station IDs, net
+**Settings → Announcements** keeps a library of audio your node plays on the air: station IDs, net
 reminders, club bulletins. There are three ways to add one:
 
 - **Type it.** Your node speaks the text with [Piper](https://github.com/rhasspy/piper), which runs
@@ -463,7 +463,7 @@ Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_
 
 ### Live streaming (Broadcastify, YouTube, Facebook, Twitch, Icecast, any RTMP server)
 
-The **Streaming** page sends a node's audio live to the internet. Add a stream, pick where it goes,
+**Settings → Streaming** sends a node's audio live to the internet. Add a stream, pick where it goes,
 paste the server details, and turn it on. Several streams can run at once, for example a 24/7
 Broadcastify feed plus YouTube during a net.
 
@@ -487,7 +487,7 @@ How it works:
   still picture (the allstarVCR "Live audio" card, or your own PNG/JPEG via "Use my own picture"),
   with an optional caption showing your callsign, node and who is talking right now, at
   1280x720, 10 frames/s, AAC audio. ffmpeg is not installed by default (about 100 MB): the
-  Streaming page installs it with one click (the root helper runs `apt-get install ffmpeg`), or run
+  Streaming tab installs it with one click (the root helper runs `apt-get install ffmpeg`), or run
   `sudo apt install ffmpeg` yourself.
 - **Quiet nets stay connected:** silence is sent while nobody talks and while the node's call
   reconnects, so servers never see a gap.

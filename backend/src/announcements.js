@@ -55,6 +55,17 @@ const VOICE_BASE = `https://huggingface.co/rhasspy/piper-voices/resolve/${CATALO
 const VOICE_ID = /^[a-z]{2,3}_[A-Z]{2}-[a-z0-9_]+-(x_low|low|medium|high)$/;
 const VOICES = CATALOG.voices.filter((v) => VOICE_ID.test(v.id)).map((v) => (v.id === 'en_US-amy-low' ? { ...v, bundled: true } : v));
 const PREVIEW_MAX = 300;
+/** The catalog's languages ({ code: 'en', name: 'English', voices }), English first. */
+const LANGUAGES = (() => {
+  const m = new Map();
+  for (const v of VOICES) {
+    const code = v.lang.split('_')[0];
+    const cur = m.get(code) || { code, name: v.language.split(' (')[0], voices: 0 };
+    cur.voices++;
+    m.set(code, cur);
+  }
+  return [...m.values()].sort((a, b) => (a.code === 'en' ? -1 : b.code === 'en' ? 1 : a.name.localeCompare(b.name)));
+})();
 const SAMPLES_URL = 'https://rhasspy.github.io/piper-samples/';
 
 // Folders where asl3-tts keeps its voices (the bundled one, and voices added by hand for asl-tts).
@@ -454,7 +465,27 @@ class Announcements extends EventEmitter {
         }
       }
     }
-    return { installed: this.ttsInstalled(), samplesUrl: SAMPLES_URL, voices: [...known, ...extra] };
+    const all = [...known, ...extra].map((v) => ({ ...v, family: v.lang.split('_')[0] }));
+    return { installed: this.ttsInstalled(), samplesUrl: SAMPLES_URL, languages: this.languages, allLanguages: LANGUAGES, voices: all };
+  }
+
+  /** Languages whose voices are offered (Settings): family codes like 'en'; English by default. */
+  get languages() {
+    const saved = this.store.data.settings?.ttsLanguages;
+    const ok = Array.isArray(saved) ? saved.filter((c) => LANGUAGES.some((l) => l.code === c)) : [];
+    return ok.length ? ok : ['en'];
+  }
+
+  setLanguages(list) {
+    const codes = [...new Set((Array.isArray(list) ? list : []).map(String))];
+    const unknown = codes.filter((c) => !LANGUAGES.some((l) => l.code === c));
+    if (unknown.length) throw bad(`Unknown language: ${unknown.join(', ')}`);
+    if (!codes.length) throw bad('Pick at least one language');
+    this.store.data.settings = this.store.data.settings || {};
+    this.store.data.settings.ttsLanguages = codes;
+    this.store.save();
+    this.emit('voices');
+    return this.languages;
   }
 
   /** Downloads a voice in the background (progress shows in voices()). */
@@ -619,4 +650,4 @@ class Announcements extends EventEmitter {
   }
 }
 
-module.exports = { Announcements, VOICES, SCRIPTS, EFFECTS, sniff, speakable, fillScript, wavSeconds, MAX_SECONDS };
+module.exports = { Announcements, VOICES, LANGUAGES, SCRIPTS, EFFECTS, sniff, speakable, fillScript, wavSeconds, MAX_SECONDS };

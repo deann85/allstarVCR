@@ -191,6 +191,20 @@ test('a scheduled play waits for a quiet channel, and skips if it stays busy', a
   assert.strictEqual(sent.length, 1);
 });
 
+test('voice languages: English by default, saved per station, unknown ones refused', () => {
+  const { a, store } = make();
+  store.data.settings = {};
+  assert.deepStrictEqual(a.voices().languages, ['en']);
+  const all = a.voices().allLanguages;
+  assert.strictEqual(all[0].code, 'en');
+  assert.ok(all.some((l) => l.code === 'es' && l.name === 'Spanish'));
+  assert.deepStrictEqual(a.setLanguages(['en', 'es']), ['en', 'es']);
+  assert.deepStrictEqual(store.data.settings.ttsLanguages, ['en', 'es']);
+  assert.throws(() => a.setLanguages([]), /at least one/);
+  assert.throws(() => a.setLanguages(['klingon']), /Unknown language/);
+  assert.ok(a.voices().voices.every((v) => v.family === v.lang.split('_')[0]));
+});
+
 test('an announcement used by a schedule cannot be deleted', () => {
   const { a, store } = make();
   const item = seed(a);

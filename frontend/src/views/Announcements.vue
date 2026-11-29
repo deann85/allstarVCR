@@ -86,10 +86,27 @@ watch(() => f.speaker, (n) => localStorage.setItem('annSpeaker', String(n)));
 const voiceInfo = computed(() => (tts.value?.voices || []).find((v) => v.id === f.voice) || null);
 const speakers = computed(() => voiceInfo.value?.speakers || null);
 const voiceTag = (v) => [v.gender, v.quality && v.quality !== 'medium' ? `${v.quality.replace('x_', 'extra ')} quality` : '', v.speakers ? `${v.speakers.length} speakers` : ''].filter(Boolean).join(', ');
+// Only the station's chosen languages are offered (Voice languages).
+const langs = computed(() => tts.value?.languages || ['en']);
+const shown = (v) => langs.value.includes(v.family) || v.id === f.voice;
+const langNames = computed(() => (tts.value?.allLanguages || []).filter((l) => langs.value.includes(l.code)).map((l) => l.name));
+const editLangs = ref(false);
+const langDraft = ref([]);
+function openLangs() {
+  langDraft.value = [...langs.value];
+  editLangs.value = true;
+}
+async function saveLangs() {
+  const r = await attempt(() => api.put('/tts/languages', { languages: langDraft.value }), 'Voice languages saved');
+  if (r) {
+    tts.value = r;
+    editLangs.value = false;
+  }
+}
 // Installed voices grouped by language for the picker.
 const installedGroups = computed(() => {
   const g = new Map();
-  for (const v of installedVoices.value) {
+  for (const v of installedVoices.value.filter(shown)) {
     if (!g.has(v.language)) g.set(v.language, []);
     g.get(v.language).push(v);
   }
@@ -119,21 +136,12 @@ async function tryVoice() {
   }
 }
 
-// The voice browser: every Piper voice, filtered by language.
-const langFilter = ref('English');
+// The voice browser: every Piper voice in the chosen languages.
 const voiceSearch = ref('');
-const languages = computed(() => {
-  const c = new Map();
-  for (const v of tts.value?.voices || []) {
-    const l = v.language.split(' (')[0];
-    c.set(l, (c.get(l) || 0) + 1);
-  }
-  return [...c].sort((a, b) => (a[0] === 'English' ? -1 : b[0] === 'English' ? 1 : a[0].localeCompare(b[0])));
-});
 const browse = computed(() => {
   const q = voiceSearch.value.trim().toLowerCase();
   return (tts.value?.voices || [])
-    .filter((v) => (langFilter.value === 'all' || v.language.split(' (')[0] === langFilter.value) && (!q || `${v.label} ${v.language} ${v.gender}`.toLowerCase().includes(q)))
+    .filter((v) => langs.value.includes(v.family) && (!q || `${v.label} ${v.language} ${v.gender}`.toLowerCase().includes(q)))
     .sort((a, b) => Number(b.installed) - Number(a.installed) || a.language.localeCompare(b.language) || a.label.localeCompare(b.label));
 });
 const FIELD_LABELS = { CALL: 'Call sign', NODE: 'Node', NET: 'Net name', DAY: 'Day', TIME: 'Time', CLUB: 'Club' };
@@ -354,6 +362,28 @@ function remove(a) {
             <button type="button" class="btn" :disabled="trying || busy" title="Hear the first sentence in this voice (not saved)" @click="tryVoice">
               {{ trying ? 'Speaking…' : '▶ Try this voice' }}
             </button>
+            <span class="ml-auto self-center text-xs text-zinc-500">
+              Voice languages: <span class="text-zinc-300">{{ langNames.join(', ') }}</span>
+              <button type="button" class="ml-1 text-amber-400 hover:underline" @click="editLangs ? (editLangs = false) : openLangs()">{{ editLangs ? 'Close' : 'Change' }}</button>
+            </span>
+          </div>
+          <div v-if="editLangs" class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
+            <p class="mb-2 text-xs text-zinc-500">Only voices in these languages are offered. Pick the languages you announce in.</p>
+            <div class="flex max-h-56 flex-wrap gap-1.5 overflow-y-auto">
+              <label
+                v-for="l in tts.allLanguages"
+                :key="l.code"
+                class="flex cursor-pointer items-center gap-1.5 rounded-full border px-2.5 py-1 text-xs"
+                :class="langDraft.includes(l.code) ? 'border-amber-500 bg-amber-500/15 text-amber-100' : 'border-zinc-700 text-zinc-400 hover:border-zinc-500'"
+              >
+                <input v-model="langDraft" type="checkbox" :value="l.code" class="sr-only" />
+                {{ l.name }} <span class="opacity-60">{{ l.voices }}</span>
+              </label>
+            </div>
+            <div class="mt-3 flex gap-2">
+              <button type="button" class="btn btn-primary" :disabled="!langDraft.length" @click="saveLangs">Save languages</button>
+              <button type="button" class="btn btn-ghost" @click="editLangs = false">Cancel</button>
+            </div>
           </div>
 
           <div v-if="usedFields.length" class="grid gap-2 sm:grid-cols-3">
@@ -389,18 +419,13 @@ function remove(a) {
             <button class="btn btn-ghost btn-xs" :aria-expanded="showVoices" @click="showVoices = !showVoices">{{ showVoices ? '▾' : '▸' }} More voices</button>
             <div v-if="showVoices" class="mt-2 space-y-1">
               <p class="text-xs text-zinc-500">
-                {{ tts.voices.length }} free voices from the Piper project in {{ languages.length }} languages, downloaded to the node.
+                {{ browse.length }} free {{ langNames.join(' / ') }} voices from the Piper project, downloaded to the node
+                (<button type="button" class="text-amber-400 hover:underline" @click="openLangs">other languages</button>).
                 After a download, pick it above and use Try this voice.
                 <a :href="tts.samplesUrl" target="_blank" rel="noopener" class="text-amber-400 hover:underline">Hear samples before downloading</a>.
                 “High quality” voices sound a little better but are larger and slower on a Pi Zero.
               </p>
-              <div class="flex flex-wrap gap-2">
-                <select v-model="langFilter" class="input w-auto">
-                  <option v-for="[l, n] in languages" :key="l" :value="l">{{ l }} ({{ n }})</option>
-                  <option value="all">All languages</option>
-                </select>
-                <input v-model="voiceSearch" class="input w-48" placeholder="Search voices" />
-              </div>
+              <input v-model="voiceSearch" class="input w-56" placeholder="Search voices" />
               <ul class="max-h-96 divide-y divide-zinc-800/80 overflow-y-auto text-sm">
                 <li v-for="v in browse" :key="v.id" class="flex flex-wrap items-center gap-3 py-1.5">
                   <span class="min-w-[10rem] flex-1 text-zinc-200">
