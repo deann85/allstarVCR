@@ -59,7 +59,7 @@ ISO=$WORK/cache/$DEB_ISO
 A=$WORK/apt
 say "collecting packages"
 rm -rf "$A"
-mkdir -p "$A"/{etc/apt/sources.list.d,etc/apt/trusted.gpg.d,etc/apt/preferences.d,var/lib/apt/lists/partial,var/cache/apt/archives/partial,var/lib/dpkg,keys}
+mkdir -p "$A"/{etc/apt/sources.list.d,etc/apt/apt.conf.d,etc/apt/trusted.gpg.d,etc/apt/preferences.d,var/lib/apt/lists/partial,var/cache/apt/archives/partial,var/lib/dpkg,keys}
 touch "$A/var/lib/dpkg/status"
 # Debian's keyring from the (verified) installer image; AllStarLink's from its repository package
 # (over https from repo.allstarlink.org); allstarVCR's from this repository.
@@ -122,7 +122,11 @@ asl=$(dpkg-deb -f "$(ls "$S"/allstarvcr/pool/asl3_*.deb | sort -V | tail -n 1)" 
 # installer still asks before it erases the disk.
 BOOTARGS="auto=true priority=critical preseed/file=/cdrom/allstarvcr/preseed.cfg debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=us netcfg/get_hostname=allstarvcr netcfg/get_domain="
 cd "$WORK"
-7z e -y -o"$WORK/orig" "$ISO" isolinux/menu.cfg isolinux/gtk.cfg boot/grub/grub.cfg >/dev/null
+7z e -y -o"$WORK/orig" "$ISO" isolinux/menu.cfg isolinux/gtk.cfg isolinux/spkgtk.cfg boot/grub/grub.cfg >/dev/null
+# Debian's BIOS menu starts the speech-synthesis installer after 30 seconds without a key. On this
+# drive nothing starts by itself (the speech entry stays in the menu).
+sed -e '/^# timeout to speech/d' -e '/^timeout /d' -e '/^ontimeout /d' -e '/^menu autoboot /d' "$WORK/orig/spkgtk.cfg" >"$S/isolinux/spkgtk.cfg"
+grep -q '^timeout' "$S/isolinux/spkgtk.cfg" && die "could not remove the speech-install timeout"
 cat >"$S/isolinux/allstarvcr.cfg" <<EOF
 default allstarvcr
 label allstarvcr
@@ -156,6 +160,7 @@ rm -f "$OUT"
   -map "$S/isolinux/allstarvcr.cfg" /isolinux/allstarvcr.cfg \
   -map "$S/isolinux/gtk.cfg" /isolinux/gtk.cfg \
   -map "$S/isolinux/menu.cfg" /isolinux/menu.cfg \
+  -map "$S/isolinux/spkgtk.cfg" /isolinux/spkgtk.cfg \
   -map "$S/boot/grub/grub.cfg" /boot/grub/grub.cfg \
   -boot_image any replay 2>&1 | grep -E 'FAILURE|SORRY|WARNING|Writing to' || true
 [[ -s "$OUT" ]] || die "xorriso did not write the image"
