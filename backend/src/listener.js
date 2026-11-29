@@ -19,6 +19,16 @@ const { EventEmitter } = require('events');
 const { randomUUID } = require('crypto');
 
 const CONTEXT = 'asl-dashboard-listen';
+/**
+ * app_rpt names every phone-mode (P) connection "0" unless Rpt() gets a third argument, and a new
+ * connection with a name that's already connected kills the existing one. So the dashboard's calls
+ * (live listening, recordings, streams) knocked each other off. Each call now gets its own name:
+ * 099<digits> for listening, 098<digits> for recordings (see recorder.js). The leading 0 keeps them
+ * "phone" connections that app_rpt doesn't announce to other nodes; NodeControl hides them.
+ */
+const LINK_PREFIX = '099';
+/** Digits unique enough for a call name (time + random). */
+const callDigits = () => `${Date.now() % 1e9}${Math.floor(Math.random() * 90 + 10)}`;
 const KIND = { HANGUP: 0x00, UUID: 0x01, AUDIO: 0x10, ERROR: 0xff };
 const SAMPLE_RATE = 8000;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -155,10 +165,12 @@ class LiveListener extends EventEmitter {
       if (!/success/i.test(r.headers.Response || '')) throw new Error(`Could not load app_audiosocket.so: ${r.headers.Message || 'error'}`);
     }
     const pat = `_L${this.node}Q.`;
-    const lines = [`${pat},1,Answer()`, `${pat},2,Rpt(${this.node},P)`, `${pat},3,Hangup()`];
+    // The call's own link name: 099 + the digits after "Q" in the extension (${EXTEN:offset}).
+    const name = `${LINK_PREFIX}\${EXTEN:${this.node.length + 2}}`;
+    const lines = [`${pat},1,Answer()`, `${pat},2,Rpt(${this.node},P,${name})`, `${pat},3,Hangup()`];
     for (const l of lines) await this.ami.command(`dialplan add extension ${l} into ${CONTEXT} replace`);
     const shown = await this.ami.command(`dialplan show ${CONTEXT}`);
-    if (!shown.includes(`Rpt(${this.node},P)`)) throw new Error(`Could not create dialplan context ${CONTEXT}`);
+    if (!shown.includes(`Rpt(${this.node},P,${LINK_PREFIX}`)) throw new Error(`Could not create dialplan context ${CONTEXT}`);
   }
 
   async _start() {
@@ -167,7 +179,7 @@ class LiveListener extends EventEmitter {
     this._setState('starting');
     try {
       if (!this.ami.connected) throw new Error('AMI is not connected');
-      this.callId = `${this.node}Q${Date.now().toString(36)}`;
+      this.callId = `${this.node}Q${callDigits()}`; // digits only: they become the app_rpt link name
       this.uuid = randomUUID();
       if (this.mock) {
         fakeAsterisk(this.host, this.port, this.uuid);
@@ -340,4 +352,4 @@ function fakeAsterisk(host, port, uuid) {
   return s;
 }
 
-module.exports = { LiveListener, ListenerPool, FrameParser, frame, uuidFromBytes, fakeAsterisk, KIND, CONTEXT, SAMPLE_RATE };
+module.exports = { LiveListener, ListenerPool, FrameParser, frame, uuidFromBytes, fakeAsterisk, KIND, CONTEXT, SAMPLE_RATE, callDigits };

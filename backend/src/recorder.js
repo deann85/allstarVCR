@@ -66,10 +66,12 @@ class Recorder extends EventEmitter {
   /** Adds the extension for one local node ("replace" makes it idempotent). */
   async _ensureNodeExten(node) {
     const pat = `_R${node}Q.`;
-    const lines = [`${pat},1,Answer()`, `${pat},2,Rpt(${node},P)`, `${pat},3,Hangup()`];
+    // Its own app_rpt link name (098 + the digits after "Q"), so it doesn't replace, or get replaced
+    // by, live listening or another call on the same node (see listener.js).
+    const lines = [`${pat},1,Answer()`, `${pat},2,Rpt(${node},P,098\${EXTEN:${String(node).length + 2}})`, `${pat},3,Hangup()`];
     for (const l of lines) await this.ami.command(`dialplan add extension ${l} into ${CONTEXT} replace`);
     const shown = await this.ami.command(`dialplan show ${CONTEXT}`);
-    if (!shown.includes(`Rpt(${node},P)`)) throw new Error(`Could not create dialplan context ${CONTEXT}: ${shown.slice(0, 200)}`);
+    if (!shown.includes(`Rpt(${node},P,098`)) throw new Error(`Could not create dialplan context ${CONTEXT}: ${shown.slice(0, 200)}`);
   }
 
   /** Dialplan extension of a recording's call. Recordings made before multi-node used R<id>. */
@@ -105,7 +107,7 @@ class Recorder extends EventEmitter {
       id,
       label: label || `Recording ${new Date().toLocaleString('en-US', { timeZone: this.cfg.timezone })}`,
       node,
-      exten: `R${node}Q${id}`,
+      exten: `R${node}Q${require('./listener').callDigits()}`, // digits only: they become the link name
       // Unlink the target from this (spare) node when the recording ends.
       autoUnlink: Boolean(autoUnlink),
       scheduleId,
@@ -194,6 +196,11 @@ class Recorder extends EventEmitter {
       if (!fs.existsSync(rec.wav)) throw new Error('No audio file was written');
       const st = fs.statSync(rec.wav);
       rec.durationSec = Math.max(0, Math.round((st.size - 44) / 16000)); // 8 kHz, 16-bit mono
+      // Audio much shorter than the time it ran: the call dropped, or the node sent nothing in quiet
+      // stretches. Kept with the recording so it can be told apart from a short net.
+      const ranSec = (Date.parse(rec.endedAt) - Date.parse(rec.startedAt)) / 1000;
+      rec.audioShort = ranSec > 30 && rec.durationSec < ranSec * 0.8 ? Math.round(ranSec) : undefined;
+      if (rec.audioShort) console.warn(`[rec] ${rec.id}: ${rec.durationSec} s of audio for ${Math.round(ranSec)} s of recording`);
       let out = path.join(this.dir, `${rec.id}.mp3`);
       try {
         await execFileP(this.cfg.lameBin, ['--quiet', '-m', 'm', '-b', '24', rec.wav, out], { timeout: 10 * 60e3 });

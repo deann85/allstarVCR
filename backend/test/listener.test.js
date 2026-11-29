@@ -79,7 +79,8 @@ test('streams node audio to listeners and hangs up after the last one leaves', a
   await sleep(200);
 
   // The call goes through Rpt phone mode on our node, and AudioSocket points back at us.
-  assert.ok(ami.commands.some((c) => c.includes(`Rpt(409181,P)`) && c.includes(CONTEXT)));
+  // Its own app_rpt link name (099 + the call's digits), so it can't knock a recording off (or vice versa)
+  assert.ok(ami.commands.some((c) => c.includes('Rpt(409181,P,099${EXTEN:8})') && c.includes(CONTEXT)));
   const orig = ami.sent.find((f) => f.Action === 'Originate');
   assert.match(orig.Channel, new RegExp(`^Local/L\\w+@${CONTEXT}/n$`));
   assert.strictEqual(orig.Application, 'AudioSocket');

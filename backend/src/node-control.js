@@ -6,6 +6,8 @@
 const { EventEmitter } = require('events');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+// The dashboard's own listen-only calls (live listening 099..., recordings 098...): not linked nodes.
+const DASHBOARD_CALL = /^09[89]\d+$/;
 
 const execFileP = promisify(execFile);
 const MODES = { T: 'Transceive', R: 'Monitor', C: 'Connecting', L: 'Local Monitor' };
@@ -155,7 +157,7 @@ class NodeControl extends EventEmitter {
     for (const line of xLines) {
       if (line.startsWith('Conn: ')) {
         const t = line.slice(6).trim().split(/\s+/);
-        if (!t[0]) continue;
+        if (!t[0] || DASHBOARD_CALL.test(t[0])) continue;
         const di = t.findIndex((v) => v === 'IN' || v === 'OUT');
         conns.push({
           node: t[0],

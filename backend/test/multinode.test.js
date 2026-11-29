@@ -242,8 +242,8 @@ test('recording on a spare node runs Rpt(<spare>,P) with its own extension', asy
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const rec = await recorder.start({ label: 'Two', localNode: '612345', targetNode: '2560' });
   assert.strictEqual(rec.node, '612345');
-  assert.match(rec.exten, /^R612345Q\w+$/);
-  assert.ok(ami.dialplan.includes('_R612345Q.,2,Rpt(612345,P)'));
+  assert.match(rec.exten, /^R612345Q\d+$/);
+  assert.ok(ami.dialplan.includes('_R612345Q.,2,Rpt(612345,P,098${EXTEN:8})'));
   assert.ok(ami.calls.has(`Local/${rec.exten}@${CONTEXT}`));
   await recorder.stop(rec.id, 'test');
   await assert.rejects(recorder.start({ localNode: '999999' }), /not one of this station's nodes/);
