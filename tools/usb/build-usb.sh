@@ -101,7 +101,7 @@ cp "$A"/var/cache/apt/archives/*.deb "$S/allstarvcr/pool/"
 (cd "$S/allstarvcr/pool" && apt-ftparchive packages . >Packages && gzip -9k Packages)
 echo $PACKAGES | tr -s ' \n' ' ' >"$S/allstarvcr/packages.txt"
 git -C "$REPO" archive --format=tar HEAD | tar -x -C "$S/allstarvcr/src" --exclude='windows' --exclude='frontend/node_modules'
-cp "$HERE/pick-disk.sh" "$HERE/late.sh" "$S/allstarvcr/"
+cp "$HERE/pick-disk.sh" "$HERE/late.sh" "$HERE/templates" "$S/allstarvcr/"
 # The user's password is random and unknown; the first-boot setup screen sets the real one.
 hash=$(openssl passwd -6 "$(openssl rand -base64 33)")
 sed "s|@PASSWORD_HASH@|$hash|" "$HERE/preseed.cfg.in" >"$S/allstarvcr/preseed.cfg"
@@ -130,7 +130,7 @@ grep -q '^timeout' "$S/isolinux/spkgtk.cfg" && die "could not remove the speech-
 cat >"$S/isolinux/allstarvcr.cfg" <<EOF
 default allstarvcr
 label allstarvcr
-	menu label ^Install allstarVCR node (ERASES the whole disk)
+	menu label ^Install allstarVCR node (erases the disk)
 	menu default
 	kernel /install.amd/vmlinuz
 	append vga=788 initrd=/install.amd/initrd.gz $BOOTARGS --- quiet
@@ -139,7 +139,7 @@ sed -e '/^default installgui/d' -e '/menu default/d' "$WORK/orig/gtk.cfg" >"$S/i
 sed -e 's/^menu title .*/menu title allstarVCR node installer (Debian 12)/' -e 's/^include gtk.cfg/include allstarvcr.cfg\ninclude gtk.cfg/' "$WORK/orig/menu.cfg" >"$S/isolinux/menu.cfg"
 awk -v args="$BOOTARGS" '
   /^menuentry --hotkey=g .Graphical install./ && !done {
-    print "menuentry --hotkey=v \"Install allstarVCR node (ERASES the whole disk)\" {"
+    print "menuentry --hotkey=v \"Install allstarVCR node (erases the disk)\" {"
     print "    set background_color=black"
     print "    linux    /install.amd/vmlinuz vga=788 " args " --- quiet"
     print "    initrd   /install.amd/initrd.gz"

@@ -1,8 +1,8 @@
 #!/bin/sh
-# Runs inside the Debian installer before partitioning: chooses the disk to install to, so the
-# installer never asks (and never picks the USB drive it booted from). Picks the first internal disk
-# that isn't the boot media and isn't removable. If it can't decide, it leaves the choice to the
-# installer's own question. The installer still asks "Write the changes to disks?" before erasing.
+# Runs inside the Debian installer before partitioning: chooses the disk to install to (never the USB
+# drive it booted from: the first internal, non-removable, non-USB disk of 8 GB or more), then asks
+# the person at the keyboard to confirm erasing it, naming its model and size. No (the default)
+# turns the computer off with nothing changed; so does finding no suitable disk.
 . /usr/share/debconf/confmodule
 
 media=$(mount | awk '$3 == "/cdrom" { print $1; exit }')
@@ -23,11 +23,39 @@ for d in $(list-devices disk); do
   break
 done
 
+debconf-loadtemplate allstarvcr /cdrom/allstarvcr/templates
+
 if [ -n "$pick" ]; then
-  logger -t allstarvcr "installing to $pick (boot media: ${media:-unknown})"
+  # The one question this installer asks (Debian's own "Write the changes to disks?" is skipped in
+  # automatic mode): which disk will be erased, with its model and size. The default is No.
+  n=$(basename "$pick")
+  model=$(cat /sys/block/$n/device/model 2>/dev/null | sed 's/[[:space:]]*$//')
+  [ -n "$model" ] || model="disk"
+  gb=$(( $(cat /sys/block/$n/size 2>/dev/null || echo 0) / 2097152 ))
+  db_subst allstarvcr/confirm-erase DISK "$pick"
+  db_subst allstarvcr/confirm-erase MODEL "$model"
+  db_subst allstarvcr/confirm-erase SIZE "$gb GB"
+  db_fset allstarvcr/confirm-erase seen false
+  db_input critical allstarvcr/confirm-erase || true
+  db_go || true
+  db_get allstarvcr/confirm-erase
+  if [ "$RET" != true ]; then
+    logger -t allstarvcr "erase of $pick declined: powering off"
+    db_fset allstarvcr/cancelled seen false
+    db_input critical allstarvcr/cancelled || true
+    db_go || true
+    poweroff -f
+    exit 1
+  fi
+  logger -t allstarvcr "installing to $pick ($model, $gb GB; boot media: ${media:-unknown})"
   db_set partman-auto/disk "$pick"
   db_fset partman-auto/disk seen true
 else
   logger -t allstarvcr "no internal disk found automatically; the installer will ask"
+  db_fset allstarvcr/no-disk seen false
+  db_input critical allstarvcr/no-disk || true
+  db_go || true
+  poweroff -f
+  exit 1
 fi
 exit 0

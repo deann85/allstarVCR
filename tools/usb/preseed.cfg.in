@@ -1,6 +1,7 @@
 # allstarVCR PC installer: Debian 12 answers for an unattended install.
-# The only question left to the person at the keyboard is the last one before anything is erased:
-# "Write the changes to disks?" (partman/confirm is deliberately not answered here).
+# The only question is asked by pick-disk.sh before anything is written: "Erase <disk, model, size>
+# and install?" (default No; No turns the computer off). Debian's own "Write the changes to disks?"
+# is not shown in automatic mode, so that question is the safeguard.
 # Built into the USB image by tools/usb/build-usb.sh (@PASSWORD_HASH@ is filled in there).
 
 # Language and keyboard (also on the kernel command line, since those come before this file loads)
@@ -12,6 +13,7 @@ d-i netcfg/choose_interface select auto
 d-i netcfg/link_wait_timeout string 10
 d-i netcfg/dhcp_timeout string 30
 d-i netcfg/dhcp_failed note
+d-i netcfg/no_interfaces note
 d-i netcfg/dhcp_options select Do not configure the network at this time
 d-i netcfg/get_hostname string allstarvcr
 d-i netcfg/get_domain string
@@ -53,7 +55,7 @@ d-i partman-partitioning/confirm_write_new_label boolean true
 d-i partman/choose_partition select finish
 d-i partman/confirm_nooverwrite boolean true
 d-i partman-efi/non_efi_system boolean true
-# partman/confirm is NOT preseeded: the installer asks before it writes to the disk.
+d-i partman/confirm boolean true
 
 # Software: only the base system here; AllStarLink and allstarVCR come from the USB drive (late.sh).
 d-i base-installer/kernel/image string linux-image-amd64
