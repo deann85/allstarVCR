@@ -28,6 +28,13 @@ watch(selectedId, () => {
 const dur = computed(() => selected.value?.durationSec || 1);
 const talkers = computed(() => selected.value?.talkers || []);
 const totalTalk = computed(() => talkers.value.reduce((a, s) => a + (s.end - s.start), 0));
+// Every transmission came through one node (typically the net's hub): its node and callsign say
+// nothing about who was talking, so say it once instead of on every row.
+const oneSource = computed(() => {
+  const l = talkers.value;
+  if (l.length < 2 || l.some((s) => s.node !== l[0].node)) return null;
+  return { node: l[0].node, callsign: l.find((s) => s.callsign)?.callsign || '' };
+});
 const current = computed(() => talkers.value.find((s) => t.value >= s.start && t.value < s.end));
 
 function onTime() {
@@ -214,13 +221,21 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
           </div>
 
           <!-- transmissions list -->
-          <div class="mt-4 max-h-72 overflow-y-auto rounded-md border border-zinc-800">
+          <p v-if="oneSource" class="mt-4 rounded-md border border-zinc-800 bg-zinc-950/60 px-3 py-2 text-xs text-zinc-400">
+            All {{ talkers.length }} transmissions came through node
+            <span class="font-mono text-zinc-200">{{ oneSource.node }}</span><span v-if="oneSource.callsign">
+              (<span class="font-mono text-amber-300">{{ oneSource.callsign }}</span>)</span>, most likely the net's hub. AllStarLink doesn't say who
+            is talking behind a hub, so the list below shows when each transmission started and how long it was.
+          </p>
+          <div class="max-h-72 overflow-y-auto rounded-md border border-zinc-800" :class="oneSource ? 'mt-2' : 'mt-4'">
             <table class="w-full text-xs">
               <thead class="sticky top-0 bg-zinc-900 text-left uppercase tracking-wider text-zinc-500">
                 <tr>
                   <th class="px-3 py-1.5">At</th>
-                  <th class="px-3 py-1.5">Node</th>
-                  <th class="px-3 py-1.5">Callsign</th>
+                  <template v-if="!oneSource">
+                    <th class="px-3 py-1.5">Node</th>
+                    <th class="px-3 py-1.5">Callsign</th>
+                  </template>
                   <th class="px-3 py-1.5 text-right">Length</th>
                 </tr>
               </thead>
@@ -236,14 +251,16 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
                   @click="seek(s.start - 0.3)"
                 >
                   <td class="px-3 py-1 text-zinc-400">{{ fmtDuration(s.start) }}</td>
-                  <td class="px-3 py-1"><span class="mr-1.5 inline-block h-2 w-2 rounded-full" :class="nodeColor(s.node)"></span>{{ s.node }}</td>
-                  <td class="px-3 py-1 text-amber-300">{{ s.callsign || '—' }}</td>
+                  <template v-if="!oneSource">
+                    <td class="px-3 py-1"><span class="mr-1.5 inline-block h-2 w-2 rounded-full" :class="nodeColor(s.node)"></span>{{ s.node }}</td>
+                    <td class="px-3 py-1 text-amber-300">{{ s.callsign || '—' }}</td>
+                  </template>
                   <td class="px-3 py-1 text-right text-zinc-400">{{ Math.round(s.end - s.start) }}s</td>
                 </tr>
               </tbody>
             </table>
           </div>
-          <p class="mt-2 text-[11px] text-zinc-600">
+          <p v-if="!oneSource" class="mt-2 text-[11px] text-zinc-600">
             The timeline shows which directly linked node was keyed. On a busy hub, the station behind that node isn't identified.
           </p>
         </template>
