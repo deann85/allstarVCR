@@ -7,9 +7,23 @@
 M=/cdrom/allstarvcr
 T=/target
 LOG=$T/var/log/allstarvcr-install.log
-exec >>"$LOG" 2>&1
+# Progress text on the installer's screen (this step takes several minutes). The debconf calls stay
+# out here; the work runs in functions whose output goes to the log.
+. /usr/share/debconf/confmodule
+debconf-loadtemplate allstarvcr $M/templates 2>/dev/null
+
+install_packages() {
 set -x
 echo "allstarVCR install: $(date)"
+
+# ---- Node.js for allstarVCR, from the drive: its install script then finds it in place and doesn't
+# try to download it (there may be no internet here)
+nfile=$(cat $M/node/FILE)
+mkdir -p $T/opt/allstarvcr/node $T/var/tmp
+cp $M/node/$nfile $T/var/tmp/$nfile
+in-target tar -xJf /var/tmp/$nfile -C /opt/allstarvcr/node --strip-components=1
+rm -f $T/var/tmp/$nfile
+in-target /opt/allstarvcr/node/bin/node -v
 
 # ---- the package pool, read straight from the USB drive
 mkdir -p $T/media/allstarvcr-pool
@@ -28,6 +42,10 @@ umount $T/media/allstarvcr-pool 2>/dev/null
 rm -rf $T/media/allstarvcr-pool $T/etc/apt/allstarvcr-media.list
 rm -f $T/var/lib/apt/lists/_media_allstarvcr-pool_*
 
+}
+
+finish_setup() {
+set -x
 # ---- apt sources for updates: Debian (if the installer had no network it wrote none), AllStarLink
 # (asl-apt-repos put its list in place), allstarVCR (signed with the project key)
 if ! grep -qs '^deb .*deb.debian.org' $T/etc/apt/sources.list; then
@@ -79,4 +97,10 @@ cp $M/build-info.txt $T/etc/allstarvcr/usb-build-info.txt 2>/dev/null
 # The USB build's own record of what it installed
 in-target sh -c 'dpkg -l | grep -c "^ii"'
 echo "allstarVCR install finished: $(date)"
+}
+
+db_progress INFO allstarvcr/progress-install
+install_packages >>"$LOG" 2>&1
+db_progress INFO allstarvcr/progress-finish
+finish_setup >>"$LOG" 2>&1
 exit 0

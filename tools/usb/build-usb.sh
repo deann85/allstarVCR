@@ -96,7 +96,17 @@ unset APT_CONFIG
 # ---------------------------------------------------------------- 3. what goes on the drive
 S=$WORK/stage
 rm -rf "$S"
-mkdir -p "$S/allstarvcr/pool" "$S/allstarvcr/src" "$S/isolinux" "$S/boot/grub"
+mkdir -p "$S/allstarvcr/pool" "$S/allstarvcr/src" "$S/allstarvcr/node" "$S/isolinux" "$S/boot/grub"
+# allstarVCR runs on the official Node.js 22 build, which its install script normally downloads;
+# it goes on the drive too (checked against nodejs.org's SHA-256 list), so no internet is needed.
+say "adding Node.js"
+nbase=https://nodejs.org/dist/latest-v22.x
+curl -fsSL -o "$S/allstarvcr/node/SHASUMS256.txt" "$nbase/SHASUMS256.txt"
+nfile=$(grep -oE 'node-v[0-9.]+-linux-x64\.tar\.xz' "$S/allstarvcr/node/SHASUMS256.txt" | head -n 1)
+[[ -n "$nfile" ]] || die "no Node.js linux-x64 build listed"
+curl -fsSL -o "$S/allstarvcr/node/$nfile" "$nbase/$nfile"
+(cd "$S/allstarvcr/node" && grep " $nfile\$" SHASUMS256.txt | sha256sum -c --quiet) || die "Node.js checksum mismatch"
+echo "$nfile" >"$S/allstarvcr/node/FILE"
 cp "$A"/var/cache/apt/archives/*.deb "$S/allstarvcr/pool/"
 (cd "$S/allstarvcr/pool" && apt-ftparchive packages . >Packages && gzip -9k Packages)
 echo $PACKAGES | tr -s ' \n' ' ' >"$S/allstarvcr/packages.txt"
@@ -115,6 +125,7 @@ asl=$(dpkg-deb -f "$(ls "$S"/allstarvcr/pool/asl3_*.deb | sort -V | tail -n 1)" 
   echo "asl3: $asl"
   echo "allstarvcr: $avcr"
   echo "packages: $(ls "$S"/allstarvcr/pool/*.deb | wc -l)"
+  echo "node: $nfile"
 } >"$S/allstarvcr/build-info.txt"
 
 # ---------------------------------------------------------------- 4. boot menus

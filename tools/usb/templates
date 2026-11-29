@@ -25,3 +25,11 @@ Type: note
 Description: Nothing was changed
  The disk was not touched. The computer turns off when you continue. Remove the USB drive to start
  the computer normally.
+
+Template: allstarvcr/progress-install
+Type: text
+Description: Installing AllStarLink and allstarVCR (this takes several minutes)...
+
+Template: allstarvcr/progress-finish
+Type: text
+Description: Setting up allstarVCR...

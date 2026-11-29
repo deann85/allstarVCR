@@ -12,7 +12,8 @@ Type=oneshot
 ExecStart=/usr/local/sbin/allstarvcr-pc-setup
 StandardInput=tty
 StandardOutput=tty
-StandardError=journal
+# whiptail draws its screens on stderr when its answer is captured: both go to the screen.
+StandardError=tty
 TTYPath=/dev/tty1
 TTYReset=yes
 TTYVHangup=yes

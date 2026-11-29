@@ -26,6 +26,8 @@ d-i mirror/http/hostname string deb.debian.org
 d-i mirror/http/directory string /debian
 d-i mirror/http/proxy string
 d-i apt-setup/non-free-firmware boolean true
+# No network during the install: carry on without a mirror (everything needed is on the drive).
+d-i apt-setup/no_mirror boolean true
 d-i apt-setup/services-select multiselect security, updates
 d-i apt-setup/cdrom/set-first boolean false
 d-i apt-setup/cdrom/set-next boolean false
