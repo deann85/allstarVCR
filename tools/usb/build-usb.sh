@@ -1,0 +1,164 @@
+#!/usr/bin/env bash
+# Builds the allstarVCR PC installer: a USB drive image (hybrid ISO, BIOS and UEFI) that installs
+# Debian 12, AllStarLink 3 and allstarVCR on an old 64-bit PC with no questions except "erase this
+# disk?", then shows a setup screen at first boot (deploy/pc-setup.sh).
+#
+#   tools/usb/build-usb.sh [WORKDIR]        (default WORKDIR: ./usb-build)
+#
+# Needs no root: apt runs in a private folder to collect the packages, xorriso rewrites the official
+# Debian installer image. Needs: curl, gpg, apt-get, apt-ftparchive, dpkg-deb, 7z, openssl, xorriso
+# (set XORRISO=/path/to/xorriso if it isn't on PATH).
+#
+# What goes on the drive:
+#   - the official Debian 12 netinst image (signature-checked against the Debian CD signing key)
+#   - /allstarvcr/pool: every package AllStarLink 3 (with the Pi appliance's Cockpit, Allmon3,
+#     firewalld), text to speech and allstarVCR need, with dependencies, so no internet is needed
+#     to install (it is needed at first boot: the node registers with AllStarLink)
+#   - /allstarvcr/src: this repository (the first-boot setup and node configuration scripts)
+#   - preseed.cfg, pick-disk.sh, late.sh, and a boot menu entry "Install allstarVCR node"
+set -euo pipefail
+HERE=$(cd "$(dirname "$0")" && pwd)
+REPO=$(cd "$HERE/../.." && pwd)
+WORK=$(mkdir -p "${1:-$PWD/usb-build}" && cd "${1:-$PWD/usb-build}" && pwd)
+XORRISO=${XORRISO:-xorriso}
+DEB_VER=${DEB_VER:-12.15.0}
+DEB_ISO=debian-$DEB_VER-amd64-netinst.iso
+DEB_URL=${DEB_URL:-https://cdimage.debian.org/cdimage/archive/$DEB_VER/amd64/iso-cd}
+DEBIAN_CD_KEY=DF9B9C49EAA9298432589D76DA87E80D6294BE9B # Debian CD signing key
+ASL_REPOS_DEB=https://repo.allstarlink.org/public/asl-apt-repos.deb12_all.deb
+# What the installed node gets (with their dependencies and recommended packages)
+PACKAGES="asl3 asl3-pi-appliance asl3-tts asl3-update-nodelist allmon3 asl-apt-repos allstarvcr libsox-fmt-mp3
+  openssh-server network-manager sudo avahi-daemon curl ca-certificates wpasupplicant wireless-regdb
+  locales console-setup keyboard-configuration bash-completion nano less man-db rsync
+  unattended-upgrades apt-listchanges"
+
+say() { echo "==> $*"; }
+die() { echo "build-usb: $*" >&2; exit 1; }
+for c in curl gpg apt-get apt-ftparchive dpkg-deb 7z openssl git; do command -v "$c" >/dev/null || die "missing $c"; done
+"$XORRISO" -version >/dev/null 2>&1 || die "xorriso not found (set XORRISO=...)"
+
+# ---------------------------------------------------------------- 1. Debian installer image
+mkdir -p "$WORK/cache"
+cd "$WORK/cache"
+if [[ ! -f $DEB_ISO.ok ]]; then
+  say "downloading $DEB_ISO"
+  curl -fsSL -o SHA256SUMS "$DEB_URL/SHA256SUMS" -o SHA256SUMS.sign "$DEB_URL/SHA256SUMS.sign"
+  curl -fSL -C - -o "$DEB_ISO" "$DEB_URL/$DEB_ISO"
+  gh=$(mktemp -d)
+  GNUPGHOME=$gh gpg -q --keyserver hkps://keyring.debian.org --recv-keys "$DEBIAN_CD_KEY"
+  GNUPGHOME=$gh gpg -q --status-fd 1 --verify SHA256SUMS.sign SHA256SUMS 2>/dev/null | grep -q "VALIDSIG $DEBIAN_CD_KEY" || die "SHA256SUMS signature check failed"
+  rm -rf "$gh"
+  grep " $DEB_ISO\$" SHA256SUMS | sha256sum -c --quiet || die "$DEB_ISO checksum mismatch"
+  touch "$DEB_ISO.ok"
+fi
+ISO=$WORK/cache/$DEB_ISO
+
+# ---------------------------------------------------------------- 2. package pool
+# apt in a private folder, with an empty package database: it downloads the complete set (a little
+# more than the installed base system needs, which is harmless).
+A=$WORK/apt
+say "collecting packages"
+rm -rf "$A"
+mkdir -p "$A"/{etc/apt/sources.list.d,etc/apt/trusted.gpg.d,etc/apt/preferences.d,var/lib/apt/lists/partial,var/cache/apt/archives/partial,var/lib/dpkg,keys}
+touch "$A/var/lib/dpkg/status"
+# Debian's keyring from the (verified) installer image; AllStarLink's from its repository package
+# (over https from repo.allstarlink.org); allstarVCR's from this repository.
+kr=$(7z l "$ISO" | grep -o 'pool/main/d/debian-archive-keyring/debian-archive-keyring_[^ ]*_all\.deb' | head -n 1)
+[[ -n "$kr" ]] || die "no debian-archive-keyring in $DEB_ISO"
+7z e -y -o"$A/keys" "$ISO" "$kr" >/dev/null
+dpkg-deb -x "$A/keys/$(basename "$kr")" "$A/keys/debian"
+curl -fsSL -o "$A/keys/asl.deb" "$ASL_REPOS_DEB"
+dpkg-deb -x "$A/keys/asl.deb" "$A/keys/asl"
+DK=$A/keys/debian/usr/share/keyrings/debian-archive-keyring.gpg
+AK=$A/keys/asl/etc/apt/keyrings/allstarlink.gpg
+VK=$REPO/packaging/allstarvcr-archive-keyring.gpg
+cat >"$A/etc/apt/sources.list" <<EOF
+deb [signed-by=$DK] https://deb.debian.org/debian bookworm main non-free-firmware
+deb [signed-by=$DK] https://deb.debian.org/debian bookworm-updates main non-free-firmware
+deb [signed-by=$DK] https://deb.debian.org/debian-security bookworm-security main non-free-firmware
+deb [signed-by=$AK] https://repo.allstarlink.org/public bookworm main
+deb [signed-by=$VK] https://apt.allstarvcr.com stable main
+EOF
+cat >"$A/apt.conf" <<EOF
+Dir "$A/";
+Dir::State::status "$A/var/lib/dpkg/status";
+APT::Architecture "amd64";
+APT::Architectures { "amd64"; };
+APT::Install-Recommends "true";
+Debug::NoLocking "true";
+EOF
+export APT_CONFIG=$A/apt.conf
+apt-get -q update >/dev/null
+# shellcheck disable=SC2086
+apt-get -q -y --download-only install $PACKAGES >"$WORK/apt-download.log" 2>&1 || { tail -n 20 "$WORK/apt-download.log"; die "package download failed"; }
+unset APT_CONFIG
+
+# ---------------------------------------------------------------- 3. what goes on the drive
+S=$WORK/stage
+rm -rf "$S"
+mkdir -p "$S/allstarvcr/pool" "$S/allstarvcr/src" "$S/isolinux" "$S/boot/grub"
+cp "$A"/var/cache/apt/archives/*.deb "$S/allstarvcr/pool/"
+(cd "$S/allstarvcr/pool" && apt-ftparchive packages . >Packages && gzip -9k Packages)
+echo $PACKAGES | tr -s ' \n' ' ' >"$S/allstarvcr/packages.txt"
+git -C "$REPO" archive --format=tar HEAD | tar -x -C "$S/allstarvcr/src" --exclude='windows' --exclude='frontend/node_modules'
+cp "$HERE/pick-disk.sh" "$HERE/late.sh" "$S/allstarvcr/"
+# The user's password is random and unknown; the first-boot setup screen sets the real one.
+hash=$(openssl passwd -6 "$(openssl rand -base64 33)")
+sed "s|@PASSWORD_HASH@|$hash|" "$HERE/preseed.cfg.in" >"$S/allstarvcr/preseed.cfg"
+avcr=$(dpkg-deb -f "$(ls "$S"/allstarvcr/pool/allstarvcr_*.deb | sort -V | tail -n 1)" Version)
+asl=$(dpkg-deb -f "$(ls "$S"/allstarvcr/pool/asl3_*.deb | sort -V | tail -n 1)" Version)
+{
+  echo "allstarVCR USB installer"
+  echo "built: $(date -u +%FT%TZ)"
+  echo "source: $(git -C "$REPO" describe --always --dirty)"
+  echo "debian: $DEB_VER"
+  echo "asl3: $asl"
+  echo "allstarvcr: $avcr"
+  echo "packages: $(ls "$S"/allstarvcr/pool/*.deb | wc -l)"
+} >"$S/allstarvcr/build-info.txt"
+
+# ---------------------------------------------------------------- 4. boot menus
+# The first entry installs allstarVCR. Neither menu starts anything by itself (no timeout), and the
+# installer still asks before it erases the disk.
+BOOTARGS="auto=true priority=critical preseed/file=/cdrom/allstarvcr/preseed.cfg debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=us netcfg/get_hostname=allstarvcr netcfg/get_domain="
+cd "$WORK"
+7z e -y -o"$WORK/orig" "$ISO" isolinux/menu.cfg isolinux/gtk.cfg boot/grub/grub.cfg >/dev/null
+cat >"$S/isolinux/allstarvcr.cfg" <<EOF
+default allstarvcr
+label allstarvcr
+	menu label ^Install allstarVCR node (ERASES the whole disk)
+	menu default
+	kernel /install.amd/vmlinuz
+	append vga=788 initrd=/install.amd/initrd.gz $BOOTARGS --- quiet
+EOF
+sed -e '/^default installgui/d' -e '/menu default/d' "$WORK/orig/gtk.cfg" >"$S/isolinux/gtk.cfg"
+sed -e 's/^menu title .*/menu title allstarVCR node installer (Debian 12)/' -e 's/^include gtk.cfg/include allstarvcr.cfg\ninclude gtk.cfg/' "$WORK/orig/menu.cfg" >"$S/isolinux/menu.cfg"
+awk -v args="$BOOTARGS" '
+  /^menuentry --hotkey=g .Graphical install./ && !done {
+    print "menuentry --hotkey=v \"Install allstarVCR node (ERASES the whole disk)\" {"
+    print "    set background_color=black"
+    print "    linux    /install.amd/vmlinuz vga=788 " args " --- quiet"
+    print "    initrd   /install.amd/initrd.gz"
+    print "}"
+    done = 1
+  }
+  { print }
+' "$WORK/orig/grub.cfg" >"$S/boot/grub/grub.cfg"
+grep -q 'Install allstarVCR node' "$S/boot/grub/grub.cfg" || die "could not add the GRUB menu entry"
+grep -q 'include allstarvcr.cfg' "$S/isolinux/menu.cfg" || die "could not add the BIOS menu entry"
+
+# ---------------------------------------------------------------- 5. the image
+OUT=$WORK/allstarvcr-pc-installer-$avcr.iso
+say "writing $(basename "$OUT")"
+rm -f "$OUT"
+"$XORRISO" -indev "$ISO" -outdev "$OUT" \
+  -map "$S/allstarvcr" /allstarvcr \
+  -map "$S/isolinux/allstarvcr.cfg" /isolinux/allstarvcr.cfg \
+  -map "$S/isolinux/gtk.cfg" /isolinux/gtk.cfg \
+  -map "$S/isolinux/menu.cfg" /isolinux/menu.cfg \
+  -map "$S/boot/grub/grub.cfg" /boot/grub/grub.cfg \
+  -boot_image any replay 2>&1 | grep -E 'FAILURE|SORRY|WARNING|Writing to' || true
+[[ -s "$OUT" ]] || die "xorriso did not write the image"
+(cd "$WORK" && sha256sum "$(basename "$OUT")" >"$(basename "$OUT").sha256")
+say "done: $OUT ($(du -h "$OUT" | cut -f1)); allstarVCR $avcr, ASL3 $asl, Debian $DEB_VER"
+cat "$WORK/$(basename "$OUT").sha256"

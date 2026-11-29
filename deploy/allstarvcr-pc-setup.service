@@ -1,0 +1,25 @@
+# allstarVCR first-time setup on the computer's screen (PCs installed from the allstarVCR USB drive).
+# Shown on tty1 instead of the login prompt until the setup has finished once.
+[Unit]
+Description=allstarVCR first-time setup (on this computer's screen)
+After=network-online.target systemd-user-sessions.service plymouth-quit-wait.service
+Wants=network-online.target
+Before=getty@tty1.service
+ConditionPathExists=!/etc/allstarvcr/pc-setup.done
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/allstarvcr-pc-setup
+StandardInput=tty
+StandardOutput=tty
+StandardError=journal
+TTYPath=/dev/tty1
+TTYReset=yes
+TTYVHangup=yes
+TTYVTDisallocate=yes
+TimeoutStartSec=infinity
+# Stopping the setup (Cancel) must not keep the login prompt away.
+SuccessExitStatus=1
+
+[Install]
+WantedBy=multi-user.target

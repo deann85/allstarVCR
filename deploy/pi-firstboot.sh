@@ -175,6 +175,8 @@ if [[ $from_repo -eq 1 ]]; then
   install -m 600 "$SRC/.env" /opt/allstarvcr/.env
   log "installing allstarVCR from apt.allstarvcr.com"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold allstarvcr || fail "apt-get install allstarvcr failed"
+  # Already installed (the allstarVCR USB installer puts it in place): start it with the new settings.
+  systemctl try-restart allstarvcr.service >/dev/null 2>&1 || true
 else
   # Repository unreachable (or no key on this card): install the copy on the card. The nightly updater
   # switches this install over to the package once the repository answers (see the parked source above).
