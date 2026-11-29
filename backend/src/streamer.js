@@ -533,9 +533,14 @@ class Streamer extends EventEmitter {
     this._status(d.id, { state: 'starting', message: `Connecting to ${d.url.replace(/^rtmps?:\/\//, '').split('/')[0]}`, needs: null });
     const image = fs.existsSync(this._imageFile(d.id)) ? this._imageFile(d.id) : this.defaultImage;
     const font = FONTS.find((f) => fs.existsSync(f));
-    // 1280x720 at 10 frames/s with a 2-second keyframe interval: what YouTube and Facebook want, and
-    // light enough for a Raspberry Pi (the picture barely changes).
-    let vf = 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=0x09090b,format=yuv420p';
+    // 1280x720 at 10 frames/s, a keyframe every 2 s, constant 1500 kbit/s: what YouTube expects (with
+    // less it warns "not receiving enough video"; a still picture alone compresses to ~300 kbit/s, so
+    // x264 pads it, which costs nothing). The picture is decoded ONCE and repeated from memory, and
+    // x264 runs "ultrafast": about a quarter of the CPU of decoding it every frame, so a Raspberry Pi
+    // Zero 2 W keeps up.
+    const frame = 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=0x09090b,format=yuv420p';
+    const safePath = /^[A-Za-z0-9/._-]+$/.test(image);
+    let vf = safePath ? '' : frame;
     if (d.caption && font) {
       this._writeCaption(d);
       r.captionTimer = setInterval(() => {
@@ -546,21 +551,44 @@ class Streamer extends EventEmitter {
         }
       }, 1000);
       const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
-      vf += `,drawbox=x=0:y=ih-64:w=iw:h=64:color=0x09090b@0.78:t=fill,drawtext=fontfile=${esc(font)}:textfile=${esc(this._captionFile(d))}:reload=1:fontcolor=0xfbbf24:fontsize=30:x=28:y=h-46`;
+      vf += `${vf ? ',' : ''}drawbox=x=0:y=ih-64:w=iw:h=64:color=0x09090b@0.78:t=fill,drawtext=fontfile=${esc(font)}:textfile=${esc(this._captionFile(d))}:reload=1:fontcolor=0xfbbf24:fontsize=30:x=28:y=h-46`;
     }
+    const video = safePath
+      ? ['-re', '-f', 'lavfi', '-i', `movie=${image},${frame},loop=loop=-1:size=1:start=0,fps=10`]
+      : ['-re', '-loop', '1', '-framerate', '10', '-i', image];
     const target = `${d.url}/${key}`;
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-thread_queue_size', '1024', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'pipe:0',
-      '-re', '-loop', '1', '-framerate', '10', '-i', image,
+      ...video,
       '-map', '1:v', '-map', '0:a',
-      '-vf', vf,
-      '-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
-      '-b:v', '600k', '-maxrate', '600k', '-bufsize', '1200k',
-      '-c:a', 'aac', '-b:a', '96k', '-ar', '44100', '-ac', '2',
+      ...(vf ? ['-vf', vf] : []),
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
+      '-b:v', '1500k', '-minrate', '1500k', '-maxrate', '1500k', '-bufsize', '3000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1',
+      '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+      '-progress', 'pipe:1', '-stats_period', '5',
       '-f', 'flv', target,
     ];
-    const enc = spawn(this.ffmpegBin, args, { stdio: ['pipe', 'ignore', 'pipe'] });
+    const enc = spawn(this.ffmpegBin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    // Encoding speed (1.00x = real time). Below about 0.9x the node can't keep up and the site warns
+    // of buffering: say so in the status.
+    let progress = '';
+    enc.stdout.on('data', (c) => {
+      progress = (progress + c).slice(-2000);
+      const m = /speed=\s*([\d.]+)x/g;
+      let last = null;
+      for (let x; (x = m.exec(progress)); ) last = Number(x[1]);
+      if (last == null || r.enc !== enc) return;
+      r.speed = last;
+      if (r.state === 'live') {
+        const host = d.url.replace(/^rtmps?:\/\//, '').split('/')[0];
+        const slow = last < 0.9;
+        const message = slow
+          ? `Streaming to ${host}, but this node encodes the video at only ${last.toFixed(2)}x real time: viewers will see buffering`
+          : `Streaming to ${host}`;
+        if (message !== r.message) this._status(d.id, { message });
+      }
+    });
     r.enc = enc;
     let errText = '';
     enc.stderr.on('data', (c) => (errText = (errText + c).slice(-400)));
