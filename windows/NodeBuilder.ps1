@@ -907,6 +907,7 @@ $form.Controls.Add($bar)
 # ------------------------------------------------------------------ section cards + rows
 $Script:Fields = @{}
 $Script:ErrLabels = @{}
+$Script:RowLabels = @{}
 $Script:Sections = New-Object System.Collections.ArrayList
 $Script:Card = $null
 $tip = New-Object System.Windows.Forms.ToolTip
@@ -1002,6 +1003,7 @@ function Add-Row([string]$Key, [string]$Label, $Control, [string]$Help = '') {
   $err.ForeColor = $Pal.Red2; $err.AutoSize = $true; $err.Visible = $false
   $panel.Controls.Add($err)
   $Script:Card.Controls.Add($panel)
+  $Script:RowLabels[$panel] = $l
   if ($Key) { $Script:Fields[$Key] = $Control; $Script:ErrLabels[$Key] = $err }
   return $Control
 }
@@ -1433,13 +1435,13 @@ function Set-CardText($Card, [string]$Title, [string]$Sub) {
     if ($Card.Controls.Count -gt 1 -and $Card.Controls[1] -is [System.Windows.Forms.Label]) { $Card.Controls[1].Text = $Sub }
   } catch { }
 }
-# A row made by Add-Row: its control's panel, and the label in the same row of the card.
+# A row made by Add-Row: its control's panel and that row's label. The label is the one Add-Row
+# recorded, not looked up by grid position: once a row is hidden the grid reflows, a position
+# lookup finds the wrong control, and every later row slips one cell (the Log box ended up squeezed
+# into the label column in Raspberry Pi mode).
 function Get-RowParts($Control) {
   $panel = $Control.Parent
-  $card = $panel.Parent
-  $label = $null
-  try { $label = $card.GetControlFromPosition(0, $card.GetPositionFromControl($panel).Row) } catch { }
-  return @{ Panel = $panel; Label = $label }
+  return @{ Panel = $panel; Label = $Script:RowLabels[$panel] }
 }
 function Set-RowVisible($Control, [bool]$Visible) {
   $r = Get-RowParts $Control
