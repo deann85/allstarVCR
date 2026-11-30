@@ -8,6 +8,14 @@ write the card, put it in the Pi and power it on. About 30-45 minutes later you 
 - the **allstarVCR** dashboard at `http://node<number>.local:8080`
 - Wi-Fi, a login for SSH and the Cockpit web console, and your time zone
 
+**Or an old PC instead of a Pi:** choose **PC (USB drive)** under "What are you setting up?". The
+Node Builder writes a USB drive (2 GB or more) that installs Debian 12, AllStarLink 3 and allstarVCR
+on a 64-bit PC (2 GB memory, 8 GB disk or more; its whole disk is erased), with the same settings, so
+the PC sets itself up like a Pi card. Tick **Install without asking** (and confirm, like Rufus) for a
+PC with no screen or keyboard: the drive then installs 10 seconds after the PC starts from it, without
+the usual "erase this disk?" question. When it has finished it erases your settings from the drive
+and boots the PC's own disk from then on. Details: `tools/usb/README.md`.
+
 ## What you need
 
 - A Windows 10 or 11 PC with an SD card reader
