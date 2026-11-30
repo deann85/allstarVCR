@@ -184,6 +184,11 @@ function Test-NodeSettings($s) {
   if (Test-Setting $s 'UseWg44') {
     try { [void](Get-Wg44Config $s.Wg44Config $s.Wg44Key) } catch { $e.Wg44Config = "44Net Connect: $($_.Exception.Message)" }
   }
+  $ip = 0
+  # Empty (older saved settings, other callers) means AllStarLink's standard 4569.
+  if ("$($s.IaxPort)" -and (-not [int]::TryParse("$($s.IaxPort)", [ref]$ip) -or $ip -lt 1024 -or $ip -gt 65535 -or $ip -in @(5038, 9090))) {
+    $e.IaxPort = 'AllStar port: 1024-65535 (4569 is the standard one), not 5038 or 9090'
+  }
   $p = 0
   if (-not [int]::TryParse("$($s.AppPort)", [ref]$p) -or $p -lt 1024 -or $p -gt 65535 -or $p -in @(4569, 5038, 9090)) {
     $e.AppPort = 'Dashboard port: 1024-65535, not 4569, 5038 or 9090 (used by Asterisk/Cockpit)'
@@ -224,6 +229,7 @@ function New-SettingsLines($s, [string]$AmiSecret, $Tls = $null) {
     AV_TLS_KEY          = $(if ($Tls) { & $b64 $Tls.KeyPem } else { '' })
     AV_TLS_CA           = $(if ($Tls) { & $b64 $Tls.CaPem } else { '' })
     AV_REG_IAX          = $(if (Test-Setting $s 'RegIax') { '1' } else { '' })
+    AV_IAX_PORT         = $(if ("$($s.IaxPort)" -and [int]$s.IaxPort -ne 4569) { "$([int]$s.IaxPort)" } else { '' })
     AV_WG44_CONF        = $(if (Test-Setting $s 'UseWg44') { & $b64 (Get-Wg44Config $s.Wg44Config $s.Wg44Key) } else { '' })
   }
   return @(foreach ($k in $vars.Keys) { "$k=$(ConvertTo-ShQuote ([string]$vars[$k]))" })
@@ -1115,6 +1121,9 @@ $tzBox.DropDownStyle = 'DropDown'
 foreach ($z in $Script:TimeZones) { [void]$tzBox.Items.Add($z) }
 $tzBox.Text = Pref 'TimeZone' (Get-DefaultTimeZone)
 [void](Add-Row 'TimeZone' 'Time zone' $tzBox 'Schedules and every time on the dashboard use this zone.')
+[void](Add-Row 'IaxPort' 'AllStar port (UDP)' (New-Text ([string](Pref 'IaxPort' '4569')) -Width 80) (
+    'The UDP port other nodes connect to. Leave it at 4569 unless another node on the same internet connection already uses 4569 ' +
+    '(then use 4570, 4571, ...). Forward this UDP port on your router to the node.'))
 [void](Add-Row 'RegIax' '' (New-Check 'T-Mobile Home Internet, cellular or CGNAT (register over IAX)' ([bool](Pref 'RegIax' $false))) (
     'AllStarLink normally registers nodes over HTTP. On T-Mobile Home Internet and similar connections other nodes then cannot ' +
     'connect to yours; IAX registration keeps a connection open so they can. Can be changed later in the dashboard (Settings).'))
@@ -1494,7 +1503,7 @@ function Get-FormSettings {
     AutoUpdates = $Fields.AutoUpdates.Checked; Keymap = 'us'
     Https = [bool]($Script:TlsAvailable -and $Fields.Https.Checked)
     UseWg44 = $wgOn.Checked; Wg44Config = $wgConf.Text; Wg44Key = $wgKey.Text
-    RegIax = $Fields.RegIax.Checked
+    RegIax = $Fields.RegIax.Checked; IaxPort = $(if ($Fields.IaxPort.Text.Trim()) { $Fields.IaxPort.Text.Trim() } else { '4569' })
     Target = $(if ($Script:Pc) { 'pc' } else { 'pi' })
   }
 }
@@ -1508,7 +1517,7 @@ function Show-FieldErrors($errs) {
 
 function Save-Prefs($s) {
   # Never "install without asking": that is chosen again each time.
-  $keep = $s | Select-Object Callsign, NodeNumber, NodeType, Description, Location, TimeZone, Hostname, User, UseWifi, WifiSsid, WifiCountry, WifiHidden, DashUser, AppPort, AutoUpdates, Https, RegIax, Target
+  $keep = $s | Select-Object Callsign, NodeNumber, NodeType, Description, Location, TimeZone, Hostname, User, UseWifi, WifiSsid, WifiCountry, WifiHidden, DashUser, AppPort, AutoUpdates, Https, RegIax, IaxPort, Target
   $keep | ConvertTo-Json | Set-Content -Path $Script:PrefsFile -Encoding UTF8
 }
 
@@ -1901,6 +1910,7 @@ Written $(Get-Date -Format 'yyyy-MM-dd HH:mm')
      Cockpit:    https://$h.local:9090        (login: $($s.User)$(if (-not $Script:Tls) { '; accept the certificate warning' }))
      Allmon3:    http://$h.local/allmon3/
    If .local names don't work on your network, find the Pi's IP address in your router.
+   On your router, forward UDP port $($s.IaxPort) to the Pi so other nodes can connect to it.
 
 $(if ($s.UseWg44) { "44Net Connect: the Pi sets up its tunnel at first boot. Its 44.x address is in the progress log`n   and the dashboard (Settings > 44Net Connect). Nodes on the internet connect to it there.`n`n" })Pi login (SSH / Cockpit): $($s.User)
 Progress log on the Pi:   sudo cat /var/log/allstarvcr-firstboot.log
@@ -1943,6 +1953,7 @@ Written $(Get-Date -Format 'yyyy-MM-dd HH:mm')$(if ($auto) { "`n`nTHIS DRIVE INS
      Cockpit:    https://$h.local:9090        (login: $($s.User)$(if (-not $Script:Tls) { '; accept the certificate warning' }))
      Allmon3:    http://$h.local/allmon3/
    If .local names don't work on your network, find the PC's IP address in your router.
+   On your router, forward UDP port $($s.IaxPort) to the PC so other nodes can connect to it.
 
 PC login (screen, SSH, Cockpit): $($s.User)
 Progress log on the PC:   sudo cat /var/log/allstarvcr-firstboot.log

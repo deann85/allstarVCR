@@ -123,7 +123,13 @@ ask HOST "Name for this computer on your network (the dashboard will be at http:
 REG_IAX=0
 W --defaultno --yesno "Is this node on T-Mobile Home Internet, a cellular hotspot, or another connection where you can't forward ports (CGNAT)?\n\n(If you aren't sure, choose No. You can change it later in the dashboard.)" 12 70 && REG_IAX=1
 
-W --yesno "Ready to set up:\n\n  Call sign:   $CALLSIGN\n  Node:        $NODE ($NODE_TYPE)\n  Time zone:   $TZ_PICK\n  Dashboard:   http://$HOST.local:8080  (login: $DASH_USER)\n  Computer:    $HOST, login \"$USER_NAME\"\n\nSet up the node now? It takes a few minutes." 18 70
+while :; do
+  ask IAX_PORT "AllStar port (UDP) that other nodes connect to:\n\nKeep 4569 unless another node on the same internet connection already uses it (then 4570, 4571, ...). Forward this UDP port on your router to this computer." "4569" '^[1-9][0-9]{3,4}$' "A port is a number from 1024 to 65535."
+  (( IAX_PORT >= 1024 && IAX_PORT <= 65535 && IAX_PORT != 5038 && IAX_PORT != 9090 )) && break
+  W --msgbox "Use a port from 1024 to 65535 (not 5038 or 9090, which the node already uses)." 8 64
+done
+
+W --yesno "Ready to set up:\n\n  Call sign:   $CALLSIGN\n  Node:        $NODE ($NODE_TYPE), AllStar port $IAX_PORT/udp\n  Time zone:   $TZ_PICK\n  Dashboard:   http://$HOST.local:8080  (login: $DASH_USER)\n  Computer:    $HOST, login \"$USER_NAME\"\n\nSet up the node now? It takes a few minutes." 18 70
 quit_if $? || exec "$0"
 
 # ---------------------------------------------------------------- apply
@@ -154,6 +160,7 @@ umask 077
   printf 'AV_APP_PORT=%q\n' 8080
   printf 'AV_AUTO_UPDATES=%q\n' yes
   printf 'AV_REG_IAX=%q\n' "$REG_IAX"
+  [[ $IAX_PORT != 4569 ]] && printf 'AV_IAX_PORT=%q\n' "$IAX_PORT"
   echo 'AV_ATTEMPT=0'
   echo 'AV_PC_SETUP=1'
 } >"$CONF"

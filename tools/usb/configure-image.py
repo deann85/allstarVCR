@@ -10,7 +10,7 @@ FILE holds the Node Builder's settings lines, KEY='value' (bash single quotes), 
   FR_WIFI_SSID=''  FR_WIFI_PSK='<64 hex>'  FR_WIFI_COUNTRY='US'  FR_WIFI_HIDDEN='0'
   AV_CALLSIGN='N0CALL'  AV_NODE_NUMBER='123456'  AV_NODE_PASSWORD='...'  AV_NODE_TYPE='hotspot'
   AV_AMI_SECRET='...'  AV_DASH_USER='admin'  AV_DASH_PASSWORD='...'  AV_APP_PORT='8080'
-  AV_AUTO_UPDATES='yes'  AV_TIMEZONE='America/Chicago'  (AV_TLS_*, AV_WG44_CONF, AV_REG_IAX optional)
+  AV_AUTO_UPDATES='yes'  AV_TIMEZONE='America/Chicago'  (AV_TLS_*, AV_WG44_CONF, AV_REG_IAX, AV_IAX_PORT optional)
 
 --autostart: the drive installs by itself, without asking before it ERASES the computer's disk:
 the boot menu starts the install after 10 seconds and the erase question is skipped. Only for a

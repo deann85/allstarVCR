@@ -69,7 +69,7 @@ log "system is idle; continuing"
 
 # ---------------------------------------------------------------- 2. AllStarLink node
 NODE_NUMBER=$AV_NODE_NUMBER NODE_PASSWORD=$AV_NODE_PASSWORD CALLSIGN=$AV_CALLSIGN NODE_TYPE=$AV_NODE_TYPE AMI_SECRET=$AV_AMI_SECRET \
-  bash "$SRC/deploy/pi-node-config.sh"
+  IAX_PORT=${AV_IAX_PORT:-} bash "$SRC/deploy/pi-node-config.sh"
 rc=$?
 case $rc in
   0) log "node configured; restarting Asterisk"
@@ -200,17 +200,22 @@ else
 fi
 
 # The ASL3 image's firewall only allows its own services, so open the dashboard port. The dashboard
-# itself still only answers clients on the local network (netguard).
+# itself still only answers clients on the local network (netguard). The image opens AllStar's
+# default port 4569/udp; a node set to another AllStar port (Node Builder) gets that one opened too.
+open_ports=("$AV_APP_PORT/tcp")
+iax_port=$(awk -F= '/^\[/{s=$0} s=="[general]" && $1 ~ /^[ \t]*bindport[ \t]*$/ {sub(/^[ \t]+/, "", $2); sub(/[ \t;].*/, "", $2); gsub(/[^0-9]/, "", $2); print $2; exit}' /etc/asterisk/iax.conf 2>/dev/null)
+[[ -n "$iax_port" && "$iax_port" != 4569 ]] && open_ports+=("$iax_port/udp")
 if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
   # Active-zone lines look like "allstarlink (default)"; take only the name.
   for z in $({ firewall-cmd --get-active-zones | awk '!/^[[:space:]]/ { print $1 }'; firewall-cmd --get-default-zone; } | sort -u); do
-    firewall-cmd --permanent --zone="$z" --add-port="$AV_APP_PORT/tcp" >/dev/null 2>&1 || true
+    for p in "${open_ports[@]}"; do firewall-cmd --permanent --zone="$z" --add-port="$p" >/dev/null 2>&1 || true; done
   done
   firewall-cmd --reload >/dev/null 2>&1 || true
-  log "opened $AV_APP_PORT/tcp in firewalld"
+  log "opened ${open_ports[*]} in firewalld"
 elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
   ufw allow "$AV_APP_PORT/tcp" comment 'allstarVCR dashboard' >/dev/null || true
-  log "opened $AV_APP_PORT/tcp in ufw"
+  [[ ${#open_ports[@]} -gt 1 ]] && { ufw allow "$iax_port/udp" comment 'AllStarLink (IAX)' >/dev/null || true; }
+  log "opened ${open_ports[*]} in ufw"
 fi
 scheme=http; (( tls_ok )) && scheme=https
 for _ in $(seq 1 30); do

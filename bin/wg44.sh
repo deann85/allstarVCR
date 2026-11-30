@@ -119,7 +119,7 @@ write_state() { # enabled address message
 
 iax_port() {
   local p
-  p=$(awk -F= '/^\[/{s=$0} s=="[general]" && $1 ~ /^[ \t]*bindport[ \t]*$/ {gsub(/[ \t;].*/, "", $2); gsub(/[^0-9]/, "", $2); print $2; exit}' /etc/asterisk/iax.conf 2>/dev/null)
+  p=$(awk -F= '/^\[/{s=$0} s=="[general]" && $1 ~ /^[ \t]*bindport[ \t]*$/ {sub(/^[ \t]+/, "", $2); sub(/[ \t;].*/, "", $2); gsub(/[^0-9]/, "", $2); print $2; exit}' /etc/asterisk/iax.conf 2>/dev/null)
   echo "${p:-4569}"
 }
 
