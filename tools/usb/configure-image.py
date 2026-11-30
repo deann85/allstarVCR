@@ -21,6 +21,9 @@ The image has three spots made for this (tools/usb/build-usb.sh), each occurring
   - the BIOS menu's "timeout 0000" after "# allstarvcr-autostart-isolinux" (tenths of a second)
   - GRUB's "set timeout=-1 # allstarvcr-autostart-grub" (seconds)
 They are overwritten in place with text of the same length, so nothing else in the image moves.
+The settings also record those three byte offsets (AVPC_*_OFFSET): at the end of the install the
+installer erases the settings on the drive and turns the countdown off again, so the drive holds no
+passwords afterwards and a PC that boots from it again doesn't reinstall by itself.
 """
 import argparse
 import mmap
@@ -60,18 +63,22 @@ def configure(src, dst, settings_file, autostart):
     bad = [l.split("=", 1)[0] for l in lines if not LINE.match(l)]
     if bad:
         raise SystemExit(f"settings lines must look like KEY='value' (FR_/AV_ names): {', '.join(bad)}")
-    lines = [l for l in lines if not l.startswith("AVPC_UNATTENDED=")]
-    lines.append(f"AVPC_UNATTENDED='{1 if autostart else 0}'")
-    text = HEADER + ("\n".join(lines) + "\n#END\n").encode()
-    if len(text) > SLOT_SIZE:
-        raise SystemExit(f"the settings are too long ({len(text)} bytes; the slot holds {SLOT_SIZE})")
+    lines = [l for l in lines if not l.startswith("AVPC_")]
     shutil.copyfile(src, dst)
     with open(dst, "r+b") as f, mmap.mmap(f.fileno(), 0) as mm:
         at = find_once(mm, SLOT_PREFIX, "the settings slot")
+        offs = {"SLOT": at, "ISOLINUX": find_once(mm, ISOLINUX[0], "the BIOS menu countdown spot"),
+                "GRUB": find_once(mm, GRUB[0], "the GRUB menu countdown spot")}
+        # Where these are on the drive (the image is written byte for byte from its start), so the
+        # installer can erase the settings and stop the countdown on the drive when it has finished.
+        lines.append(f"AVPC_UNATTENDED='{1 if autostart else 0}'")
+        lines += [f"AVPC_{k}_OFFSET='{v}'" for k, v in offs.items()]
+        text = HEADER + ("\n".join(lines) + "\n#END\n").encode()
+        if len(text) > SLOT_SIZE:
+            raise SystemExit(f"the settings are too long ({len(text)} bytes; the slot holds {SLOT_SIZE})")
         mm[at:at + SLOT_SIZE] = text + b"\n" * (SLOT_SIZE - len(text))
         if autostart:
-            for old, new in (ISOLINUX, GRUB):
-                i = find_once(mm, old, "a countdown spot")
+            for (old, new), i in ((ISOLINUX, offs["ISOLINUX"]), (GRUB, offs["GRUB"])):
                 mm[i:i + len(old)] = new
         mm.flush()
     print(f"{dst}: settings written{' (installs WITHOUT asking)' if autostart else ''}")

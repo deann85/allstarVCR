@@ -153,8 +153,33 @@ in-target sh -c 'dpkg -l | grep -c "^ii"'
 echo "allstarVCR install finished: $(date)"
 }
 
+# ---- on the USB drive itself, when the Node Builder filled in its settings: erase them (passwords)
+# and switch an "install without asking" countdown off, so a PC that still boots from the drive
+# waits at its menu instead of installing again. Each spot is checked before it is written.
+clean_drive() {
+  set +x
+  SET=$M/node-settings.txt
+  [ "$(head -n 1 $SET)" = "#ALLSTARVCR-SETTINGS v1" ] || return 0
+  so=$(sed -n "s/^AVPC_SLOT_OFFSET='\([0-9]*\)'$/\1/p" $SET)
+  go=$(sed -n "s/^AVPC_GRUB_OFFSET='\([0-9]*\)'$/\1/p" $SET)
+  io=$(sed -n "s/^AVPC_ISOLINUX_OFFSET='\([0-9]*\)'$/\1/p" $SET)
+  media=$(mount | awk '$3 == "/cdrom" { print $1; exit }')
+  dev=$(echo "$media" | sed -E 's/[0-9]+$//')
+  case "$media" in /dev/nvme*|/dev/mmcblk*) dev=$(echo "$media" | sed -E 's/p[0-9]+$//') ;; esac
+  [ -b "$dev" ] || { echo "drive: no block device for $media"; return 0; }
+  at() { dd if=$dev bs=1 skip=$1 count=$2 2>/dev/null; }
+  put() { printf '%s' "$2" | dd of=$dev bs=1 seek=$1 conv=notrunc 2>/dev/null; }
+  if [ -n "$go" ] && [ "$(at $go 14)" = "set timeout=10" ]; then put $go "set timeout=-1"; echo "drive: GRUB countdown off"; fi
+  if [ -n "$io" ] && [ "$(at $((io + 32)) 12)" = "timeout 0100" ]; then put $((io + 32)) "timeout 0000"; echo "drive: BIOS countdown off"; fi
+  if [ -n "$so" ] && [ $((so % 2048)) = 0 ] && [ "$(at $so 23)" = "#ALLSTARVCR-SETTINGS v1" ]; then
+    dd if=/dev/zero of=$dev bs=2048 seek=$((so / 2048)) count=32 conv=notrunc 2>/dev/null && echo "drive: settings erased"
+  fi
+  sync
+}
+
 db_progress INFO allstarvcr/progress-install
 install_packages >>"$LOG" 2>&1
 db_progress INFO allstarvcr/progress-finish
 finish_setup >>"$LOG" 2>&1
+clean_drive >>"$LOG" 2>&1
 exit 0
