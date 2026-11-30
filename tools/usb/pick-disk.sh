@@ -25,6 +25,14 @@ done
 
 debconf-loadtemplate allstarvcr /cdrom/allstarvcr/templates
 
+# A drive made by the Node Builder with "Install without asking" (for a computer with no screen or
+# keyboard) skips the question below. Only a filled-in settings slot can say so.
+SET=/cdrom/allstarvcr/node-settings.txt
+unattended=0
+if [ "$(head -n 1 $SET 2>/dev/null)" = "#ALLSTARVCR-SETTINGS v1" ] && grep -qx "AVPC_UNATTENDED='1'" $SET; then
+  unattended=1
+fi
+
 if [ -n "$pick" ]; then
   # The one question this installer asks (Debian's own "Write the changes to disks?" is skipped in
   # automatic mode): which disk will be erased, with its model and size. The default is No.
@@ -32,6 +40,12 @@ if [ -n "$pick" ]; then
   model=$(cat /sys/block/$n/device/model 2>/dev/null | sed 's/[[:space:]]*$//')
   [ -n "$model" ] || model="disk"
   gb=$(( $(cat /sys/block/$n/size 2>/dev/null || echo 0) / 2097152 ))
+  if [ $unattended = 1 ]; then
+    logger -t allstarvcr "installing to $pick ($model, $gb GB) without asking (Node Builder: install without asking)"
+    db_set partman-auto/disk "$pick"
+    db_fset partman-auto/disk seen true
+    exit 0
+  fi
   db_subst allstarvcr/confirm-erase DISK "$pick"
   db_subst allstarvcr/confirm-erase MODEL "$model"
   db_subst allstarvcr/confirm-erase SIZE "$gb GB"
@@ -51,7 +65,8 @@ if [ -n "$pick" ]; then
   db_set partman-auto/disk "$pick"
   db_fset partman-auto/disk seen true
 else
-  logger -t allstarvcr "no internal disk found automatically; the installer will ask"
+  logger -t allstarvcr "no internal disk found automatically; nothing changed"
+  [ $unattended = 1 ] && poweroff -f
   db_fset allstarvcr/no-disk seen false
   db_input critical allstarvcr/no-disk || true
   db_go || true

@@ -98,6 +98,56 @@ in-target systemctl enable allstarvcr-pc-setup.service
 mkdir -p $T/etc/allstarvcr
 cp $M/build-info.txt $T/etc/allstarvcr/usb-build-info.txt 2>/dev/null
 
+# ---- settings from the Node Builder (a filled-in settings slot): the node sets itself up at first
+# boot with no screen or keyboard, exactly like a Raspberry Pi card (allstarvcr-firstboot.service
+# runs deploy/pi-firstboot.sh). Without them, the setup screen asks at first boot instead.
+SET=$M/node-settings.txt
+if [ "$(head -n 1 $SET)" = "#ALLSTARVCR-SETTINGS v1" ]; then
+  set +x # passwords
+  echo "applying the Node Builder's settings"
+  grep -E "^(FR|AV|AVPC)_[A-Z0-9_]+='([^']|'\\\\'')*'\$" $SET >/tmp/avcr-settings
+  . /tmp/avcr-settings
+  if [ -n "${FR_HOSTNAME:-}" ]; then
+    echo "$FR_HOSTNAME" >$T/etc/hostname
+    sed -i "s/^127\.0\.1\.1[[:space:]].*/127.0.1.1\t$FR_HOSTNAME/" $T/etc/hosts
+    grep -q '^127\.0\.1\.1' $T/etc/hosts || printf '127.0.1.1\t%s\n' "$FR_HOSTNAME" >>$T/etc/hosts
+  fi
+  u=allstar
+  if [ -n "${FR_USER:-}" ] && [ "$FR_USER" != allstar ]; then
+    chroot $T usermod -l "$FR_USER" -d "/home/$FR_USER" -m allstar && chroot $T groupmod -n "$FR_USER" allstar && u=$FR_USER
+  fi
+  [ -n "${FR_PASSWORD:-}" ] && printf '%s:%s\n' "$u" "$FR_PASSWORD" | chroot $T chpasswd
+  if [ -n "${FR_TIMEZONE:-}" ] && [ -f "$T/usr/share/zoneinfo/$FR_TIMEZONE" ]; then
+    ln -sf "/usr/share/zoneinfo/$FR_TIMEZONE" $T/etc/localtime
+    echo "$FR_TIMEZONE" >$T/etc/timezone
+  fi
+  if [ -n "${FR_WIFI_SSID:-}" ]; then
+    f=$T/etc/NetworkManager/system-connections/wifi.nmconnection
+    mkdir -p $(dirname $f)
+    {
+      echo '[connection]'; echo 'id=wifi'; echo 'type=wifi'; echo 'autoconnect=true'
+      echo '[wifi]'; echo 'mode=infrastructure'; echo "ssid=$FR_WIFI_SSID"
+      [ "${FR_WIFI_HIDDEN:-0}" = 1 ] && echo 'hidden=true'
+      # FR_WIFI_PSK is the pre-hashed 64-hex key the Node Builder makes, never the plain password.
+      echo '[wifi-security]'; echo 'key-mgmt=wpa-psk'; echo "psk=$FR_WIFI_PSK"
+      echo '[ipv4]'; echo 'method=auto'; echo '[ipv6]'; echo 'method=auto'
+    } >$f
+    chmod 600 $f
+    [ -n "${FR_WIFI_COUNTRY:-}" ] && echo "options cfg80211 ieee80211_regdom=$FR_WIFI_COUNTRY" >$T/etc/modprobe.d/allstarvcr-wifi.conf
+  fi
+  mkdir -p $T/etc/allstarvcr
+  chmod 700 $T/etc/allstarvcr
+  (umask 077; { grep '^AV_' /tmp/avcr-settings; echo 'AV_ATTEMPT=0'; } >$T/etc/allstarvcr/firstboot.conf)
+  chmod 600 $T/etc/allstarvcr/firstboot.conf
+  rm -f /tmp/avcr-settings
+  set -x
+  cp $M/allstarvcr-firstboot.service $T/etc/systemd/system/allstarvcr-firstboot.service
+  chmod 644 $T/etc/systemd/system/allstarvcr-firstboot.service
+  in-target systemctl enable allstarvcr-firstboot.service
+  in-target systemctl disable allstarvcr-pc-setup.service
+  touch $T/etc/allstarvcr/pc-setup.done
+fi
+
 # The USB build's own record of what it installed
 in-target sh -c 'dpkg -l | grep -c "^ii"'
 echo "allstarVCR install finished: $(date)"

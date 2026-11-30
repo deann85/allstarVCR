@@ -178,6 +178,9 @@ fi
 
 mkdir -p /etc/allstarvcr
 echo "$AV_AUTO_UPDATES" >/etc/allstarvcr/auto-updates
+# A PC installed from the allstarVCR USB drive may have a package its installer couldn't finish
+# configuring (allstarVCR 1.1.9 tried to start its service there). Finish it first; no-op otherwise.
+DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
 if [[ $from_repo -eq 1 ]]; then
   # Latest signed release (prebuilt: no build on the Pi). Its postinst runs install.sh, which keeps this .env.
   install -d -m 755 /opt/allstarvcr

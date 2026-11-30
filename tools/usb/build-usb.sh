@@ -110,8 +110,22 @@ echo "$nfile" >"$S/allstarvcr/node/FILE"
 cp "$A"/var/cache/apt/archives/*.deb "$S/allstarvcr/pool/"
 (cd "$S/allstarvcr/pool" && apt-ftparchive packages . >Packages && gzip -9k Packages)
 echo $PACKAGES | tr -s ' \n' ' ' >"$S/allstarvcr/packages.txt"
-git -C "$REPO" archive --format=tar HEAD | tar -x -C "$S/allstarvcr/src" --exclude='windows' --exclude='frontend/node_modules'
+git -C "$REPO" archive --format=tar HEAD | tar -x -C "$S/allstarvcr/src" --exclude='windows' --exclude='tools/usb' --exclude='frontend/node_modules'
 cp "$HERE/pick-disk.sh" "$HERE/late.sh" "$HERE/templates" "$S/allstarvcr/"
+cp "$REPO/deploy/allstarvcr-firstboot.service" "$S/allstarvcr/"
+# Node settings slot, filled in by the Windows Node Builder (or configure-image.py) on a COPY of this
+# image before it is written, so a drive can set up a node with no screen or keyboard. Exactly 64 KiB;
+# empty, it starts with a marker that is unique to this build (the tools find it, check that it occurs
+# once in the image, and overwrite the 64 KiB from there). Filled, it starts with
+# "#ALLSTARVCR-SETTINGS v1" and holds the Node Builder's KEY='value' lines (see README.md).
+SLOT_ID=$(openssl rand -hex 16)
+python3 - "$S/allstarvcr/node-settings.txt" "$SLOT_ID" <<'PY'
+import sys
+path, sid = sys.argv[1], sys.argv[2]
+head = ("#allstarvcr-empty-settings-slot:" + sid + "#\n").encode()
+body = head + b"\n" * (65536 - len(head))
+open(path, "wb").write(body)
+PY
 # The user's password is random and unknown; the first-boot setup screen sets the real one.
 hash=$(openssl passwd -6 "$(openssl rand -base64 33)")
 sed "s|@PASSWORD_HASH@|$hash|" "$HERE/preseed.cfg.in" >"$S/allstarvcr/preseed.cfg"
@@ -130,10 +144,16 @@ asl=$(dpkg-deb -f "$(ls "$S"/allstarvcr/pool/asl3_*.deb | sort -V | tail -n 1)" 
 
 # ---------------------------------------------------------------- 4. boot menus
 # The first entry installs allstarVCR. Neither menu starts anything by itself (no timeout), and the
-# installer still asks before it erases the disk.
+# installer asks before it erases the disk, unless the Node Builder made an "install without asking"
+# drive (countdown spots and AVPC_UNATTENDED below).
 BOOTARGS="auto=true priority=critical netcfg/enable=false preseed/file=/cdrom/allstarvcr/preseed.cfg debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=us netcfg/get_hostname=allstarvcr netcfg/get_domain="
 cd "$WORK"
-7z e -y -o"$WORK/orig" "$ISO" isolinux/menu.cfg isolinux/gtk.cfg isolinux/spkgtk.cfg boot/grub/grub.cfg >/dev/null
+7z e -y -o"$WORK/orig" "$ISO" isolinux/isolinux.cfg isolinux/menu.cfg isolinux/gtk.cfg isolinux/spkgtk.cfg boot/grub/grub.cfg >/dev/null
+# Countdown spots: as built, both menus wait for a key forever. For an "install without asking" drive the
+# Node Builder changes these same-length texts on its copy of the image: the BIOS menu's "timeout 0000"
+# to "timeout 0100" (tenths of a second) and GRUB's "set timeout=-1" to "set timeout=10" (seconds).
+sed -e 's/^timeout 0$/# allstarvcr-autostart-isolinux\ntimeout 0000/' "$WORK/orig/isolinux.cfg" >"$S/isolinux/isolinux.cfg"
+grep -q '^timeout 0000$' "$S/isolinux/isolinux.cfg" || die "could not add the BIOS countdown spot"
 # Debian's BIOS menu starts the speech-synthesis installer after 30 seconds without a key. On this
 # drive nothing starts by itself (the speech entry stays in the menu).
 sed -e '/^# timeout to speech/d' -e '/^timeout /d' -e '/^ontimeout /d' -e '/^menu autoboot /d' "$WORK/orig/spkgtk.cfg" >"$S/isolinux/spkgtk.cfg"
@@ -158,7 +178,7 @@ awk -v args="$BOOTARGS" '
     done = 1
   }
   { print }
-' "$WORK/orig/grub.cfg" >"$S/boot/grub/grub.cfg"
+' "$WORK/orig/grub.cfg" | awk 'NR == 1 { print "set default=0"; print "set timeout=-1 # allstarvcr-autostart-grub" } { print }' >"$S/boot/grub/grub.cfg"
 grep -q 'Install allstarVCR node' "$S/boot/grub/grub.cfg" || die "could not add the GRUB menu entry"
 grep -q 'include allstarvcr.cfg' "$S/isolinux/menu.cfg" || die "could not add the BIOS menu entry"
 
@@ -170,11 +190,14 @@ rm -f "$OUT"
   -map "$S/allstarvcr" /allstarvcr \
   -map "$S/isolinux/allstarvcr.cfg" /isolinux/allstarvcr.cfg \
   -map "$S/isolinux/gtk.cfg" /isolinux/gtk.cfg \
+  -map "$S/isolinux/isolinux.cfg" /isolinux/isolinux.cfg \
   -map "$S/isolinux/menu.cfg" /isolinux/menu.cfg \
   -map "$S/isolinux/spkgtk.cfg" /isolinux/spkgtk.cfg \
   -map "$S/boot/grub/grub.cfg" /boot/grub/grub.cfg \
   -boot_image any replay 2>&1 | grep -E 'FAILURE|SORRY|WARNING|Writing to' || true
 [[ -s "$OUT" ]] || die "xorriso did not write the image"
+# Each spot the Node Builder patches must be in the image exactly once.
+python3 "$HERE/configure-image.py" --check "$OUT" || die "the settings slot or countdown spots are not usable"
 (cd "$WORK" && sha256sum "$(basename "$OUT")" >"$(basename "$OUT").sha256")
 say "done: $OUT ($(du -h "$OUT" | cut -f1)); allstarVCR $avcr, ASL3 $asl, Debian $DEB_VER"
 cat "$WORK/$(basename "$OUT").sha256"

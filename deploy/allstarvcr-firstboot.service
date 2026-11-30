@@ -1,0 +1,16 @@
+[Unit]
+Description=allstarVCR first boot: configure the AllStarLink node and install the dashboard
+Wants=network-online.target
+After=network-online.target asterisk.service
+StartLimitIntervalSec=0
+
+[Service]
+# simple, not oneshot: a oneshot keeps boot "starting" until it ends, so the script's
+# `systemctl is-system-running --wait` would wait on itself and stall for its full 30-minute timeout.
+Type=simple
+ExecStart=/bin/bash /opt/allstarvcr-src/deploy/pi-firstboot.sh
+Restart=on-failure
+RestartSec=300
+
+[Install]
+WantedBy=multi-user.target
