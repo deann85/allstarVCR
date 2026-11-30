@@ -130,9 +130,6 @@ quit_if $? || exec "$0"
 clear
 echo "Setting up the node. This takes a few minutes; the details go to $LOG."
 echo
-# Finish any package the installer couldn't configure without a running system (allstarVCR 1.1.9
-# tried to start its service there). Needs no internet.
-DEBIAN_FRONTEND=noninteractive dpkg --configure -a >>"$LOG" 2>&1 || echo "  (package configuration reported a problem; see $LOG)"
 printf '%s:%s\n' "$USER_NAME" "$LOGIN_PW" | chpasswd
 hostnamectl set-hostname "$HOST" 2>/dev/null || echo "$HOST" >/etc/hostname
 sed -i -E "s/^127\.0\.1\.1\s.*/127.0.1.1\t$HOST/" /etc/hosts

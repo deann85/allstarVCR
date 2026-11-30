@@ -178,13 +178,16 @@ fi
 
 mkdir -p /etc/allstarvcr
 echo "$AV_AUTO_UPDATES" >/etc/allstarvcr/auto-updates
-# A PC installed from the allstarVCR USB drive may have a package its installer couldn't finish
-# configuring (allstarVCR 1.1.9 tried to start its service there). Finish it first; no-op otherwise.
-DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
 if [[ $from_repo -eq 1 ]]; then
   # Latest signed release (prebuilt: no build on the Pi). Its postinst runs install.sh, which keeps this .env.
   install -d -m 755 /opt/allstarvcr
   install -m 600 "$SRC/.env" /opt/allstarvcr/.env
+  # The dashboard runs as asterisk and reads this file itself (install.sh also sets this, but on a PC
+  # from the allstarVCR USB drive the package is already installed and apt has nothing to do).
+  id asterisk >/dev/null 2>&1 && chown asterisk:asterisk /opt/allstarvcr/.env
+  # Such a PC may have a package its installer couldn't finish configuring (allstarVCR 1.1.9 tried to
+  # start its service there): finish it now that the settings are in place. No-op otherwise.
+  DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
   log "installing allstarVCR from apt.allstarvcr.com"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold allstarvcr || fail "apt-get install allstarvcr failed"
   # Already installed (the allstarVCR USB installer puts it in place): start it with the new settings.

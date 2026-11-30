@@ -182,8 +182,17 @@ awk -v args="$BOOTARGS" '
     print "    linux    /install.amd/vmlinuz vga=788 " args " --- quiet"
     print "    initrd   /install.amd/initrd.gz"
     print "}"
+    # Start the installed Debian\047s own boot loader (on the internal disk; the drive has none at these
+    # paths). Only if it can\047t be found, hand back to the firmware ("exit"): some firmware then
+    # opens its setup screen instead of trying the next disk.
     print "menuentry --hotkey=d \"Boot from this computer\047s disk\" {"
-    print "    exit"
+    print "    if search --no-floppy --file --set=root /EFI/debian/shimx64.efi; then"
+    print "        chainloader /EFI/debian/shimx64.efi"
+    print "    elif search --no-floppy --file --set=root /EFI/debian/grubx64.efi; then"
+    print "        chainloader /EFI/debian/grubx64.efi"
+    print "    else"
+    print "        exit"
+    print "    fi"
     print "}"
     done = 1
   }
