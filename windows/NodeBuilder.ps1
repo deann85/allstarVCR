@@ -1713,27 +1713,53 @@ $worker = {
       if (-not $ok) {
         Say "Downloading $($image.Name)..."
         $tmp = "$($image.File).part"
-        $req = [Net.HttpWebRequest]::Create($image.Url)
-        $req.UserAgent = 'allstarVCR-NodeBuilder'
-        $resp = $req.GetResponse()
-        $total = $resp.ContentLength
-        $in = $resp.GetResponseStream()
+        # A connection that ends early (a proxy or Wi-Fi hiccup) is resumed where it stopped with an
+        # HTTP Range request, up to 5 times, hashing as the bytes arrive; a short file is never
+        # reported as "damaged".
         $out = [IO.File]::Create($tmp)
         $sha = [System.Security.Cryptography.SHA256]::Create()
         $buf = New-Object byte[] (1MB)
-        $done = 0L
+        $done = 0L; $total = -1L; $tries = 0; $err = $null
         try {
-          while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-            $out.Write($buf, 0, $n)
-            [void]$sha.TransformBlock($buf, 0, $n, $null, 0)
-            $done += $n
-            if ($total -gt 0) {
-              $sync.Percent = [int](100 * $done / $total)
-              $sync.Status = ('Downloading image: {0:N0} of {1:N0} MB' -f ($done / 1MB), ($total / 1MB))
+          while ($true) {
+            $req = [Net.HttpWebRequest]::Create($image.Url)
+            $req.UserAgent = 'allstarVCR-NodeBuilder'
+            $req.ReadWriteTimeout = 120000
+            if ($done -gt 0) { $req.AddRange([long]$done) }
+            $resp = $null; $in = $null
+            try {
+              $resp = $req.GetResponse()
+              if ($done -gt 0 -and [int]$resp.StatusCode -ne 206) { throw 'the server would not resume the download' }
+              if ($total -lt 0) { $total = $resp.ContentLength }
+              $in = $resp.GetResponseStream()
+              while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                $out.Write($buf, 0, $n)
+                [void]$sha.TransformBlock($buf, 0, $n, $null, 0)
+                $done += $n
+                if ($total -gt 0) {
+                  $sync.Percent = [int](100 * $done / $total)
+                  $sync.Status = ('Downloading image: {0:N0} of {1:N0} MB' -f ($done / 1MB), ($total / 1MB))
+                }
+              }
+            } catch {
+              if ($_.Exception.Message -like '*would not resume*') { throw }
+              $err = $_.Exception.Message
+            } finally {
+              if ($in) { $in.Close() }
+              if ($resp) { $resp.Close() }
             }
+            # No answer at all (offline, server down): report that, as before.
+            if ($total -lt 0 -and $err) { throw "Could not download the image: $err" }
+            if ($total -le 0 -or $done -ge $total) { break }
+            $tries++
+            if ($tries -gt 5) { throw ('The download kept stopping early ({0:N0} of {1:N0} MB). Check the internet connection and try again; it continues where it stopped.' -f ($done / 1MB), ($total / 1MB)) }
+            Say ('The download stopped at {0:N0} of {1:N0} MB{2}; continuing where it stopped...' -f ($done / 1MB), ($total / 1MB), $(if ($err) { " ($err)" } else { '' }))
+            $err = $null
+            Start-Sleep -Seconds ([Math]::Min(30, 3 * $tries))
           }
           [void]$sha.TransformFinalBlock($buf, 0, 0)
-        } finally { $out.Close(); $in.Close(); $resp.Close() }
+        } finally { $out.Close() }
+        if ($total -gt 0 -and $done -ne $total) { Remove-Item $tmp -Force; throw ('The download is incomplete ({0:N0} of {1:N0} bytes). Please try again.' -f $done, $total) }
         $h = ($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join ''
         if ($h -ne $image.Sha256) { Remove-Item $tmp -Force; throw "The download is damaged (SHA-256 mismatch). Please try again." }
         Move-Item $tmp $image.File -Force
