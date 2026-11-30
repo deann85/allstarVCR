@@ -1,0 +1,27 @@
+<script setup>
+/** Settings, with the station's setup pages as tabs (kept out of the main menu). */
+const tabs = [
+  { to: '/settings', label: 'General', exact: true },
+  { to: '/settings/announcements', label: 'Announcements' },
+  { to: '/settings/streaming', label: 'Streaming' },
+  { to: '/settings/radio', label: 'Radio' },
+];
+</script>
+
+<template>
+  <div class="space-y-4">
+    <nav class="flex flex-wrap gap-1 border-b border-zinc-800 pb-2" aria-label="Settings sections">
+      <router-link
+        v-for="t in tabs"
+        :key="t.to"
+        :to="t.to"
+        class="navlink"
+        :active-class="t.exact ? '' : 'navlink-active'"
+        :exact-active-class="'navlink-active'"
+      >
+        {{ t.label }}
+      </router-link>
+    </nav>
+    <router-view />
+  </div>
+</template>

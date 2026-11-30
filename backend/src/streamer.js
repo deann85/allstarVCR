@@ -1,0 +1,625 @@
+'use strict';
+/**
+ * Live streaming of a node's audio to Broadcastify, any Icecast server, YouTube Live, Facebook Live,
+ * Twitch or any other RTMP server.
+ *
+ * Audio comes from the live listener (listener.js): the same listen-only phone-mode call into
+ * Rpt(<node>,P) that browsers hear, so one Asterisk call per node feeds every stream and browser.
+ * Nothing in /etc/asterisk is changed, and the call can never key the transmitter.
+ *
+ *   slin16 8 kHz frames --> Pump (steady real-time pace; fills gaps with silence) --> encoder
+ *     Icecast-type (Broadcastify, Icecast):  lame -> MP3 -> Icecast "SOURCE" connection (plain or TLS)
+ *     RTMP-type (YouTube, Facebook, ...):    ffmpeg -> still picture + caption + AAC audio -> FLV -> RTMP
+ *
+ * A stream that is turned on stays on (across dashboard restarts and reboots) until it is turned
+ * off, and reconnects by itself with a growing delay when the server or the network drops it.
+ * Passwords and stream keys live in DATA_DIR/stream-secrets.json (mode 600) and are never sent back
+ * to the browser.
+ */
+const fs = require('fs');
+const net = require('net');
+const tls = require('tls');
+const path = require('path');
+const { spawn, execFile } = require('child_process');
+const { EventEmitter } = require('events');
+const { randomBytes } = require('crypto');
+
+const SAMPLE_RATE = 8000; // what AudioSocket delivers (slin16 mono)
+const BYTES_PER_SEC = SAMPLE_RATE * 2;
+
+/** Where each kind of stream goes. "kind" decides the encoder. */
+const PRESETS = {
+  broadcastify: { kind: 'icecast', label: 'Broadcastify', bitrate: 16, sampleRate: 22050, port: 80, user: 'source' },
+  icecast: { kind: 'icecast', label: 'Icecast server', bitrate: 32, sampleRate: 22050, port: 8000, user: 'source' },
+  youtube: { kind: 'rtmp', label: 'YouTube Live', url: 'rtmp://a.rtmp.youtube.com/live2' },
+  facebook: { kind: 'rtmp', label: 'Facebook Live', url: 'rtmps://live-api-s.facebook.com:443/rtmp' },
+  twitch: { kind: 'rtmp', label: 'Twitch', url: 'rtmp://live.twitch.tv/app' },
+  rtmp: { kind: 'rtmp', label: 'Other (RTMP)', url: '' },
+};
+const BITRATES = [16, 24, 32, 48, 64];
+const SAMPLE_RATES = [11025, 22050, 44100];
+const FONTS = ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'];
+
+const bad = (msg) => Object.assign(new Error(msg), { status: 400 });
+const clean = (v, max = 120) => String(v ?? '').replace(/[\r\n\0]/g, ' ').trim().slice(0, max);
+
+/**
+ * Feeds a sink at a steady real-time pace: queued frames when there are any, silence when the call
+ * is quiet, dropped or reconnecting (encoders and servers expect continuous audio). Never lets more
+ * than a second queue up.
+ */
+class Pump {
+  constructor(sink, { now = () => Date.now() } = {}) {
+    this.sink = sink;
+    this.now = now;
+    this.q = [];
+    this.qBytes = 0;
+    this.t0 = now();
+    this.sent = 0;
+    this.timer = null;
+  }
+  start() {
+    this.timer = setInterval(() => this.tick(), 20);
+    return this;
+  }
+  stop() {
+    clearInterval(this.timer);
+    this.timer = null;
+  }
+  push(buf) {
+    this.q.push(buf);
+    this.qBytes += buf.length;
+    while (this.qBytes > BYTES_PER_SEC && this.q.length > 1) this.qBytes -= this.q.shift().length;
+  }
+  tick() {
+    const due = Math.floor(((this.now() - this.t0) / 1000) * SAMPLE_RATE) * 2;
+    while (this.sent < due && this.q.length) {
+      const b = this.q.shift();
+      this.qBytes -= b.length;
+      this.sink(b);
+      this.sent += b.length;
+    }
+    // Nothing queued and more than 120 ms behind (more than network jitter): the call is quiet or
+    // reconnecting, so catch up to real time with silence.
+    if (!this.q.length && due - this.sent > 0.12 * BYTES_PER_SEC) {
+      while (this.sent < due) {
+        const n = Math.min(due - this.sent, 0.1 * BYTES_PER_SEC) & ~1;
+        if (!n) break;
+        this.sink(Buffer.alloc(n));
+        this.sent += n;
+      }
+    }
+  }
+}
+
+/**
+ * Opens an Icecast source connection ("SOURCE /mount", understood by Icecast 2 and Broadcastify).
+ * Resolves with the socket once the server answers 200; rejects with a readable message otherwise.
+ */
+function icecastConnect(o, { timeoutMs = 15000 } = {}) {
+  return new Promise((resolve, reject) => {
+    const opts = { host: o.host, port: o.port };
+    const sock = o.tls ? tls.connect({ ...opts, servername: o.host }) : net.connect(opts);
+    let head = '';
+    const fail = (msg) => {
+      clearTimeout(timer);
+      sock.destroy();
+      reject(Object.assign(new Error(msg), { auth: /password|refused the login/i.test(msg) }));
+    };
+    const timer = setTimeout(() => fail(`${o.host}:${o.port} did not answer`), timeoutMs);
+    sock.once(o.tls ? 'secureConnect' : 'connect', () => {
+      const auth = Buffer.from(`${o.user}:${o.password}`).toString('base64');
+      const lines = [
+        `SOURCE ${o.mount} HTTP/1.0`,
+        `Host: ${o.host}:${o.port}`,
+        `Authorization: Basic ${auth}`,
+        `User-Agent: ${o.userAgent}`,
+        'Content-Type: audio/mpeg',
+        `ice-name: ${clean(o.name)}`,
+        `ice-description: ${clean(o.description)}`,
+        'ice-genre: Amateur Radio',
+        `ice-public: ${o.public ? 1 : 0}`,
+        `ice-audio-info: ice-samplerate=${o.sampleRate};ice-bitrate=${o.bitrate};ice-channels=1`,
+      ];
+      sock.write(`${lines.join('\r\n')}\r\n\r\n`);
+    });
+    const onData = (chunk) => {
+      head += chunk.toString('latin1');
+      if (!/\r?\n/.test(head)) return;
+      clearTimeout(timer);
+      sock.off('data', onData);
+      const m = head.match(/^(?:HTTP\/\d\.\d|ICY)\s+(\d{3})/);
+      const code = m ? Number(m[1]) : 0;
+      if (code === 200) return resolve(sock);
+      if (code === 401) return fail('The server refused the login: check the password (and mount).');
+      if (code === 403) return fail('The server refused the stream: the mount is in use or not allowed. If you just restarted, wait a minute.');
+      if (code === 404) return fail('The server does not know that mount point.');
+      fail(`The server answered "${head.split(/\r?\n/)[0].slice(0, 80)}"`);
+    };
+    sock.on('data', onData);
+    sock.once('error', (e) => fail(`Could not connect to ${o.host}:${o.port} (${e.code || e.message})`));
+    sock.once('close', () => fail('The server closed the connection'));
+  });
+}
+
+function hasProgram(bin) {
+  return new Promise((resolve) => execFile(bin, ['-version'], { timeout: 10000 }, (e) => resolve(!e || e.code !== 'ENOENT')));
+}
+
+class Streamer extends EventEmitter {
+  /**
+   * listeners: ListenerPool (taps into a node's audio)
+   * station: () => ({ callsign, node }) for captions and stream names
+   * nodeStatus: (node) => status of a local node (connections, keyed) for the "now talking" caption
+   */
+  constructor({ store, cfg, listeners, station = () => ({}), nodeStatus = () => null, localNodes = () => [] }) {
+    super();
+    Object.assign(this, { store, cfg, listeners, station, nodeStatus, localNodes });
+    this.dir = path.join(cfg.dataDir, 'streams');
+    this.secretsFile = path.join(cfg.dataDir, 'stream-secrets.json');
+    this.lameBin = cfg.lameBin || 'lame';
+    this.ffmpegBin = cfg.ffmpegBin || 'ffmpeg';
+    this.defaultImage = path.join(__dirname, 'assets', 'stream-card.png');
+    this.run = new Map(); // id -> runtime { state, message, since, bytes, ... }
+    this.tools = { lame: null, ffmpeg: null };
+    if (!Array.isArray(store.data.streams)) store.data.streams = [];
+    fs.mkdirSync(this.dir, { recursive: true });
+  }
+
+  // ------------------------------------------------------------ definitions + secrets
+
+  get defs() {
+    return this.store.data.streams;
+  }
+  find(id) {
+    const d = this.defs.find((s) => s.id === id);
+    if (!d) throw Object.assign(new Error('Stream not found'), { status: 404 });
+    return d;
+  }
+  _secrets() {
+    try {
+      return JSON.parse(fs.readFileSync(this.secretsFile, 'utf8'));
+    } catch {
+      return {};
+    }
+  }
+  _saveSecrets(all) {
+    fs.mkdirSync(path.dirname(this.secretsFile), { recursive: true });
+    const tmp = `${this.secretsFile}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(all), { mode: 0o600 });
+    fs.renameSync(tmp, this.secretsFile);
+  }
+
+  /** Checks and normalizes what the browser sent. `prev`: the stream being edited (keeps its secret). */
+  _validate(body, prev = null) {
+    const preset = String(body.preset || prev?.preset || '');
+    const p = PRESETS[preset];
+    if (!p) throw bad('Pick where to stream to');
+    const local = new Set((this.localNodes() || []).map(String));
+    const node = String(body.node || prev?.node || this.cfg.localNode);
+    if (local.size && !local.has(node)) throw bad(`Node ${node} is not one of this station's nodes`);
+    const d = {
+      id: prev?.id || randomBytes(6).toString('hex'),
+      name: clean(body.name, 60) || p.label,
+      preset,
+      kind: p.kind,
+      node,
+      on: prev?.on ?? false,
+      createdAt: prev?.createdAt || new Date().toISOString(),
+    };
+    if (p.kind === 'icecast') {
+      const host = clean(body.host, 253).replace(/^(https?|icecast|http):\/\//i, '').replace(/[/:].*$/, '');
+      if (!/^[A-Za-z0-9.-]+$/.test(host)) throw bad('Server: a host name like audio9.broadcastify.com');
+      const port = Number(body.port || p.port);
+      if (!Number.isInteger(port) || port < 1 || port > 65535) throw bad('Port: a number from 1 to 65535');
+      let mount = clean(body.mount, 120);
+      if (!mount) throw bad('Mount point: for example /abc123');
+      if (!mount.startsWith('/')) mount = `/${mount}`;
+      if (!/^\/[A-Za-z0-9._~\-/]*$/.test(mount)) throw bad('Mount point: letters, numbers and / . _ - only');
+      const bitrate = Number(body.bitrate || p.bitrate);
+      const sampleRate = Number(body.sampleRate || p.sampleRate);
+      if (!BITRATES.includes(bitrate)) throw bad(`Bitrate: one of ${BITRATES.join(', ')} kbps`);
+      if (!SAMPLE_RATES.includes(sampleRate)) throw bad(`Sample rate: one of ${SAMPLE_RATES.join(', ')} Hz`);
+      Object.assign(d, {
+        host,
+        port,
+        mount,
+        tls: Boolean(body.tls),
+        user: clean(body.user, 60) || p.user,
+        bitrate,
+        sampleRate,
+        public: Boolean(body.public),
+        description: clean(body.description, 200),
+      });
+    } else {
+      const url = clean(body.url, 300) || p.url;
+      if (!/^rtmps?:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[^\s]*)?$/i.test(url)) throw bad('Server URL: starts with rtmp:// or rtmps://');
+      Object.assign(d, { url: url.replace(/\/+$/, ''), caption: body.caption !== false });
+    }
+    let secret = body.secret == null ? null : String(body.secret).trim();
+    // A whole stream URL pasted as the key (rtmp://a.rtmp.youtube.com/live2/abcd-...): keep the key.
+    if (secret && p.kind === 'rtmp' && /^rtmps?:\/\//i.test(secret)) secret = secret.replace(/\/+$/, '').split('/').pop();
+    if (secret && p.kind === 'rtmp' && /\s/.test(secret)) throw bad('The stream key has a space in it: copy just the key');
+    if (secret !== null && secret !== '' && /[\r\n\0]/.test(secret)) throw bad('The password or stream key has an invalid character');
+    const have = prev ? Boolean(this._secrets()[prev.id]) : false;
+    if (!secret && !have) throw bad(p.kind === 'icecast' ? 'Enter the password' : 'Enter the stream key');
+    return { d, secret: secret || null };
+  }
+
+  /** What the browser sees: no secrets. */
+  view(d) {
+    const r = this.run.get(d.id) || {};
+    const { id, name, preset, kind, node, on, createdAt } = d;
+    const out = { id, name, preset, kind, node, on, createdAt, label: PRESETS[preset]?.label || preset };
+    if (kind === 'icecast') Object.assign(out, { host: d.host, port: d.port, mount: d.mount, tls: d.tls, user: d.user, bitrate: d.bitrate, sampleRate: d.sampleRate, public: d.public, description: d.description });
+    else Object.assign(out, { url: d.url, caption: d.caption });
+    out.hasSecret = Boolean(this._secrets()[id]);
+    out.hasImage = fs.existsSync(this._imageFile(id));
+    out.status = {
+      state: r.state || (on ? 'starting' : 'off'),
+      message: r.message || '',
+      since: r.since || null,
+      liveSince: r.liveSince || null,
+      bytes: r.bytes || 0,
+      needs: r.needs || null,
+    };
+    return out;
+  }
+
+  list() {
+    return { streams: this.defs.map((d) => this.view(d)), presets: PRESETS, bitrates: BITRATES, sampleRates: SAMPLE_RATES, tools: this.tools };
+  }
+
+  async create(body) {
+    if (this.defs.length >= 10) throw bad('Up to 10 streams');
+    const { d, secret } = this._validate(body);
+    const all = this._secrets();
+    all[d.id] = secret;
+    this._saveSecrets(all);
+    this.defs.push(d);
+    this._changed();
+    return this.view(d);
+  }
+
+  async update(id, body) {
+    const prev = this.find(id);
+    const { d, secret } = this._validate(body, prev);
+    if (secret) {
+      const all = this._secrets();
+      all[id] = secret;
+      this._saveSecrets(all);
+    }
+    Object.keys(prev).forEach((k) => delete prev[k]);
+    Object.assign(prev, d);
+    this._changed();
+    if (prev.on) await this._restart(prev); // pick up the new settings
+    return this.view(prev);
+  }
+
+  async remove(id) {
+    const d = this.find(id);
+    await this._halt(id);
+    this.store.data.streams = this.defs.filter((s) => s !== d);
+    const all = this._secrets();
+    delete all[id];
+    this._saveSecrets(all);
+    fs.rmSync(this._imageFile(id), { force: true });
+    this.run.delete(id);
+    this._changed();
+  }
+
+  _imageFile(id) {
+    return path.join(this.dir, `${id}.img`);
+  }
+
+  /** Picture for an RTMP stream (PNG or JPEG, up to 5 MB). null removes it (back to the default card). */
+  setImage(id, buf) {
+    const d = this.find(id);
+    if (d.kind !== 'rtmp') throw bad('Only video streams (YouTube and others) show a picture');
+    if (buf == null) {
+      fs.rmSync(this._imageFile(id), { force: true });
+    } else {
+      const png = buf.length > 8 && buf.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+      const jpg = buf.length > 3 && buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff;
+      if (!png && !jpg) throw bad('The picture must be a PNG or JPEG file');
+      if (buf.length > 5 * 1024 * 1024) throw bad('The picture is too large (5 MB at most)');
+      fs.writeFileSync(this._imageFile(id), buf);
+    }
+    this._changed();
+    if (d.on) this._restart(d);
+    return this.view(d);
+  }
+
+  _changed() {
+    this.store.save();
+    this.emit('changed');
+  }
+  _status(id, patch) {
+    const r = this.run.get(id);
+    if (!r) return;
+    const state = patch.state ?? r.state;
+    if (state !== r.state) r.since = new Date().toISOString();
+    Object.assign(r, patch);
+    if (patch.state === 'live' && !r.liveSince) r.liveSince = new Date().toISOString();
+    if (patch.state && patch.state !== 'live') r.liveSince = null;
+    if (patch.state === 'error' || patch.state === 'retrying') console.warn(`[stream] ${this.defs.find((d) => d.id === id)?.name || id}: ${r.message}`);
+    this.emit('status');
+  }
+
+  // ------------------------------------------------------------ on / off
+
+  /** On every start: tools check, then every stream that was on is started again. */
+  async start() {
+    this.tools = { lame: await hasProgram(this.lameBin), ffmpeg: await hasProgram(this.ffmpegBin) };
+    for (const d of this.defs) if (d.on) this._launch(d);
+  }
+
+  async refreshTools() {
+    this.tools = { lame: await hasProgram(this.lameBin), ffmpeg: await hasProgram(this.ffmpegBin) };
+    for (const d of this.defs) if (d.on && this.run.get(d.id)?.needs) this._restart(d);
+    this.emit('status');
+    return this.tools;
+  }
+
+  async turnOn(id) {
+    const d = this.find(id);
+    if (!this._secrets()[id]) throw bad('This stream has no password or stream key yet');
+    d.on = true;
+    this._changed();
+    if (!this.run.has(id)) this._launch(d);
+    return this.view(d);
+  }
+
+  async turnOff(id) {
+    const d = this.find(id);
+    d.on = false;
+    this._changed();
+    await this._halt(id);
+    return this.view(d);
+  }
+
+  async _restart(d) {
+    await this._halt(d.id);
+    if (d.on) this._launch(d);
+  }
+
+  /** Stops a stream's pipeline and forgets its runtime state. */
+  async _halt(id) {
+    const r = this.run.get(id);
+    if (!r) return;
+    r.stopped = true;
+    clearTimeout(r.retryTimer);
+    this._teardown(r);
+    this.run.delete(id);
+    this.emit('status');
+  }
+
+  _teardown(r) {
+    r.untap?.();
+    r.untap = null;
+    r.pump?.stop();
+    r.pump = null;
+    clearInterval(r.captionTimer);
+    for (const k of ['sock', 'enc']) {
+      try {
+        if (k === 'enc') r.enc?.kill('SIGKILL');
+        else r.sock?.destroy();
+      } catch {
+        /* gone */
+      }
+      r[k] = null;
+    }
+  }
+
+  _launch(d) {
+    const r = { state: 'starting', message: '', since: new Date().toISOString(), bytes: 0, attempt: 0, stopped: false };
+    this.run.set(d.id, r);
+    this.emit('status');
+    this._attempt(d, r);
+  }
+
+  /** Retries with a growing delay: 5 s, 10 s, 20 s ... up to 2 minutes (5 minutes after a refused login). */
+  _retry(d, r, message, { auth = false } = {}) {
+    if (r.stopped) return;
+    this._teardown(r);
+    r.attempt++;
+    const base = Math.min(120, 5 * 2 ** Math.min(r.attempt - 1, 5));
+    const delay = auth ? Math.max(base, 300) : base;
+    this._status(d.id, { state: 'retrying', message: `${message} Trying again in ${delay < 60 ? `${delay} s` : `${Math.round(delay / 60)} min`}.` });
+    r.retryTimer = setTimeout(() => !r.stopped && this._attempt(d, r), delay * 1000);
+  }
+
+  async _attempt(d, r) {
+    if (r.stopped) return;
+    const secret = this._secrets()[d.id];
+    if (!secret) return this._status(d.id, { state: 'error', message: 'No password or stream key saved for this stream.' });
+    try {
+      if (d.kind === 'icecast') await this._startIcecast(d, r, secret);
+      else await this._startRtmp(d, r, secret);
+    } catch (e) {
+      if (r.stopped) return;
+      if (e.needs) {
+        this._teardown(r);
+        return this._status(d.id, { state: 'error', message: e.message, needs: e.needs });
+      }
+      this._retry(d, r, e.message, { auth: e.auth });
+    }
+  }
+
+  /** Audio from the node into `sink` at a steady pace; remembers how to undo it. */
+  _tap(d, r, sink) {
+    r.pump = new Pump(sink).start();
+    const listener = this.listeners.get(d.node);
+    r.untap = listener.addTap((frame) => r.pump?.push(frame));
+  }
+
+  _stationName(d) {
+    const s = this.station() || {};
+    return [s.callsign, `AllStar node ${d.node}`].filter(Boolean).join(' - ');
+  }
+
+  // ------------------------------------------------------------ Icecast (Broadcastify)
+
+  async _startIcecast(d, r, password) {
+    if (this.tools.lame === false) throw Object.assign(new Error('lame (the MP3 encoder) is not installed: sudo apt install lame'), { needs: 'lame' });
+    this._status(d.id, { state: 'starting', message: `Connecting to ${d.host}`, needs: null });
+    const sock = await icecastConnect({
+      host: d.host,
+      port: d.port,
+      tls: d.tls,
+      mount: d.mount,
+      user: d.user,
+      password,
+      name: d.name || this._stationName(d),
+      description: d.description || this._stationName(d),
+      public: d.public,
+      bitrate: d.bitrate,
+      sampleRate: d.sampleRate,
+      userAgent: `allstarVCR/${this.cfg.version}`,
+    });
+    if (r.stopped) return sock.destroy();
+    r.sock = sock;
+    const kHz = (d.sampleRate / 1000).toString();
+    const enc = spawn(this.lameBin, ['--quiet', '-r', '-s', '8', '--signed', '--little-endian', '--bitwidth', '16', '-m', 'm', '--cbr', '-b', String(d.bitrate), '--resample', kHz, '-', '-'], {
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    r.enc = enc;
+    let errText = '';
+    enc.stderr.on('data', (c) => (errText = (errText + c).slice(-300)));
+    enc.stdin.on('error', () => {});
+    enc.on('error', (e) => this._retry(d, r, `Could not run lame (${e.message}).`));
+    enc.on('exit', (code) => {
+      if (r.enc === enc && !r.stopped) this._retry(d, r, `The MP3 encoder stopped (${code}${errText ? `: ${errText.trim()}` : ''}).`);
+    });
+    enc.stdout.on('data', (mp3) => {
+      r.bytes += mp3.length;
+      if (!sock.write(mp3) && sock.writableLength > 512 * 1024) this._retry(d, r, 'The connection to the server is too slow.');
+    });
+    sock.on('error', () => {});
+    sock.on('close', () => {
+      if (r.sock === sock && !r.stopped) this._retry(d, r, 'The server closed the stream.');
+    });
+    this._tap(d, r, (pcm) => {
+      if (enc.stdin.writable && enc.stdin.writableLength < 1024 * 1024) enc.stdin.write(pcm);
+    });
+    r.attempt = 0;
+    this._status(d.id, { state: 'live', message: `Streaming to ${d.host}${d.mount}` });
+  }
+
+  // ------------------------------------------------------------ RTMP (YouTube, Facebook, Twitch ...)
+
+  _captionFile(d) {
+    return path.join(this.dir, `${d.id}.caption.txt`);
+  }
+
+  /** Caption under the picture: station, then who is talking right now. Written atomically. */
+  _writeCaption(d) {
+    const ns = this.nodeStatus(d.node) || {};
+    let now = '';
+    if (ns.rxKeyed) now = 'Now: local';
+    else {
+      const k = (ns.connections || []).find((c) => c.keyed);
+      if (k) now = `Now: ${[k.callsign, k.node].filter(Boolean).join(' ')}`;
+    }
+    const text = [this._stationName(d), now].filter(Boolean).join('   |   ').replace(/[^\x20-\x7e]/g, '');
+    const f = this._captionFile(d);
+    const tmp = `${f}.tmp`;
+    fs.writeFileSync(tmp, text);
+    fs.renameSync(tmp, f);
+  }
+
+  async _startRtmp(d, r, key) {
+    if (this.tools.ffmpeg === false) throw Object.assign(new Error('Video streaming needs ffmpeg, which is not installed yet.'), { needs: 'ffmpeg' });
+    this._status(d.id, { state: 'starting', message: `Connecting to ${d.url.replace(/^rtmps?:\/\//, '').split('/')[0]}`, needs: null });
+    const image = fs.existsSync(this._imageFile(d.id)) ? this._imageFile(d.id) : this.defaultImage;
+    const font = FONTS.find((f) => fs.existsSync(f));
+    // 1280x720 at 10 frames/s, a keyframe every 2 s, constant 1500 kbit/s: what YouTube expects (with
+    // less it warns "not receiving enough video"; a still picture alone compresses to ~300 kbit/s, so
+    // x264 pads it, which costs nothing). The picture is decoded ONCE and repeated from memory, and
+    // x264 runs "ultrafast": about a quarter of the CPU of decoding it every frame, so a Raspberry Pi
+    // Zero 2 W keeps up.
+    const frame = 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=0x09090b,format=yuv420p';
+    const safePath = /^[A-Za-z0-9/._-]+$/.test(image);
+    let vf = safePath ? '' : frame;
+    if (d.caption && font) {
+      this._writeCaption(d);
+      r.captionTimer = setInterval(() => {
+        try {
+          this._writeCaption(d);
+        } catch {
+          /* next time */
+        }
+      }, 1000);
+      const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
+      vf += `${vf ? ',' : ''}drawbox=x=0:y=ih-64:w=iw:h=64:color=0x09090b@0.78:t=fill,drawtext=fontfile=${esc(font)}:textfile=${esc(this._captionFile(d))}:reload=1:fontcolor=0xfbbf24:fontsize=30:x=28:y=h-46`;
+    }
+    const video = safePath
+      ? ['-re', '-f', 'lavfi', '-i', `movie=${image},${frame},loop=loop=-1:size=1:start=0,fps=10`]
+      : ['-re', '-loop', '1', '-framerate', '10', '-i', image];
+    const target = `${d.url}/${key}`;
+    const args = [
+      '-hide_banner', '-loglevel', 'error', '-nostdin',
+      '-thread_queue_size', '1024', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'pipe:0',
+      ...video,
+      '-map', '1:v', '-map', '0:a',
+      ...(vf ? ['-vf', vf] : []),
+      '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
+      '-b:v', '1500k', '-minrate', '1500k', '-maxrate', '1500k', '-bufsize', '3000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1',
+      '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
+      '-progress', 'pipe:1', '-stats_period', '5',
+      '-f', 'flv', target,
+    ];
+    const enc = spawn(this.ffmpegBin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    // Encoding speed (1.00x = real time). Below about 0.9x the node can't keep up and the site warns
+    // of buffering: say so in the status.
+    let progress = '';
+    enc.stdout.on('data', (c) => {
+      progress = (progress + c).slice(-2000);
+      const m = /speed=\s*([\d.]+)x/g;
+      let last = null;
+      for (let x; (x = m.exec(progress)); ) last = Number(x[1]);
+      if (last == null || r.enc !== enc) return;
+      r.speed = last;
+      if (r.state === 'live') {
+        const host = d.url.replace(/^rtmps?:\/\//, '').split('/')[0];
+        const slow = last < 0.9;
+        const message = slow
+          ? `Streaming to ${host}, but this node encodes the video at only ${last.toFixed(2)}x real time: viewers will see buffering`
+          : `Streaming to ${host}`;
+        if (message !== r.message) this._status(d.id, { message });
+      }
+    });
+    r.enc = enc;
+    let errText = '';
+    enc.stderr.on('data', (c) => (errText = (errText + c).slice(-400)));
+    enc.stdin.on('error', () => {});
+    enc.on('error', (e) => this._retry(d, r, `Could not run ffmpeg (${e.message}).`));
+    enc.on('exit', (code) => {
+      if (r.enc !== enc || r.stopped) return;
+      const why = errText.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '<key>').trim().split('\n').pop() || `exit ${code}`;
+      // The server took the connection, then refused the stream (YouTube: "Input/output error").
+      const refused = /input\/output error|401|403|unauthorized|forbidden|invalid.*key/i.test(why) && !/connection refused|timed out|resolve|network is unreachable/i.test(errText);
+      const msg = refused
+        ? `${PRESETS[d.preset]?.label || 'The server'} refused the stream (${why.slice(0, 80)}). Check the stream key${d.preset === 'youtube' ? ', and that live streaming is enabled on the channel: the first time, YouTube makes you wait up to 24 hours' : ''}.`
+        : `The video stream stopped: ${why.slice(0, 160)}.`;
+      this._retry(d, r, msg, { auth: refused });
+    });
+    this._tap(d, r, (pcm) => {
+      r.bytes += pcm.length;
+      if (enc.stdin.writable && enc.stdin.writableLength < 1024 * 1024) enc.stdin.write(pcm);
+    });
+    // ffmpeg doesn't say when the server accepted the stream: if it is still running after a few
+    // seconds, the server took it.
+    await new Promise((res) => setTimeout(res, 6000));
+    if (r.enc === enc && !r.stopped && enc.exitCode === null) {
+      r.attempt = 0;
+      this._status(d.id, { state: 'live', message: `Streaming to ${d.url.replace(/^rtmps?:\/\//, '').split('/')[0]}` });
+    }
+  }
+
+  close() {
+    for (const id of [...this.run.keys()]) this._halt(id);
+  }
+}
+
+module.exports = { Streamer, Pump, icecastConnect, PRESETS, BITRATES, SAMPLE_RATES };

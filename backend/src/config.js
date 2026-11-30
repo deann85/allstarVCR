@@ -83,6 +83,11 @@ const config = {
   // A recording for a specific node stops once that node has been unlinked this long (seconds).
   recordDropGraceSec: Math.max(0, int(env.RECORD_DROP_GRACE_SEC, 15)),
   lameBin: env.LAME_BIN || 'lame',
+  ffmpegBin: env.FFMPEG_BIN || 'ffmpeg',
+  // Announcements: sox converts audio, Piper (ASL3's asl3-tts package) speaks typed text.
+  soxBin: env.SOX_BIN || 'sox',
+  piperBin: env.PIPER_BIN || '/usr/bin/piper',
+  espeakData: env.ESPEAK_DATA || '/usr/share/espeak-ng-data',
 
   // Where new allstarVCR releases are announced (latest.json next to the apt repository). Empty = don't check.
   updateUrl: env.UPDATE_URL ?? 'https://apt.allstarvcr.com',

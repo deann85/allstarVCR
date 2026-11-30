@@ -60,8 +60,9 @@ Version: $VERSION
 Architecture: all
 Maintainer: allstarVCR <apt@allstarvcr.com>
 Installed-Size: $installed_kb
-Depends: bash, curl, tar, xz-utils, ca-certificates, lame, systemd
+Depends: bash, curl, tar, xz-utils, ca-certificates, lame, sox, systemd
 Recommends: unattended-upgrades
+Suggests: asl3-tts, libsox-fmt-mp3
 Section: hamradio
 Priority: optional
 Homepage: https://allstarvcr.com

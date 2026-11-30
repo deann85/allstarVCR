@@ -390,6 +390,46 @@ schedule or Auto-Tune with **Record** ticked, which records from its connect tim
 Playback is in the browser only. Nothing is replayed over the air: Part 97 restricts retransmitting other
 stations.
 
+### Announcements
+
+**Settings → Announcements** keeps a library of audio your node plays on the air: station IDs, net
+reminders, club bulletins. There are three ways to add one:
+
+- **Type it.** Your node speaks the text with [Piper](https://github.com/rhasspy/piper), which runs
+  on the node itself with no online service. It comes from AllStarLink's own `asl3-tts` package,
+  which the page installs on request (about 110 MB). Ready-made scripts cover a station ID, a hub
+  welcome, "net starts in 15 minutes", a weekly net reminder, "please pause between transmissions",
+  a weather net, a club meeting, a drill and an end-of-net thank-you. Fill in your call sign, node
+  and net, and pick a voice. Call signs are read letter by letter and node numbers digit by digit.
+  Besides the bundled voice, 160 free Piper voices in 44 languages (37 in English, male and
+  female, US and British) can be downloaded from the page, 60-140 MB each, each checked against
+  the SHA-256 of a pinned revision of the Piper voice collection. Multi-speaker voices let you
+  pick a speaker (one has 109 British speakers, another over 2,000 American ones), and
+  **Try this voice** plays a short sample before anything is saved. The collection is pinned to
+  October 2026: voices retrained after that use speech sounds that the Piper in `asl3-tts` can't
+  produce.
+- **Record it** with your computer's or phone's microphone (the dashboard must be opened over https).
+- **Import a file**: WAV, MP3, OGG, M4A, FLAC, or Asterisk `.ulaw` / `.gsm`, up to 10 minutes.
+
+Everything is stored the same way, as an 8 kHz 16-bit mono WAV in `DATA_DIR/announcements/`, which
+Asterisk plays natively. sox converts it: 300-3000 Hz band-limiting, a gentle compressor, peaks
+normalized to -3 dBFS so every announcement is equally loud without over-deviating, dead air
+trimmed, and a short lead-in so the first word isn't lost while the transmitter keys up.
+
+**Test Play** plays an announcement now, on *this node only* (`rpt localplay`) or on *the node and
+its links* (`rpt playback`: every connected node hears it too; ask a hub's owner before doing that
+on a big hub).
+
+**Scheduling:** on the Scheduler page, **+ Announcement** plays one at a set time, weekly or once,
+and can repeat (for example a station ID every 10 minutes from 19:00 until 21:00). A scheduled
+announcement never cuts into a conversation. It waits until the channel has been quiet for 5
+seconds (nothing received, not transmitting, no linked node talking) and skips that play if the
+channel stays busy for 3 minutes. Skipped plays show in the history. Both times are on the Settings
+page.
+
+On a Pi Zero 2 W, speaking a long text takes up to about a minute. That only happens once, when the
+announcement is created.
+
 ### Recording several nets at once (recording nodes)
 
 One node can only follow one net cleanly. To record nets that overlap, add **recording nodes**: extra
@@ -420,6 +460,44 @@ Then:
 
 This needs the root helper `allstarvcr-node.path` → `bin/node-manage.sh`, which `install.sh` sets up on ASL3 systems.
 Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_NODES=612345`.
+
+### Live streaming (Broadcastify, YouTube, Facebook, Twitch, Icecast, any RTMP server)
+
+**Settings → Streaming** sends a node's audio live to the internet. Add a stream, pick where it goes,
+paste the server details, and turn it on. Several streams can run at once, for example a 24/7
+Broadcastify feed plus YouTube during a net.
+
+| Where to | What you paste | Where to find it |
+|---|---|---|
+| **Broadcastify** | Server, Port, Mount, Password | Your approved feed on broadcastify.com: My Feeds > the feed > Technicals. 16 kbps mono, 22.05 kHz is preset. |
+| **Icecast** (any Icecast 2 server) | Server, Port, Mount, Password (user `source`) | Your server's source settings. Bitrate, sample rate, TLS and directory listing under "More settings". |
+| **YouTube Live** | Stream key | YouTube Studio > Create > Go live > Stream. New channels need live streaming verified (can take 24 hours). |
+| **Facebook Live** | Stream key | Live Producer > Streaming software. |
+| **Twitch** | Stream key | Creator Dashboard > Settings > Stream > Primary Stream key. |
+| **Other (RTMP)** | Server URL + stream key | Restream, Owncast, Kick, your own RTMP server. |
+
+How it works:
+
+- **Audio** comes from the same listen-only phone-mode call as live listening in the browser
+  (AudioSocket into `Rpt(<node>,P)`): one Asterisk call per node feeds every stream and browser, it
+  can never key the transmitter, and nothing in `/etc/asterisk` is changed.
+- **Audio-only streams** (Broadcastify, Icecast) are encoded to MP3 with `lame` and sent with an
+  Icecast source connection.
+- **Video sites** (YouTube, Facebook, Twitch, RTMP) need a picture with the audio: `ffmpeg` shows a
+  still picture (the allstarVCR "Live audio" card, or your own PNG/JPEG via "Use my own picture"),
+  with an optional caption showing your callsign, node and who is talking right now, at
+  1280x720, 10 frames/s, AAC audio. ffmpeg is not installed by default (about 100 MB): the
+  Streaming tab installs it with one click (the root helper runs `apt-get install ffmpeg`), or run
+  `sudo apt install ffmpeg` yourself.
+- **Quiet nets stay connected:** silence is sent while nobody talks and while the node's call
+  reconnects, so servers never see a gap.
+- **On means on:** a stream you turn on starts again after a dashboard restart or a reboot, and
+  reconnects by itself if the server or the internet drops it (after 5 s, 10 s, 20 s ... up to
+  2 minutes; 5 minutes after a refused password, so a wrong password doesn't get the node banned).
+- **Secrets:** passwords and stream keys are kept in `DATA_DIR/stream-secrets.json` (readable only by
+  the service user), never in `db.json`, and never sent back to the browser.
+
+Settings: `FFMPEG_BIN` (default `ffmpeg`) and `LAME_BIN` (default `lame`) if they live elsewhere.
 
 ### AllStarLink registration: HTTP or IAX (T-Mobile and other CGNAT connections)
 
@@ -576,6 +654,12 @@ For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01
 | GET/PUT | `/api/qso1` `{enabled}` · POST `/api/qso1/sync` · `/api/qso1/unhide` · DELETE `/api/qso1` | QSO1 sync |
 | GET | `/api/recordings` · POST `/api/recordings/start` · `/api/recordings/:id/stop` | |
 | PUT/DELETE | `/api/recordings/:id` · GET `/api/recordings/:id/audio` · PUT `/api/recordings-settings` | |
+| GET | `/api/announcements` · `/api/announcements/scripts` · `/api/announcements/:id/audio` | library · example scripts · WAV |
+| POST | `/api/announcements?title=&name=&source=` (audio body) · `/api/announcements/tts` `{title, text, voice, speaker, speed}` | add from audio · speak text |
+| PUT/DELETE | `/api/announcements/:id` `{title, description}` | |
+| POST | `/api/announcements/:id/play` `{node, mode, wait}` | `mode`: `local` \| `global` |
+| GET | `/api/tts` · POST `/api/tts/install` · POST/DELETE `/api/tts/voices/:id` · POST `/api/tts/preview` `{voice, speaker, speed, text}` | text to speech status · install · voices · a sample (WAV, not saved) |
+| CRUD | `/api/announceSchedules` · POST `/api/announceSchedules/:id/run` | announcement schedules · play now |
 | GET | `/api/calendar?days=7` | sessions over the next N days |
 | GET/PUT | `/api/widget` · GET `/api/widget/render` | public widget settings · preview |
 | GET | `/api/system` | update status, reboot needed, stale Asterisk libraries |

@@ -156,6 +156,9 @@ chown "$RUN_USER:$RUN_USER" "$REC_SPOOL"
 if ! command -v lame >/dev/null && [[ "${PACKAGED:-}" != 1 ]]; then # the package Depends on lame
   if ask "Install lame (MP3 encoder, needed for the net recorder) with apt-get?"; then apt-get install -y lame; else echo "Skipped. Recording needs it later: sudo apt-get install -y lame"; fi
 fi
+if ! command -v sox >/dev/null && [[ "${PACKAGED:-}" != 1 ]]; then # the package Depends on sox
+  if ask "Install sox (audio converter, needed for announcements) with apt-get?"; then apt-get install -y sox; else echo "Skipped. Announcements need it later: sudo apt-get install -y sox"; fi
+fi
 
 # ---------------------------------------------------------------- systemd
 say "Installing systemd service $SERVICE"

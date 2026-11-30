@@ -158,9 +158,19 @@ class NodeManager {
     return this._request({ action: 'beta-leave' });
   }
 
+  /** Installs ffmpeg (needed for video streams: YouTube, Facebook, ...) with apt. */
+  installFfmpeg() {
+    return this._request({ action: 'install-ffmpeg' });
+  }
+
   /** Programs an SA818 radio module (radio.moduleRequest has checked the values; the helper checks again). */
   programRadio(radio) {
     return this._request({ action: 'sa818', radio });
+  }
+
+  /** Installs ASL3's text to speech (Piper) for announcements. */
+  installTts() {
+    return this._request({ action: 'install-tts' });
   }
 
   /** What the helper last recorded (DATA_DIR/regmode.json), or null. */
@@ -236,8 +246,9 @@ class NodeManager {
     clearInterval(this.timer);
     // A restart takes a while (Asterisk comes back in ~10-30 s); adding a node is quick. The tunnel may
     // install WireGuard first, then waits up to ~1 minute for the server and the address check.
-    // Leaving beta may install the current release (a download plus the dashboard's reinstall).
-    const limit = (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : 120) * 1000;
+    // Leaving beta may install the current release; installing ffmpeg downloads ~50-100 MB of packages.
+    const limit =
+      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' ? 900 : 120) * 1000;
     this.timer = setInterval(() => {
       let res = null;
       try {

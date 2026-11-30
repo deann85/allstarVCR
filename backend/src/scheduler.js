@@ -14,6 +14,7 @@ const cron = require('node-cron');
 const { planFor, preStep, cronExpr, finalFireStamp, toMin } = require('./schedule-utils');
 const appSettings = require('./app-settings');
 const { ctStamp } = require('./time');
+const announceSchedule = require('./announce-schedule');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -25,6 +26,7 @@ class Scheduler extends EventEmitter {
     this.chain = Promise.resolve();
     this.maint = null;
     this.recorder = null; // set by server.js
+    this.announcer = null; // set by server.js (announcement library)
     // Spare nodes promised to someone who is linking them right now: node -> { owner, until }.
     // A link takes a moment to show up in the polled status, so without this two requests at the
     // same moment could both see a node as free and link two nets onto it.
@@ -58,6 +60,7 @@ class Scheduler extends EventEmitter {
       if (!s.recordOnly) this._arm(s);
       if (s.record) this._armRecording(s);
     }
+    for (const a of this.announceSchedules) if (a.enabled) this._armAnnounce(a);
     return { armed: this.tasks.length };
   }
 
@@ -118,6 +121,50 @@ class Scheduler extends EventEmitter {
         )
       );
     }
+  }
+
+  get announceSchedules() {
+    const d = this.store.data;
+    if (!Array.isArray(d.announceSchedules)) d.announceSchedules = [];
+    return d.announceSchedules;
+  }
+
+  _armAnnounce(a) {
+    if (!this.announcer) return;
+    for (const expr of announceSchedule.cronExprs(a)) {
+      if (!cron.validate(expr)) {
+        this.log({ scheduleId: a.id, label: a.label, action: 'announce', ok: false, message: `Invalid cron expression ${expr}` });
+        continue;
+      }
+      this.tasks.push(cron.schedule(expr, () => this.announce(a.id, 'cron').catch(() => {}), { timezone: this.cfg.timezone }));
+    }
+  }
+
+  /**
+   * Plays an announcement schedule's announcement. From a timer ('cron') it waits for a quiet
+   * channel first (and skips the play if the channel stays busy); 'manual' plays right away.
+   */
+  async announce(id, source = 'manual') {
+    const a = this.announceSchedules.find((x) => x.id === id);
+    if (!a) throw new Error('Schedule not found');
+    if (source === 'cron' && !a.enabled) return { ok: false, message: 'disabled' };
+    const node = a.localNode && this.control.nodes?.isLocal?.(a.localNode) ? String(a.localNode) : this.main;
+    const entry = { scheduleId: a.id, label: a.label, node, action: 'announce', mode: a.mode, source };
+    let r;
+    try {
+      r = await this.announcer.play(a.announcementId, node, { mode: a.mode, wait: source === 'cron' });
+    } catch (e) {
+      r = { ok: false, message: e.message };
+    }
+    this.log({ ...entry, action: r.skipped ? 'announce-skip' : 'announce', ok: r.ok, message: r.message });
+    if (source === 'cron' && a.oneTime && announceSchedule.lastPlayStamp(a) <= ctStamp(this.cfg.timezone)) {
+      a.enabled = false;
+      a.completedAt = new Date().toISOString();
+      this.store.save();
+      this.emit('changed', 'announceSchedules');
+      this.apply();
+    }
+    return r;
   }
 
   _stopTasks() {
@@ -372,6 +419,14 @@ class Scheduler extends EventEmitter {
         s.completedAt = new Date().toISOString();
         changed = true;
         this.log({ scheduleId: s.id, label: s.label, node: s.node, action: 'expired', ok: true, message: 'One-time schedule finished' });
+      }
+    }
+    for (const a of this.announceSchedules) {
+      if (a.oneTime && a.enabled && announceSchedule.lastPlayStamp(a) < now) {
+        a.enabled = false;
+        a.completedAt = new Date().toISOString();
+        changed = true;
+        this.log({ scheduleId: a.id, label: a.label, action: 'expired', ok: true, message: 'One-time announcement finished' });
       }
     }
     if (changed) {

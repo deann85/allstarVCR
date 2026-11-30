@@ -10,6 +10,8 @@
  *  3. Each frame is forwarded as a binary WebSocket message to every browser that is listening.
  *     One Asterisk call is shared by all listeners. It starts with the first listener and hangs up
  *     a few seconds after the last one leaves.
+ *  4. In-process consumers ("taps", e.g. live streaming to Broadcastify or YouTube, see streamer.js)
+ *     get the same frames and keep the call up just like a browser does.
  *
  * AudioSocket framing: 1 byte kind, 2 bytes payload length (big-endian), payload.
  *   0x00 hangup, 0x01 UUID (16 bytes), 0x10 audio (slin16 8 kHz), 0xff error.
@@ -81,6 +83,7 @@ class LiveListener extends EventEmitter {
     this.host = cfg.listen.host;
     this.cfgIdleSec = cfg.listen.idleHangupSec;
     this.clients = new Set();
+    this.taps = new Set(); // functions called with each audio frame (Buffer, slin16 8 kHz)
     this.state = 'idle'; // idle | starting | live | error
     this.error = null;
     this.callId = null; // id in the Local channel name
@@ -111,7 +114,28 @@ class LiveListener extends EventEmitter {
   }
 
   get info() {
-    return { node: this.node, state: this.state, error: this.error, listeners: this.clients.size, sampleRate: SAMPLE_RATE };
+    return { node: this.node, state: this.state, error: this.error, listeners: this.clients.size, taps: this.taps.size, sampleRate: SAMPLE_RATE };
+  }
+
+  /** Browsers plus taps: while anything wants audio, the call stays up (and is retried if it drops). */
+  get wanted() {
+    return this.clients.size + this.taps.size;
+  }
+
+  // ------------------------------------------------------------ taps (in-process consumers)
+
+  /** Calls fn(frame) for every audio frame until the returned function is called. */
+  addTap(fn) {
+    this.taps.add(fn);
+    clearTimeout(this.idleTimer);
+    if (this.state === 'idle' || this.state === 'error') this._start();
+    return () => {
+      if (!this.taps.delete(fn)) return;
+      if (!this.wanted) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = setTimeout(() => this._stop('no listeners'), this.idleHangupMs);
+      }
+    };
   }
 
   // ------------------------------------------------------------ browsers
@@ -130,7 +154,7 @@ class LiveListener extends EventEmitter {
   _removeClient(ws) {
     if (!this.clients.delete(ws)) return;
     this._broadcastInfo();
-    if (this.clients.size === 0) {
+    if (!this.wanted) {
       clearTimeout(this.idleTimer);
       this.idleTimer = setTimeout(() => this._stop('no listeners'), this.idleHangupMs);
     }
@@ -203,7 +227,7 @@ class LiveListener extends EventEmitter {
     } catch (e) {
       await this._hangup();
       this._setState('error', e.message);
-      if (this.clients.size) this.retryTimer = setTimeout(() => this._start(), 15000);
+      if (this.wanted) this.retryTimer = setTimeout(() => this._start(), 15000);
     }
   }
 
@@ -222,14 +246,14 @@ class LiveListener extends EventEmitter {
   }
 
   async _stop(reason) {
-    if (this.clients.size) return;
+    if (this.wanted) return;
     console.log(`[listen] stopping (${reason})`);
     clearTimeout(this.retryTimer);
     await this._hangup();
     this._setState('idle');
     // A browser may have (re)connected while the hangup was going out. It saw the old state and
     // didn't start a call, so start one now rather than leave it connected with no audio.
-    if (this.clients.size) this._start();
+    if (this.wanted) this._start();
   }
 
   // ------------------------------------------------------------ AudioSocket connection
@@ -260,6 +284,13 @@ class LiveListener extends EventEmitter {
           for (const ws of this.clients) {
             if (ws.readyState === 1 && ws.bufferedAmount < 64 * 1024) ws.send(f.payload, { binary: true });
           }
+          for (const tap of this.taps) {
+            try {
+              tap(f.payload);
+            } catch (e) {
+              console.warn(`[listen] tap: ${e.message}`);
+            }
+          }
         } else if (f.kind === KIND.HANGUP || f.kind === KIND.ERROR) {
           s.destroy();
         }
@@ -269,7 +300,7 @@ class LiveListener extends EventEmitter {
     s.on('close', () => {
       if (this.sock !== s) return;
       this.sock = null;
-      if (this.clients.size) {
+      if (this.wanted) {
         // Asterisk restarted or the call dropped while people were listening: reconnect.
         this.callId = null;
         this._setState('error', 'audio stream dropped; reconnecting');
@@ -301,6 +332,11 @@ class ListenerPool {
       this.byNode.set(node, l);
     }
     return l;
+  }
+
+  /** Every node's listener created so far. */
+  all() {
+    return [...this.byNode.values()];
   }
 
   /** Total browsers listening (any node). */

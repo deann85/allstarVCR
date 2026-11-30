@@ -30,10 +30,13 @@ const { Scheduler } = require('./src/scheduler');
 const qso1 = require('./src/qso1');
 const { Recorder } = require('./src/recorder');
 const { ListenerPool } = require('./src/listener');
+const { Streamer } = require('./src/streamer');
 const { Nodes } = require('./src/nodes');
 const { NodeManager } = require('./src/node-manager');
 const { ReleaseCheck } = require('./src/release-check');
 const { RadioSetup, moduleRequest } = require('./src/radio');
+const { Announcements, SCRIPTS } = require('./src/announcements');
+const announceSchedule = require('./src/announce-schedule');
 const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
 const { upcoming } = require('./src/occurrences');
@@ -57,8 +60,11 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
     widget: { ...widget.DEFAULTS },
   },
   recordings: [],
+  streams: [],
   favorites: [],
   schedules: [],
+  announcements: [],
+  announceSchedules: [],
   nets: [
     {
       id: crypto.randomUUID(),
@@ -104,8 +110,20 @@ if (!store.data.settings.app) {
 const prefs = () => appSettings.current(store.data.settings.app);
 const listeners = new ListenerPool({ ami, cfg, settings: prefs });
 const releases = new ReleaseCheck(cfg);
+// Live streaming (Broadcastify, Icecast, YouTube, ...): taps the same per-node audio as live listening.
+const streamer = new Streamer({
+  store,
+  cfg,
+  listeners,
+  station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
+  nodeStatus: (node) => control.statusOf(node),
+  localNodes: () => nodes.numbers(),
+});
 // Radio page: the SimpleUSB interface and an SA818 radio module.
 const radio = new RadioSetup({ ami, cfg, nodes, statusOf: (n) => control.statusOf(n) });
+// Announcement library (recorded, imported, text to speech), played by hand or by schedule.
+const announcer = new Announcements({ store, cfg, ami, statusOf: (n) => control.statusOf(n), isLocal: (n) => nodes.isLocal(n), prefs });
+scheduler.announcer = announcer;
 const nodeManager = new NodeManager({
   cfg,
   store,
@@ -118,6 +136,8 @@ const nodeManager = new NodeManager({
     broadcast('changed', 'nodes');
     // Joined or left beta testing: look for the matching version right away.
     if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
+    // ffmpeg may have just been installed: look again, and start video streams that were waiting.
+    if (nodeManager?.saved?.lastResult?.action === 'install-ffmpeg') streamer?.refreshTools().catch(() => {});
   },
   onSchedulesChanged: () => {
     store.save();
@@ -471,6 +491,96 @@ api.post('/radio/module', wrap((req) => {
   return radioHelper();
 }));
 
+// --- announcements
+const ttsView = () => {
+  const busy = nodeManager.info.busy;
+  const last = nodeManager.saved.lastResult;
+  return {
+    ...announcer.voices(),
+    helperInstalled: nodeManager.helperInstalled,
+    busy: busy?.action === 'install-tts' ? busy : null,
+    otherBusy: Boolean(busy && busy.action !== 'install-tts'),
+    lastResult: last?.action === 'install-tts' ? last : null,
+  };
+};
+api.get('/announcements', wrap(() => announcer.list));
+api.get('/announcements/scripts', wrap(() => SCRIPTS));
+// Audio from the browser (a microphone recording, or a file it already converted to WAV) or a file
+// as is (.ulaw, .gsm, ...). Title and file name come in the query string.
+api.post(
+  '/announcements',
+  express.raw({ type: () => true, limit: '40mb' }),
+  wrap(async (req) => {
+    const item = await announcer.addAudio(req.body, {
+      title: req.query.title,
+      description: req.query.description,
+      source: req.query.source === 'mic' ? 'mic' : 'upload',
+      name: String(req.query.name || ''),
+    });
+    broadcast('changed', 'announcements');
+    return item;
+  })
+);
+api.post('/announcements/tts', wrap(async (req) => {
+  const item = await announcer.tts(req.body || {});
+  broadcast('changed', 'announcements');
+  return item;
+}));
+api.put('/announcements/:id', wrap((req) => {
+  const a = announcer.update(req.params.id, req.body || {});
+  broadcast('changed', 'announcements');
+  return a;
+}));
+api.delete('/announcements/:id', wrap((req) => {
+  const a = announcer.remove(req.params.id);
+  broadcast('changed', 'announcements');
+  return a;
+}));
+api.get('/announcements/:id/audio', (req, res, next) => {
+  let a;
+  try {
+    a = announcer.find(req.params.id);
+  } catch (e) {
+    return next(e);
+  }
+  const file = announcer.filePath(a);
+  if (!fs.existsSync(file)) return next(new HttpError(404, 'Audio not available'));
+  if (req.query.download) res.attachment(`${(a.title || a.id).replace(/[^\w .-]+/g, '_').slice(0, 60)}.wav`);
+  res.sendFile(file, { acceptRanges: true });
+});
+// Test Play: right away (wait: false), or after the channel is quiet (wait: true).
+api.post('/announcements/:id/play', wrap(async (req) => {
+  const node = String(req.body?.node || cfg.localNode);
+  const r = await announcer.play(req.params.id, node, { mode: req.body?.mode === 'global' ? 'global' : 'local', wait: Boolean(req.body?.wait) });
+  const a = announcer.find(req.params.id);
+  scheduler.log({ label: a.title, node, action: r.skipped ? 'announce-skip' : 'announce', mode: req.body?.mode === 'global' ? 'global' : 'local', ok: r.ok, message: r.message, source: 'manual' });
+  return r;
+}));
+api.get('/tts', wrap(() => ttsView()));
+// Try a voice: a short sample, not saved to the library.
+api.post('/tts/preview', wrap(async (req, res) => {
+  const wav = await announcer.preview(req.body || {});
+  res.type('audio/wav').send(wav);
+}));
+api.post('/tts/install', wrap(() => {
+  nodeManager.installTts();
+  return ttsView();
+}));
+api.post('/tts/voices/:id', wrap((req) => {
+  announcer.installVoice(req.params.id);
+  return ttsView();
+}));
+// Which languages' voices are offered (so nobody scrolls past languages they don't speak).
+api.put('/tts/languages', wrap((req) => {
+  announcer.setLanguages(req.body?.languages);
+  return ttsView();
+}));
+api.delete('/tts/voices/:id', wrap((req) => {
+  announcer.removeVoice(req.params.id);
+  return ttsView();
+}));
+announcer.on('voices', () => broadcast('changed', 'tts'));
+
 // --- beta testing (a tester's code from ./beta-tester.sh on the update server)
 const betaView = () => {
   const busy = nodeManager.info.busy;
@@ -492,6 +602,28 @@ api.delete('/beta', wrap(() => {
   nodeManager.betaLeave();
   return betaView();
 }));
+
+// --- live streaming (Broadcastify, Icecast, YouTube, Facebook, Twitch, any RTMP server)
+api.get('/streams', wrap(() => streamer.list()));
+api.post('/streams', wrap((req) => streamer.create(req.body || {})));
+api.put('/streams/:id', wrap((req) => streamer.update(req.params.id, req.body || {})));
+api.delete('/streams/:id', wrap(async (req) => {
+  await streamer.remove(req.params.id);
+  return { ok: true };
+}));
+api.post('/streams/:id/on', wrap((req) => streamer.turnOn(req.params.id)));
+api.post('/streams/:id/off', wrap((req) => streamer.turnOff(req.params.id)));
+api.put('/streams/:id/image', express.raw({ type: ['image/png', 'image/jpeg'], limit: '6mb' }), wrap((req) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw Object.assign(new Error('Send a PNG or JPEG picture'), { status: 400 });
+  return streamer.setImage(req.params.id, req.body);
+}));
+api.delete('/streams/:id/image', wrap((req) => streamer.setImage(req.params.id, null)));
+// ffmpeg (video streams) is installed by the root helper on request: it's large, and only video needs it.
+api.post('/streams/install-ffmpeg', wrap(() => {
+  nodeManager.installFfmpeg();
+  return { ok: true, setup: nodeManager.info };
+}));
+api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTools() })));
 
 api.get('/lookup/:node', wrap(async (req) => {
   const node = v.node(req.params.node);
@@ -638,6 +770,15 @@ async function afterNetsChange() {
 
 crud('favorites', sanitizeFavorite, () => refreshFavStats());
 crud('schedules', sanitizeSchedule, () => scheduler.apply());
+crud(
+  'announceSchedules',
+  (b) => {
+    const s = announceSchedule.sanitize(b, { isLocal: (n) => nodes.isLocal(n), main: cfg.localNode, hasAnnouncement: (id) => store.data.announcements.some((a) => a.id === id) });
+    return { ...s, label: s.label || store.data.announcements.find((a) => a.id === s.announcementId).title };
+  },
+  () => scheduler.apply()
+);
+api.post('/announceSchedules/:id/run', wrap((req) => scheduler.announce(req.params.id, 'manual')));
 crud('nets', sanitizeNet, afterNetsChange, {
   // Editing an imported net keeps your version (it stops syncing); deleting one keeps it deleted.
   onUpdate: (prev, item) => {
@@ -1109,8 +1250,22 @@ async function refreshFavStats() {
 
 control.on('status', (s) => broadcast('status', s));
 scheduler.on('history', (h) => broadcast('history', h));
-scheduler.on('changed', () => broadcast('changed', 'schedules'));
+scheduler.on('changed', () => {
+  broadcast('changed', 'schedules');
+  broadcast('changed', 'announceSchedules');
+});
 recorder.on('changed', () => broadcast('changed', 'recordings'));
+// Stream status changes come in bursts (connect, live, retry): tell browsers at most every half second.
+let streamsTimer = null;
+const streamsChanged = () => {
+  if (streamsTimer) return;
+  streamsTimer = setTimeout(() => {
+    streamsTimer = null;
+    broadcast('changed', 'streams');
+  }, 500);
+};
+streamer.on('changed', streamsChanged);
+streamer.on('status', streamsChanged);
 let recovered = false;
 ami.on('ready', () => {
   if (recovered) return;
@@ -1125,6 +1280,7 @@ ami.start();
 control.start();
 listeners.listen();
 nodeManager.start();
+streamer.start().catch((e) => console.warn('[stream] start:', e.message));
 releases.start();
 scheduler.apply().then((r) => console.log(`[scheduler] ${r.armed} jobs armed`));
 refreshFavStats();
@@ -1182,6 +1338,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
   process.on(sig, () => {
     console.log(`[app] ${sig}, shutting down`);
     ami.stop?.();
+    streamer.close();
     listeners.close();
     nodeManager.stop();
     publicServer?.close();
