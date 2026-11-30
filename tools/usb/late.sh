@@ -154,8 +154,8 @@ echo "allstarVCR install finished: $(date)"
 }
 
 # ---- on the USB drive itself, when the Node Builder filled in its settings: erase them (passwords)
-# and switch an "install without asking" countdown off, so a PC that still boots from the drive
-# waits at its menu instead of installing again. Each spot is checked before it is written.
+# and point both menus' countdown at "Boot from this computer's disk", so a PC that still starts from
+# the drive (a headless one, say) boots the installed system. Each spot is checked before it is written.
 clean_drive() {
   set +x
   SET=$M/node-settings.txt
@@ -169,8 +169,17 @@ clean_drive() {
   [ -b "$dev" ] || { echo "drive: no block device for $media"; return 0; }
   at() { dd if=$dev bs=1 skip=$1 count=$2 2>/dev/null; }
   put() { printf '%s' "$2" | dd of=$dev bs=1 seek=$1 conv=notrunc 2>/dev/null; }
-  if [ -n "$go" ] && [ "$(at $go 14)" = "set timeout=10" ]; then put $go "set timeout=-1"; echo "drive: GRUB countdown off"; fi
-  if [ -n "$io" ] && [ "$(at $((io + 32)) 12)" = "timeout 0100" ]; then put $((io + 32)) "timeout 0000"; echo "drive: BIOS countdown off"; fi
+  # Both menus: 10-second countdown to "Boot from this computer's disk" (whatever they did before).
+  if [ -n "$go" ] && [ "$(at $go 13)" = "set default=0" ]; then
+    put $go "set default=1
+set timeout=10"
+    echo "drive: GRUB now boots the disk after 10 seconds"
+  fi
+  if [ -n "$io" ] && { [ "$(at $((io + 32)) 12)" = "timeout 0000" ] || [ "$(at $((io + 32)) 12)" = "timeout 0100" ]; }; then
+    put $((io + 32)) "timeout 0100
+ontimeout avcrdisk"
+    echo "drive: BIOS menu now boots the disk after 10 seconds"
+  fi
   if [ -n "$so" ] && [ $((so % 2048)) = 0 ] && [ "$(at $so 23)" = "#ALLSTARVCR-SETTINGS v1" ]; then
     dd if=/dev/zero of=$dev bs=2048 seek=$((so / 2048)) count=32 conv=notrunc 2>/dev/null && echo "drive: settings erased"
   fi

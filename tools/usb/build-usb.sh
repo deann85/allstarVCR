@@ -152,19 +152,26 @@ cd "$WORK"
 # Countdown spots: as built, both menus wait for a key forever. For an "install without asking" drive the
 # Node Builder changes these same-length texts on its copy of the image: the BIOS menu's "timeout 0000"
 # to "timeout 0100" (tenths of a second) and GRUB's "set timeout=-1" to "set timeout=10" (seconds).
-sed -e 's/^timeout 0$/# allstarvcr-autostart-isolinux\ntimeout 0000/' "$WORK/orig/isolinux.cfg" >"$S/isolinux/isolinux.cfg"
+# After installing, late.sh points them at "Boot from this computer's disk" instead ("ontimeout avcrdisk",
+# GRUB "set default=1"), so a drive left in the PC no longer stops it from starting.
+sed -e 's/^timeout 0$/# allstarvcr-autostart-isolinux\ntimeout 0000\nontimeout avcrinst/' "$WORK/orig/isolinux.cfg" >"$S/isolinux/isolinux.cfg"
 grep -q '^timeout 0000$' "$S/isolinux/isolinux.cfg" || die "could not add the BIOS countdown spot"
 # Debian's BIOS menu starts the speech-synthesis installer after 30 seconds without a key. On this
 # drive nothing starts by itself (the speech entry stays in the menu).
 sed -e '/^# timeout to speech/d' -e '/^timeout /d' -e '/^ontimeout /d' -e '/^menu autoboot /d' "$WORK/orig/spkgtk.cfg" >"$S/isolinux/spkgtk.cfg"
 grep -q '^timeout' "$S/isolinux/spkgtk.cfg" && die "could not remove the speech-install timeout"
+# "Boot from this computer's disk" (localboot -1: on to the next boot device): when the install has
+# finished, a drive left in the PC switches its countdown to this entry (late.sh).
 cat >"$S/isolinux/allstarvcr.cfg" <<EOF
-default allstarvcr
-label allstarvcr
+default avcrinst
+label avcrinst
 	menu label ^Install allstarVCR node (erases the disk)
 	menu default
 	kernel /install.amd/vmlinuz
 	append vga=788 initrd=/install.amd/initrd.gz $BOOTARGS --- quiet
+label avcrdisk
+	menu label Boot from this computer's ^disk
+	localboot -1
 EOF
 sed -e '/^default installgui/d' -e '/menu default/d' "$WORK/orig/gtk.cfg" >"$S/isolinux/gtk.cfg"
 sed -e 's/^menu title .*/menu title allstarVCR node installer (Debian 12)/' -e 's/^include gtk.cfg/include allstarvcr.cfg\ninclude gtk.cfg/' "$WORK/orig/menu.cfg" >"$S/isolinux/menu.cfg"
@@ -174,6 +181,9 @@ awk -v args="$BOOTARGS" '
     print "    set background_color=black"
     print "    linux    /install.amd/vmlinuz vga=788 " args " --- quiet"
     print "    initrd   /install.amd/initrd.gz"
+    print "}"
+    print "menuentry --hotkey=d \"Boot from this computer\047s disk\" {"
+    print "    exit"
     print "}"
     done = 1
   }

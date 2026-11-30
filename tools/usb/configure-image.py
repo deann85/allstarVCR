@@ -18,12 +18,13 @@ computer with no screen or keyboard; never leave such a drive plugged into anoth
 
 The image has three spots made for this (tools/usb/build-usb.sh), each occurring exactly once:
   - /allstarvcr/node-settings.txt: 64 KiB starting with "#allstarvcr-empty-settings-slot:<id>#"
-  - the BIOS menu's "timeout 0000" after "# allstarvcr-autostart-isolinux" (tenths of a second)
-  - GRUB's "set timeout=-1 # allstarvcr-autostart-grub" (seconds)
+  - the BIOS menu's "# allstarvcr-autostart-isolinux / timeout 0000 / ontimeout avcrinst"
+  - GRUB's "set default=0 / set timeout=-1 # allstarvcr-autostart-grub"
 They are overwritten in place with text of the same length, so nothing else in the image moves.
 The settings also record those three byte offsets (AVPC_*_OFFSET): at the end of the install the
-installer erases the settings on the drive and turns the countdown off again, so the drive holds no
-passwords afterwards and a PC that boots from it again doesn't reinstall by itself.
+installer erases the settings on the drive and points the countdown at "Boot from this computer's
+disk", so the drive holds no passwords afterwards and a PC that still starts from it boots the
+installed system instead of installing again.
 """
 import argparse
 import mmap
@@ -34,8 +35,10 @@ import sys
 SLOT_PREFIX = b"#allstarvcr-empty-settings-slot:"
 SLOT_SIZE = 65536
 HEADER = b"#ALLSTARVCR-SETTINGS v1\n"
-ISOLINUX = (b"# allstarvcr-autostart-isolinux\ntimeout 0000", b"# allstarvcr-autostart-isolinux\ntimeout 0100")
-GRUB = (b"set timeout=-1 # allstarvcr-autostart-grub", b"set timeout=10 # allstarvcr-autostart-grub")
+ISOLINUX = (b"# allstarvcr-autostart-isolinux\ntimeout 0000\nontimeout avcrinst",
+            b"# allstarvcr-autostart-isolinux\ntimeout 0100\nontimeout avcrinst")
+GRUB = (b"set default=0\nset timeout=-1 # allstarvcr-autostart-grub",
+        b"set default=0\nset timeout=10 # allstarvcr-autostart-grub")
 LINE = re.compile(r"^(FR|AV|AVPC)_[A-Z0-9_]+='([^']|'\\'')*'$")
 
 

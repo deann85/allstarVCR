@@ -185,11 +185,11 @@ function Test-NodeSettings($s) {
   return $e
 }
 
-# Builds the firstrun.sh text (LF line endings) from the template, the settings and the app payload.
-# $Tls (optional, from New-NodeTls): the node's https certificate and key, base64 so they survive quoting.
-function New-FirstRunScript($s, [string]$TemplatePath, [string]$PayloadPath, [string]$AmiSecret, $Tls = $null) {
+# The settings as KEY='value' lines (bash single quotes): the same lines go into a Pi card's
+# firstrun.sh and into a PC drive's settings slot. $Tls (optional, from New-NodeTls): the node's https
+# certificate and key, base64 so they survive quoting.
+function New-SettingsLines($s, [string]$AmiSecret, $Tls = $null) {
   $b64 = { param($t) if ($t) { [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($t)) } else { '' } }
-  $tpl = [IO.File]::ReadAllText($TemplatePath) -replace "`r`n", "`n"
   $psk = ''
   if ($s.UseWifi) { $psk = Get-WifiPsk $s.WifiSsid $s.WifiPassword }
   $vars = [ordered]@{
@@ -220,7 +220,13 @@ function New-FirstRunScript($s, [string]$TemplatePath, [string]$PayloadPath, [st
     AV_REG_IAX          = $(if (Test-Setting $s 'RegIax') { '1' } else { '' })
     AV_WG44_CONF        = $(if (Test-Setting $s 'UseWg44') { & $b64 (Get-Wg44Config $s.Wg44Config $s.Wg44Key) } else { '' })
   }
-  $lines = foreach ($k in $vars.Keys) { "$k=$(ConvertTo-ShQuote ([string]$vars[$k]))" }
+  return @(foreach ($k in $vars.Keys) { "$k=$(ConvertTo-ShQuote ([string]$vars[$k]))" })
+}
+
+# Builds the firstrun.sh text (LF line endings) from the template, the settings and the app payload.
+function New-FirstRunScript($s, [string]$TemplatePath, [string]$PayloadPath, [string]$AmiSecret, $Tls = $null) {
+  $tpl = [IO.File]::ReadAllText($TemplatePath) -replace "`r`n", "`n"
+  $lines = New-SettingsLines $s $AmiSecret $Tls
   $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($PayloadPath))
   $wrapped = ($b64 -split '(.{76})' | Where-Object { $_ }) -join "`n"
   $out = $tpl.Replace('#__SETTINGS__', ($lines -join "`n")).Replace('#__PAYLOAD__', $wrapped)
@@ -1443,9 +1449,56 @@ namespace AllstarVcr {
 }
 '@
 
+# PC installer drives: the image has a 64 KiB settings slot and two boot-menu countdown spots, each
+# occurring exactly once (tools/usb/build-usb.sh, tools/usb/configure-image.py). They are found in a
+# copy of the 1.2 GB image and overwritten with text of the same length, so nothing else moves.
+$Script:ImagePatchSource = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+namespace AllstarVcr {
+  public static class ImagePatch {
+    /// Offsets of up to max occurrences of needle in the file.
+    public static long[] Find(string path, byte[] needle, int max) {
+      List<long> found = new List<long>();
+      int n = needle.Length;
+      byte[] buf = new byte[8 * 1024 * 1024 + n];
+      using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20)) {
+        long basePos = 0; int keep = 0;
+        while (true) {
+          int got = fs.Read(buf, keep, buf.Length - keep);
+          int len = keep + got;
+          if (len < n) break;
+          for (int i = 0; i <= len - n; i++) {
+            if (buf[i] != needle[0]) continue;
+            int j = 1;
+            while (j < n && buf[i + j] == needle[j]) j++;
+            if (j == n) { found.Add(basePos + i); if (found.Count >= max) return found.ToArray(); }
+          }
+          if (got == 0) break;
+          keep = n - 1;
+          Buffer.BlockCopy(buf, len - keep, buf, 0, keep);
+          basePos += len - keep;
+        }
+      }
+      return found.ToArray();
+    }
+    public static void Write(string path, long offset, byte[] data) {
+      using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+        fs.Seek(offset, SeekOrigin.Begin);
+        fs.Write(data, 0, data.Length);
+        fs.Flush(true);
+      }
+    }
+  }
+}
+'@
+
 $worker = {
-  param($sync, $image, $imager, $firstrun, $device)
+  # $pc: $null for a Raspberry Pi card; for a PC drive @{ Lines = settings lines; Autostart = bool }.
+  param($sync, $image, $imager, $firstrun, $device, $pc)
   function Say($m) { $sync.Status = $m; [void]$sync.Log.Add($m) }
+  $copy = $null
   try {
     # 1. image: download (resumable cache) and verify SHA-256 while downloading
     if (-not $image.Local) {
@@ -1489,12 +1542,47 @@ $worker = {
       }
     }
 
-    # 2. write with Raspberry Pi Imager (CLI): image + our firstrun.sh, then Imager verifies and ejects
+    # 1b. PC drive: the settings go into a copy of the installer image (its settings slot), and for
+    # "install without asking" both boot menus get a 10-second countdown. Same-length text, in place.
+    $writeFile = $image.File
+    if ($pc) {
+      Say 'Adding your settings to a copy of the PC installer image...'
+      $copy = Join-Path $env:TEMP ("allstarvcr-pc-{0}.iso" -f ([guid]::NewGuid().ToString('N')))
+      Copy-Item -LiteralPath $image.File -Destination $copy -Force
+      $ascii = [Text.Encoding]::ASCII
+      $isoOld = "# allstarvcr-autostart-isolinux`ntimeout 0000`nontimeout avcrinst"
+      $grubOld = "set default=0`nset timeout=-1 # allstarvcr-autostart-grub"
+      $at = @{}
+      foreach ($spot in @(@('Slot', '#allstarvcr-empty-settings-slot:', 'settings slot'), @('Iso', $isoOld, 'BIOS menu countdown spot'), @('Grub', $grubOld, 'GRUB menu countdown spot'))) {
+        $hits = [AllstarVcr.ImagePatch]::Find($copy, $ascii.GetBytes($spot[1]), 2)
+        if ($hits.Count -ne 1) { throw "This image has no usable $($spot[2]) (found $($hits.Count)). Is it the allstarVCR PC installer, as downloaded?" }
+        $at[$spot[0]] = $hits[0]
+      }
+      $lines = @($pc.Lines) + @(
+        "AVPC_UNATTENDED='$(if ($pc.Autostart) { 1 } else { 0 })'",
+        "AVPC_SLOT_OFFSET='$($at.Slot)'", "AVPC_ISOLINUX_OFFSET='$($at.Iso)'", "AVPC_GRUB_OFFSET='$($at.Grub)'")
+      $bytes = [Text.Encoding]::UTF8.GetBytes("#ALLSTARVCR-SETTINGS v1`n" + ($lines -join "`n") + "`n#END`n")
+      if ($bytes.Length -gt 65536) { throw 'The settings are too long for the drive (64 KB).' }
+      $slot = [byte[]]::new(65536)
+      [Array]::Copy([byte[]](,10 * 65536), $slot, 65536)
+      [Array]::Copy($bytes, $slot, $bytes.Length)
+      [AllstarVcr.ImagePatch]::Write($copy, $at.Slot, $slot)
+      if ($pc.Autostart) {
+        [AllstarVcr.ImagePatch]::Write($copy, $at.Iso, $ascii.GetBytes("# allstarvcr-autostart-isolinux`ntimeout 0100`nontimeout avcrinst"))
+        [AllstarVcr.ImagePatch]::Write($copy, $at.Grub, $ascii.GetBytes("set default=0`nset timeout=10 # allstarvcr-autostart-grub"))
+      }
+      $writeFile = $copy
+      Say "Settings added$(if ($pc.Autostart) { ' (this drive installs WITHOUT asking)' } else { '' })."
+    }
+
+    # 2. write with Raspberry Pi Imager (CLI): image (+ our firstrun.sh for a Pi card), then Imager
+    # verifies and ejects
     $sync.Percent = 0
-    Say "Writing the card with Raspberry Pi Imager. This takes 5-15 minutes; don't remove the card."
+    $what = if ($pc) { 'USB drive' } else { 'card' }
+    Say "Writing the $what with Raspberry Pi Imager. This takes 5-15 minutes; don't remove the $what."
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $imager
-    $psi.Arguments = "--cli --first-run-script `"$firstrun`" `"$($image.File)`" $device"
+    $psi.Arguments = if ($pc) { "--cli `"$writeFile`" $device" } else { "--cli --first-run-script `"$firstrun`" `"$writeFile`" $device" }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -1516,9 +1604,9 @@ $worker = {
         for ($i = $rows.Count - 1; $i -ge 0; $i--) {
           $t = & $clean $rows[$i]
           if ($t -match '^(Writing|Verifying)\b.*?(\d{1,3})\s*%') {
-            $pc = [Math]::Min(100, [int]$Matches[2])
-            $sync.Percent = if ($Matches[1] -eq 'Verifying') { 75 + [int]($pc / 4) } else { [int]($pc * 3 / 4) }
-            $sync.Status = "$($Matches[1]) the card: $pc %"
+            $pct = [Math]::Min(100, [int]$Matches[2])
+            $sync.Percent = if ($Matches[1] -eq 'Verifying') { 75 + [int]($pct / 4) } else { [int]($pct * 3 / 4) }
+            $sync.Status = "$($Matches[1]) the $($what): $pct %"
             break
           }
         }
@@ -1540,12 +1628,14 @@ $worker = {
     if ($p.ExitCode -ne 0) { throw "Raspberry Pi Imager failed (exit code $($p.ExitCode)). See the log above." }
     $sync.Percent = 100
     $sync.Ok = $true
-    Say 'Card written and verified.'
+    Say "$(if ($pc) { 'USB drive' } else { 'Card' }) written and verified."
   } catch {
     $sync.Error = $_.Exception.Message
     [void]$sync.Log.Add("ERROR: $($_.Exception.Message)")
   } finally {
-    Remove-Item $firstrun -Force -ErrorAction SilentlyContinue   # it holds passwords
+    # Both hold passwords.
+    if ($firstrun) { Remove-Item -LiteralPath $firstrun -Force -ErrorAction SilentlyContinue }
+    if ($copy) { Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue }
     $sync.Done = $true
   }
 }
