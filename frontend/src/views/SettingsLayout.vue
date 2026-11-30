@@ -3,7 +3,7 @@
 const tabs = [
   { to: '/settings', label: 'General', exact: true },
   { to: '/settings/announcements', label: 'Announcements' },
-  { to: '/settings/streaming', label: 'Streaming' },
+  { to: '/settings/streaming', label: 'Streaming', beta: true },
   { to: '/settings/radio', label: 'Radio' },
 ];
 </script>
@@ -20,6 +20,7 @@ const tabs = [
         :exact-active-class="'navlink-active'"
       >
         {{ t.label }}
+        <span v-if="t.beta" class="badge ml-1 bg-amber-500/15 text-amber-300">beta</span>
       </router-link>
     </nav>
     <router-view />

@@ -40,6 +40,8 @@ watch(() => live.rev.streams, load);
 watch(() => live.rev.nodes, loadSetup);
 
 const nodes = computed(() => live.config?.nodes || []);
+// Destinations tried on a real node so far; the rest are marked "not tested yet" in the picker.
+const TESTED = new Set(['youtube']);
 const PRESET_ORDER = ['broadcastify', 'youtube', 'facebook', 'twitch', 'icecast', 'rtmp'];
 const HELP = {
   broadcastify:
@@ -168,11 +170,17 @@ async function removePicture(s) {
     <section class="panel p-4">
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
-          <h1 class="text-lg font-semibold text-zinc-100">Live streaming</h1>
+          <h1 class="text-lg font-semibold text-zinc-100">
+            Live streaming <span class="badge ml-1 align-middle bg-amber-500/15 text-amber-300">beta</span>
+          </h1>
           <p class="mt-1 max-w-3xl text-sm text-zinc-400">
             Send your node's audio live to Broadcastify, YouTube, Facebook, Twitch or any Icecast or RTMP server. Streams listen
             only: they hear what your node hears and can never key your transmitter. A stream that's on stays on, also after a
             restart, and reconnects by itself if the internet drops.
+          </p>
+          <p class="mt-2 max-w-3xl text-xs text-amber-300/90">
+            Beta: so far only YouTube has been tested on a real node. Broadcastify, Facebook, Twitch, Icecast and other RTMP
+            servers should work the same way but haven't been tried yet. If one gives you trouble, please let us know.
           </p>
         </div>
         <button class="btn btn-primary" @click="choosing = true">+ Add a stream</button>
@@ -262,7 +270,11 @@ async function removePicture(s) {
             startNew(p);
           "
         >
-          <div class="font-semibold text-zinc-100">{{ presetOf(p).label }}</div>
+          <div class="font-semibold text-zinc-100">
+            {{ presetOf(p).label }}
+            <span v-if="TESTED.has(p)" class="badge ml-1 bg-emerald-500/15 text-emerald-400">tested</span>
+            <span v-else class="badge ml-1 bg-zinc-500/15 text-zinc-400">not tested yet</span>
+          </div>
           <div class="text-xs text-zinc-500">{{ presetOf(p).kind === 'icecast' ? 'Audio stream' : 'Video stream (audio + picture)' }}</div>
         </button>
       </div>
