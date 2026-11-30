@@ -241,7 +241,7 @@ const BOOLS = [
         </div>
         <label class="mt-3 block text-xs text-zinc-400">
           Receive level <span class="font-mono text-zinc-200">{{ form.rxmixerset }}</span>
-          <input v-model.number="form.rxmixerset" type="range" min="0" :max="settings?.rxMax || 999" class="w-full accent-amber-500" @input="liveApply(['rxmixerset'])" />
+          <input v-model.number="form.rxmixerset" type="range" min="0" max="999" class="w-full accent-amber-500" @input="liveApply(['rxmixerset'])" />
         </label>
         <p class="mt-1 text-xs text-zinc-500">
           Key up a handheld on your node's frequency and talk normally. Adjust until the peaks sit in the green, around the 3 kHz mark. Is
@@ -254,7 +254,7 @@ const BOOLS = [
         <div class="panel-title">Transmit</div>
         <label class="block text-xs text-zinc-400">
           Transmit level <span class="font-mono text-zinc-200">{{ form.txmixaset }}</span>
-          <input v-model.number="form.txmixaset" type="range" min="0" :max="settings?.txMax || 999" class="w-full accent-amber-500" @input="liveApply(['txmixaset'])" />
+          <input v-model.number="form.txmixaset" type="range" min="0" max="999" class="w-full accent-amber-500" @input="liveApply(['txmixaset'])" />
         </label>
         <div class="mt-2 flex flex-wrap items-center gap-2">
           <button v-if="!toneConfirm" class="btn btn-xs" :disabled="!v.canTestTone || toneBusy || !v.hasUsb" @click="toneConfirm = true">

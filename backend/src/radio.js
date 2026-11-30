@@ -20,6 +20,9 @@ const path = require('path');
 const { execFile } = require('child_process');
 
 // Fields of "menu-support 0+4", in order.
+// The driver's settings line ("susb tune menu-support 0+4"). The last three are the sound chip's own
+// hardware mixer maximums (a CM119's microphone is about 35), NOT the range of the level settings:
+// rxmixerset / txmixaset / txmixbset are always 0-999 (the driver scales them to the hardware).
 const SETTINGS = ['txmixaset', 'txmixbset', 'echomode', 'rxboost', 'preemphasis', 'deemphasis', 'plfilter', 'invertptt', 'rxcdtype', 'rxsdtype', 'rxondelay', 'txoffdelay', 'rxmixerset', 'sidetoneMax', 'txMax', 'rxMax'];
 // What changes each setting (menu-support letter), and its range.
 const SETTERS = {
@@ -309,7 +312,7 @@ class RadioSetup {
 
   _mockSettings(node) {
     if (!this.mockState[node]) {
-      this.mockState[node] = { txmixaset: 500, txmixbset: 500, echomode: 0, rxboost: 0, preemphasis: 0, deemphasis: 0, plfilter: 0, invertptt: 0, rxcdtype: 3, rxsdtype: 0, rxondelay: 0, txoffdelay: 0, rxmixerset: 500, sidetoneMax: 0, txMax: 999, rxMax: 999 };
+      this.mockState[node] = { txmixaset: 500, txmixbset: 500, echomode: 0, rxboost: 0, preemphasis: 0, deemphasis: 0, plfilter: 0, invertptt: 0, rxcdtype: 3, rxsdtype: 0, rxondelay: 0, txoffdelay: 0, rxmixerset: 500, sidetoneMax: 0, txMax: 151, rxMax: 35 }; // hardware maximums as a CM119 reports them
     }
     return this.mockState[node];
   }
