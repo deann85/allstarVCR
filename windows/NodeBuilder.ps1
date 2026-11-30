@@ -1215,6 +1215,19 @@ $refreshBtn = New-Button 'Rescan drives'
 $refreshBtn.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 2)
 $tip.SetToolTip($refreshBtn, 'Look for SD cards again (it also happens by itself every few seconds).')
 $cardBox.Parent.Controls.Add($refreshBtn); $cardBox.Parent.Controls.SetChildIndex($refreshBtn, 2)
+# Backups: once a node is set up and working, save its whole card (one-to-one) to a file on this PC,
+# and write it back to a card later: same node, same settings, nothing to set up again.
+$backupRow = New-Object System.Windows.Forms.FlowLayoutPanel
+$backupRow.AutoSize = $true; $backupRow.WrapContents = $true
+$backupRow.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 2)
+$backupBtn = New-Button 'Back up this card to a file...'
+$backupBtn.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+$restoreBtn = New-Button 'Restore a backup to this card...'
+$restoreBtn.Margin = New-Object System.Windows.Forms.Padding(0)
+$tip.SetToolTip($backupBtn, 'After the node is set up and working: shut it down, put its card (or drive) in this PC, and save all of it to a file.')
+$tip.SetToolTip($restoreBtn, 'Write a saved backup back to a card or drive (same size or larger). Everything on it is replaced.')
+$backupRow.Controls.Add($backupBtn); $backupRow.Controls.Add($restoreBtn)
+$cardBox.Parent.Controls.Add($backupRow); $cardBox.Parent.Controls.SetChildIndex($backupRow, 3)
 $confirm = New-Check 'I understand that EVERYTHING on the selected card will be erased.'
 $confirm.ForeColor = $Pal.Red2
 [void](Add-Row '' '' $confirm)
@@ -1601,6 +1614,74 @@ namespace AllstarVcr {
 }
 '@
 
+# Card backups: reads a whole drive (\\.\PhysicalDriveN, sector-aligned 4 MB reads) into a file,
+# gzip-compressed if the name ends in .gz (empty space then costs almost nothing; Raspberry Pi Imager
+# writes .img.gz files back directly), with a SHA-256 of the raw image. Progress goes to $sync.
+$Script:CardBackupSource = @'
+using System;
+using System.Collections;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+namespace AllstarVcr {
+  public static class CardBackup {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    /// Returns the SHA-256 (hex) of the raw drive contents.
+    public static string Save(int disk, long size, string outPath, IDictionary sync) {
+      SafeFileHandle h = CreateFileW("\\\\.\\PhysicalDrive" + disk, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+      if (h.IsInvalid) throw new IOException("Could not open the drive for reading (Windows error " + Marshal.GetLastWin32Error() + ")");
+      byte[] buf = new byte[4 * 1024 * 1024];
+      long done = 0;
+      using (FileStream src = new FileStream(h, FileAccess.Read, 4096))
+      using (FileStream file = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+      using (Stream dst = outPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? (Stream)new GZipStream(file, CompressionLevel.Fastest) : file)
+      using (SHA256 sha = SHA256.Create()) {
+        DateTime start = DateTime.UtcNow;
+        while (done < size) {
+          int want = (int)Math.Min(buf.Length, size - done);
+          int n = src.Read(buf, 0, want);
+          if (n <= 0) break;
+          dst.Write(buf, 0, n);
+          sha.TransformBlock(buf, 0, n, null, 0);
+          done += n;
+          double secs = (DateTime.UtcNow - start).TotalSeconds;
+          sync["Percent"] = (int)(done * 100 / size);
+          sync["Status"] = string.Format("Backing up: {0:N0} of {1:N0} MB{2}", done / 1048576, size / 1048576,
+            secs > 5 ? string.Format(" ({0:N0} MB/s)", done / 1048576.0 / secs) : "");
+        }
+        sha.TransformFinalBlock(buf, 0, 0);
+        if (done < size) throw new IOException(string.Format("The drive stopped answering after {0:N0} MB of {1:N0} MB", done / 1048576, size / 1048576));
+        return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+      }
+    }
+  }
+}
+'@
+
+$backupWorker = {
+  param($sync, $disk, $size, $out)
+  try {
+    [void]$sync.Log.Add("Backing up disk $disk ($('{0:N1}' -f ($size / 1GB)) GB) to $out")
+    $hash = [AllstarVcr.CardBackup]::Save($disk, $size, $out, $sync)
+    $raw = [IO.Path]::GetFileName(($out -replace '\.gz$', ''))
+    # The checksum is of the raw card image (what "gzip -d" gives back), as sha256sum prints it.
+    [IO.File]::WriteAllText("$out.sha256", "$hash  $raw`n")
+    $sync.Result = $hash
+    $sync.Percent = 100
+    $sync.Ok = $true
+    [void]$sync.Log.Add("Backup saved. SHA-256 of the card image: $hash")
+  } catch {
+    $sync.Error = $_.Exception.Message
+    [void]$sync.Log.Add("ERROR: $($_.Exception.Message)")
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue   # a partial backup is no backup
+  } finally {
+    $sync.Done = $true
+  }
+}
+
 $worker = {
   # $pc: $null for a Raspberry Pi card; for a PC drive @{ Lines = settings lines; Autostart = bool }.
   param($sync, $image, $imager, $firstrun, $device, $pc)
@@ -1685,11 +1766,12 @@ $worker = {
     # 2. write with Raspberry Pi Imager (CLI): image (+ our firstrun.sh for a Pi card), then Imager
     # verifies and ejects
     $sync.Percent = 0
-    $what = if ($pc) { 'USB drive' } else { 'card' }
+    $what = if ($pc) { 'USB drive' } elseif (-not $firstrun) { 'backup' } else { 'card' }
     Say "Writing the $what with Raspberry Pi Imager. This takes 5-15 minutes; don't remove the $what."
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $imager
-    $psi.Arguments = if ($pc) { "--cli `"$writeFile`" $device" } else { "--cli --first-run-script `"$firstrun`" `"$writeFile`" $device" }
+    # No first-run script for a PC drive or when restoring a backup (it is put back exactly as it was).
+    $psi.Arguments = if ($firstrun) { "--cli --first-run-script `"$firstrun`" `"$writeFile`" $device" } else { "--cli `"$writeFile`" $device" }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -1764,8 +1846,24 @@ $timer.add_Tick({
       $Script:Job.PowerShell.EndInvoke($Script:Job.Handle) | Out-Null
       $Script:Job.PowerShell.Dispose()
       $writeBtn.Enabled = $true
+      $backupBtn.Enabled = $true; $restoreBtn.Enabled = $true
       $Script:Writing = $false
       $form.UseWaitCursor = $false
+      if ($Script:JobKind -eq 'backup') {
+        if ($sync.Ok) {
+          $len = 0; try { $len = (Get-Item -LiteralPath $Script:BackupFile).Length } catch { }
+          [void][System.Windows.Forms.MessageBox]::Show(
+            ("Backup saved:`n`n{0}`n({1:N0} MB)`n`nSHA-256 of the card image (also saved next to it):`n{2}`n`nTo put it back on a card: Restore a backup to this card. Raspberry Pi Imager and balenaEtcher can write it too." -f $Script:BackupFile, ($len / 1MB), $sync.Result),
+            'Backup saved', 'OK', 'Information')
+        } else { Show-Error "The backup was not made:`n`n$($sync.Error)" }
+        return
+      }
+      if ($Script:JobKind -eq 'restore') {
+        if ($sync.Ok) {
+          [void][System.Windows.Forms.MessageBox]::Show("The backup was written and verified. Put the card back in the node and power it on: it starts exactly as it was when the backup was made.", 'Backup restored', 'OK', 'Information')
+        } else { Show-Error "The backup was not written:`n`n$($sync.Error)" }
+        return
+      }
       if ($sync.Ok) {
         # Only now that the card is written: trust the node's certificate authority on this PC, and
         # save its public certificate for other devices.
@@ -1917,7 +2015,9 @@ $writeBtn.add_Click({
 
     $Script:Sync.Status = ''; $Script:Sync.Percent = 0; $Script:Sync.Done = $false; $Script:Sync.Ok = $false
     $Script:Sync.Error = ''; $Script:Sync.Log.Clear(); $Script:LogShown = 0; $logBox.Clear()
+    $Script:JobKind = 'write'
     $writeBtn.Enabled = $false
+    $backupBtn.Enabled = $false; $restoreBtn.Enabled = $false
     $Script:Writing = $true
     $form.UseWaitCursor = $true
     if (-not ('AllstarVcr.ConsoleText' -as [type])) {
@@ -1927,6 +2027,92 @@ $writeBtn.add_Click({
     [void]$ps.AddScript($worker).AddArgument($Script:Sync).AddArgument($Script:Image).AddArgument($Script:ImagerPath).AddArgument($firstrun).AddArgument($card.Device).AddArgument($pcJob)
     $Script:Job = @{ PowerShell = $ps; Handle = $ps.BeginInvoke() }
     $timer.Start()
+  })
+
+# ------------------------------------------------------------------ card backups
+# The drive picked in the list, checked again (a card can be swapped while the form is open), or $null.
+function Get-PickedDrive([string]$What) {
+  $sel = $cardBox.SelectedIndex
+  if (-not $Script:Cards.Count -or $sel -lt 0 -or $sel -ge $Script:Cards.Count) { Show-Error "Pick the card or drive to $What first (in the list above)."; return $null }
+  $card = $Script:Cards[$sel]
+  $now = $null
+  try { $now = Get-Disk -Number $card.Number -ErrorAction Stop } catch { }
+  if (-not $now -or [long]$now.Size -ne $card.Size) {
+    Update-Cards
+    Show-Error 'The selected drive is no longer there (or was swapped). The list has been rescanned: pick it again.'
+    return $null
+  }
+  return $card
+}
+
+function Start-BuilderJob([string]$Kind, [scriptblock]$Block, [object[]]$ArgList) {
+  $Script:JobKind = $Kind
+  $Script:Sync.Status = ''; $Script:Sync.Percent = 0; $Script:Sync.Done = $false; $Script:Sync.Ok = $false
+  $Script:Sync.Error = ''; $Script:Sync.Result = ''; $Script:Sync.Log.Clear(); $Script:LogShown = 0; $logBox.Clear()
+  $writeBtn.Enabled = $false; $backupBtn.Enabled = $false; $restoreBtn.Enabled = $false
+  $Script:Writing = $true
+  $form.UseWaitCursor = $true
+  $ps = [PowerShell]::Create()
+  [void]$ps.AddScript($Block)
+  foreach ($a in $ArgList) { [void]$ps.AddArgument($a) }
+  $Script:Job = @{ PowerShell = $ps; Handle = $ps.BeginInvoke() }
+  $timer.Start()
+}
+
+$backupBtn.add_Click({
+    if ($Script:Writing) { return }
+    $card = Get-PickedDrive 'back up'
+    if (-not $card) { return }
+    $dlg = New-Object System.Windows.Forms.SaveFileDialog
+    $dlg.Title = 'Save the card backup as'
+    $dlg.Filter = 'Compressed card image (*.img.gz)|*.img.gz|Card image, not compressed (*.img)|*.img'
+    $dlg.InitialDirectory = [Environment]::GetFolderPath('MyDocuments')
+    $name = ($hostBox.Text.Trim() -replace '[^A-Za-z0-9_-]', '')
+    $dlg.FileName = "allstarVCR-backup-$(if ($name) { "$name-" })$(Get-Date -Format 'yyyy-MM-dd').img.gz"
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $out = $dlg.FileName
+    $free = 0L
+    try { $free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($out))).AvailableFreeSpace } catch { }
+    if ($free -gt 0 -and $free -lt $card.Size) {
+      $answer = [System.Windows.Forms.MessageBox]::Show(
+        ("The drive is {0:N1} GB and there are {1:N1} GB free where the backup goes. A compressed backup is usually much smaller than the drive, but it may not fit.`n`nBack up anyway?" -f ($card.Size / 1GB), ($free / 1GB)),
+        'Disk space', 'YesNo', 'Warning', 'Button2')
+      if ($answer -ne 'Yes') { return }
+    }
+    if (-not ('AllstarVcr.CardBackup' -as [type])) {
+      try { Add-Type -TypeDefinition $Script:CardBackupSource -ErrorAction Stop }
+      catch { Show-Error "Could not start the backup: $($_.Exception.Message)"; return }
+    }
+    $Script:BackupFile = $out
+    Start-BuilderJob 'backup' $backupWorker @($Script:Sync, [int]$card.Number, [long]$card.Size, $out)
+  })
+
+$restoreBtn.add_Click({
+    if ($Script:Writing) { return }
+    if (-not $Script:ImagerPath) { Show-Error 'Raspberry Pi Imager 2.0+ is needed to write the backup. Install it, or use "Locate rpi-imager.exe".'; return }
+    $card = Get-PickedDrive 'restore the backup to'
+    if (-not $card) { return }
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = 'Pick the backup to write'
+    $dlg.Filter = 'Card backup (*.img.gz;*.img;*.img.xz;*.zip)|*.img.gz;*.img;*.img.xz;*.zip'
+    $dlg.InitialDirectory = [Environment]::GetFolderPath('MyDocuments')
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    if ($card.Risky) {
+      $answer = [System.Windows.Forms.MessageBox]::Show(
+        "STOP: this looks like a USB hard drive or SSD.`n`n$($card.Label)`n`n$($card.Why).`n`nWriting the backup will ERASE EVERYTHING on it. Write to it anyway?",
+        'Hard drive?', 'YesNo', 'Warning', 'Button2')
+      if ($answer -ne 'Yes') { return }
+    }
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+      "Erase this drive and write the backup to it?`n`n$($card.Label)`n`n$($dlg.FileName)`n`nEverything on the drive is replaced. It must be at least as large as the card the backup came from.",
+      'Restore a backup', 'YesNo', 'Warning', 'Button2')
+    if ($answer -ne 'Yes') { return }
+    if (-not ('AllstarVcr.ConsoleText' -as [type])) {
+      try { Add-Type -TypeDefinition $Script:ConsoleReaderSource -ErrorAction Stop } catch { }
+    }
+    $img = @{ Name = [IO.Path]::GetFileName($dlg.FileName); Url = $null; Sha256 = $null; Size = 0; File = $dlg.FileName; Local = $true }
+    # The normal writer, without a first-run script or settings: the card goes back exactly as it was saved.
+    Start-BuilderJob 'restore' $worker @($Script:Sync, $img, $Script:ImagerPath, $null, $card.Device, $null)
   })
 
 $form.add_Shown({
