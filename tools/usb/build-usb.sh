@@ -209,5 +209,18 @@ rm -f "$OUT"
 # Each spot the Node Builder patches must be in the image exactly once.
 python3 "$HERE/configure-image.py" --check "$OUT" || die "the settings slot or countdown spots are not usable"
 (cd "$WORK" && sha256sum "$(basename "$OUT")" >"$(basename "$OUT").sha256")
+# What the Windows Node Builder reads to download it (https://allstarvcr.com/download/pc-installer.json)
+python3 - "$OUT" "$avcr" >"$WORK/pc-installer.json" <<'PY'
+import hashlib, json, os, sys, time
+path, ver = sys.argv[1], sys.argv[2]
+h = hashlib.sha256()
+with open(path, "rb") as f:
+    for b in iter(lambda: f.read(1 << 20), b""):
+        h.update(b)
+name = os.path.basename(path)
+print(json.dumps({"name": f"allstarVCR PC installer {ver}", "version": ver,
+                  "url": f"https://allstarvcr.com/download/{name}", "sha256": h.hexdigest(),
+                  "size": os.path.getsize(path), "released": time.strftime("%Y-%m-%d")}, indent=2))
+PY
 say "done: $OUT ($(du -h "$OUT" | cut -f1)); allstarVCR $avcr, ASL3 $asl, Debian $DEB_VER"
 cat "$WORK/$(basename "$OUT").sha256"

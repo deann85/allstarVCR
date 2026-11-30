@@ -24,6 +24,29 @@ the first internal disk that isn't the USB drive (USB-attached disks are never c
 Updates afterwards come from the internet as on any node: Debian, AllStarLink
 (repo.allstarlink.org) and allstarVCR (apt.allstarvcr.com, nightly if left on).
 
+## Set up a node with no screen or keyboard (Windows Node Builder)
+
+The Windows **Node Builder** writes this drive too: choose **PC (USB drive)** under "What are you
+setting up?", fill in the same form as for a Raspberry Pi (call sign, node, logins, Wi-Fi, https,
+44Net Connect) and click **Write USB drive**. Your settings go onto the drive, so the PC sets up the
+node by itself at first boot (the same first-boot script as a Pi card) and the setup screen is skipped.
+
+**Install without asking** (with a second box to confirm, like Rufus) is for a PC with no screen or
+keyboard: the drive starts installing 10 seconds after the PC starts from it and erases its disk
+without the usual question. Never plug such a drive into another computer.
+
+When the install has finished, the installer erases the settings (passwords) from the drive and
+points the drive's boot menu at **Boot from this computer's disk** with a 10-second countdown, so a
+drive left in a headless PC that starts from USB first just hands over to the installed system.
+
+On Linux or macOS, `tools/usb/configure-image.py IN.iso OUT.iso --settings FILE [--autostart]` does
+the same to a copy of the image (FILE: the Node Builder's `KEY='value'` lines; see the script).
+
+How it works: the image has a 64 KiB settings slot (`/allstarvcr/node-settings.txt`, empty marker
+unique to each build) and two countdown spots in the boot menus, each occurring exactly once. The
+tools overwrite them in a copy with text of the same length, so nothing else in the image moves,
+and record their byte offsets in the settings for the installer's clean-up.
+
 ## Building the image
 
 ```
@@ -40,8 +63,10 @@ Runs without root on any Debian/Ubuntu machine with curl, gpg, apt-get, apt-ftpa
   confirms the disk), `late.sh` (installs the packages, sets up apt sources, NetworkManager and the
   first-boot setup) and a snapshot of this repository (the setup scripts: `deploy/pc-setup.sh`,
   `deploy/pi-firstboot.sh`, `deploy/pi-node-config.sh`);
-- adds **Install allstarVCR node** as the first boot-menu entry for BIOS and UEFI. Nothing starts by
-  itself: Debian's 30-second speech-synthesis timeout is removed on this drive.
+- adds **Install allstarVCR node** as the first boot-menu entry for BIOS and UEFI, and **Boot from
+  this computer's disk** as the second. Nothing starts by itself (unless the Node Builder made an
+  "install without asking" drive): Debian's 30-second speech-synthesis timeout is removed.
+- writes `pc-installer.json` (name, version, url, sha256, size) for the Node Builder's download.
 
 The allstarVCR version on the drive is the newest release on apt.allstarvcr.com at build time.
 
