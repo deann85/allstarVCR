@@ -21,6 +21,12 @@
 # It never edits /etc/asterisk. AMI setup is printed for you to do (see README, Step 1).
 set -euo pipefail
 
+# Enable a unit and start it now, or only enable it when systemd isn't running (a chroot, such as
+# the allstarVCR USB installer setting up a new system): it starts at the next boot.
+enable_now() {
+  if [[ -d /run/systemd/system ]]; then systemctl enable --now "$@"; else systemctl enable "$@"; fi
+}
+
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
 # Earlier versions installed as "asl-dashboard" in /opt/asl-dashboard. Upgrade that in place rather
@@ -190,7 +196,7 @@ say "Installing systemd service $SERVICE"
 sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@RUN_USER@|$RUN_USER|g" -e "s|@REC_SPOOL@|$REC_SPOOL|g" -e "s|@SERVICE@|$SERVICE|g" "$UNIT_TEMPLATE" \
   | grep -v '^#' >"/etc/systemd/system/$SERVICE.service"
 systemctl daemon-reload
-systemctl enable --now "$SERVICE"
+enable_now "$SERVICE"
 sleep 2
 systemctl --no-pager --lines=8 status "$SERVICE" || true
 
@@ -273,8 +279,8 @@ EOF
     >"/etc/systemd/system/$SERVICE-node.path"
 fi
 systemctl daemon-reload
-systemctl enable --now "$SERVICE-update.path" >/dev/null 2>&1
-[[ -f "/etc/systemd/system/$SERVICE-node.path" ]] && systemctl enable --now "$SERVICE-node.path" >/dev/null 2>&1
+enable_now "$SERVICE-update.path" >/dev/null 2>&1
+[[ -f "/etc/systemd/system/$SERVICE-node.path" ]] && enable_now "$SERVICE-node.path" >/dev/null 2>&1
 
 if [[ "$want_updates" != "yes" ]]; then
   systemctl disable --now "$SERVICE-update.timer" >/dev/null 2>&1 || true
@@ -342,7 +348,7 @@ Persistent=false
 WantedBy=timers.target
 EOF
   systemctl daemon-reload
-  systemctl enable --now apt-daily.timer apt-daily-upgrade.timer "$SERVICE-update.timer"
+  enable_now apt-daily.timer apt-daily-upgrade.timer "$SERVICE-update.timer"
   if [[ "${PACKAGED:-}" == 1 ]]; then
     echo "OS updates: Debian security fixes only, 04:00. allstarVCR updates: 04:30."
   else # (the dry run can't run while apt is installing us)

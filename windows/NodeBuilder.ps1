@@ -37,6 +37,12 @@ $Script:ManifestUrl = 'https://repo.allstarlink.org/images/pi/latest.json'
 $Script:ImagerUrl = 'https://www.raspberrypi.com/software/'
 $Script:PortalUrl = 'https://allstarlink.org/'
 $Script:NodeSettingsUrl = 'https://allstarlink.org/portal/nodes.php'   # needs a portal login first
+# The allstarVCR PC installer (USB drive for an old 64-bit PC): { name, version, url, sha256, size, released }
+$Script:PcManifestUrl = 'https://allstarvcr.com/download/pc-installer.json'
+# What is being made: a Raspberry Pi SD card, or a USB drive that installs a PC (Update-Target).
+$Script:Pc = $false
+$Script:Noun = 'SD card'
+$Script:MinDriveBytes = 7GB
 
 # =============================================================================================
 # Pure helpers (no GUI; covered by -SelfTest)
@@ -178,6 +184,11 @@ function Test-NodeSettings($s) {
   if (Test-Setting $s 'UseWg44') {
     try { [void](Get-Wg44Config $s.Wg44Config $s.Wg44Key) } catch { $e.Wg44Config = "44Net Connect: $($_.Exception.Message)" }
   }
+  $ip = 0
+  # Empty (older saved settings, other callers) means AllStarLink's standard 4569.
+  if ("$($s.IaxPort)" -and (-not [int]::TryParse("$($s.IaxPort)", [ref]$ip) -or $ip -lt 1024 -or $ip -gt 65535 -or $ip -in @(5038, 9090))) {
+    $e.IaxPort = 'AllStar port: 1024-65535 (4569 is the standard one), not 5038 or 9090'
+  }
   $p = 0
   if (-not [int]::TryParse("$($s.AppPort)", [ref]$p) -or $p -lt 1024 -or $p -gt 65535 -or $p -in @(4569, 5038, 9090)) {
     $e.AppPort = 'Dashboard port: 1024-65535, not 4569, 5038 or 9090 (used by Asterisk/Cockpit)'
@@ -185,11 +196,11 @@ function Test-NodeSettings($s) {
   return $e
 }
 
-# Builds the firstrun.sh text (LF line endings) from the template, the settings and the app payload.
-# $Tls (optional, from New-NodeTls): the node's https certificate and key, base64 so they survive quoting.
-function New-FirstRunScript($s, [string]$TemplatePath, [string]$PayloadPath, [string]$AmiSecret, $Tls = $null) {
+# The settings as KEY='value' lines (bash single quotes): the same lines go into a Pi card's
+# firstrun.sh and into a PC drive's settings slot. $Tls (optional, from New-NodeTls): the node's https
+# certificate and key, base64 so they survive quoting.
+function New-SettingsLines($s, [string]$AmiSecret, $Tls = $null) {
   $b64 = { param($t) if ($t) { [Convert]::ToBase64String([Text.Encoding]::ASCII.GetBytes($t)) } else { '' } }
-  $tpl = [IO.File]::ReadAllText($TemplatePath) -replace "`r`n", "`n"
   $psk = ''
   if ($s.UseWifi) { $psk = Get-WifiPsk $s.WifiSsid $s.WifiPassword }
   $vars = [ordered]@{
@@ -218,9 +229,16 @@ function New-FirstRunScript($s, [string]$TemplatePath, [string]$PayloadPath, [st
     AV_TLS_KEY          = $(if ($Tls) { & $b64 $Tls.KeyPem } else { '' })
     AV_TLS_CA           = $(if ($Tls) { & $b64 $Tls.CaPem } else { '' })
     AV_REG_IAX          = $(if (Test-Setting $s 'RegIax') { '1' } else { '' })
+    AV_IAX_PORT         = $(if ("$($s.IaxPort)" -and [int]$s.IaxPort -ne 4569) { "$([int]$s.IaxPort)" } else { '' })
     AV_WG44_CONF        = $(if (Test-Setting $s 'UseWg44') { & $b64 (Get-Wg44Config $s.Wg44Config $s.Wg44Key) } else { '' })
   }
-  $lines = foreach ($k in $vars.Keys) { "$k=$(ConvertTo-ShQuote ([string]$vars[$k]))" }
+  return @(foreach ($k in $vars.Keys) { "$k=$(ConvertTo-ShQuote ([string]$vars[$k]))" })
+}
+
+# Builds the firstrun.sh text (LF line endings) from the template, the settings and the app payload.
+function New-FirstRunScript($s, [string]$TemplatePath, [string]$PayloadPath, [string]$AmiSecret, $Tls = $null) {
+  $tpl = [IO.File]::ReadAllText($TemplatePath) -replace "`r`n", "`n"
+  $lines = New-SettingsLines $s $AmiSecret $Tls
   $b64 = [Convert]::ToBase64String([IO.File]::ReadAllBytes($PayloadPath))
   $wrapped = ($b64 -split '(.{76})' | Where-Object { $_ }) -join "`n"
   $out = $tpl.Replace('#__SETTINGS__', ($lines -join "`n")).Replace('#__PAYLOAD__', $wrapped)
@@ -714,7 +732,7 @@ function Get-CardDisks {
   try { $disks = @(Get-Disk -ErrorAction SilentlyContinue) } catch { $Script:DiskError = $_.Exception.Message; return @() }
   $disks = @($disks | Where-Object {
       $_.BusType -in @('USB', 'SD', 'MMC') -and -not $_.IsBoot -and -not $_.IsSystem -and
-      $_.Size -ge 7GB -and $_.Size -le 1TB
+      $_.Size -ge $Script:MinDriveBytes -and $_.Size -le 1TB
     } | Sort-Object Number)
   Get-HardDriveHints $disks
   @($disks | ForEach-Object {
@@ -845,7 +863,7 @@ $header.add_Paint({
     [System.Windows.Forms.TextRenderer]::DrawText($g, 'VCR', $Script:LogoFont, (New-Object System.Drawing.Point(((Px 44) + $w), (Px 15))), $Pal.Amber, $flags)
     $green = New-Object System.Drawing.SolidBrush($Pal.Green)
     $g.FillEllipse($green, (Px 26), (Px 54), (Px 7), (Px 7)); $green.Dispose()
-    [System.Windows.Forms.TextRenderer]::DrawText($g, "NODE BUILDER  $Script:Mid  FOR ALLSTARLINK 3 NODES ON RASPBERRY PI", $Script:KickerFont, (New-Object System.Drawing.Point((Px 42), (Px 51))), $Pal.Green, $flags)
+    [System.Windows.Forms.TextRenderer]::DrawText($g, "NODE BUILDER  $Script:Mid  ALLSTARLINK 3 NODES ON RASPBERRY PI OR PC", $Script:KickerFont, (New-Object System.Drawing.Point((Px 42), (Px 51))), $Pal.Green, $flags)
     if ($Script:Version) {
       $v = "v$Script:Version"
       $vw = [System.Windows.Forms.TextRenderer]::MeasureText($g, $v, $Script:KickerFont, [System.Drawing.Size]::Empty, $flags).Width
@@ -869,7 +887,7 @@ $bar.add_Paint({ param($s, $e) $p = New-Object System.Drawing.Pen($Pal.Line); $e
 $statusLabel = New-Object System.Windows.Forms.Label
 $statusLabel.Dock = 'Fill'; $statusLabel.AutoEllipsis = $true; $statusLabel.TextAlign = 'MiddleLeft'
 $statusLabel.ForeColor = $Pal.Muted; $statusLabel.Margin = New-Object System.Windows.Forms.Padding(0, 0, 24, 0)
-$statusLabel.Text = 'Fill in each section, pick the SD card, then click Write card.'
+$statusLabel.Text = 'Fill in each section, pick the SD card or USB drive, then click Write.'
 $bar.Controls.Add($statusLabel, 0, 0)
 # Progress: a thin amber bar (the Windows one can't be colored).
 $track = New-Object System.Windows.Forms.Panel
@@ -895,6 +913,7 @@ $form.Controls.Add($bar)
 # ------------------------------------------------------------------ section cards + rows
 $Script:Fields = @{}
 $Script:ErrLabels = @{}
+$Script:RowLabels = @{}
 $Script:Sections = New-Object System.Collections.ArrayList
 $Script:Card = $null
 $tip = New-Object System.Windows.Forms.ToolTip
@@ -990,6 +1009,7 @@ function Add-Row([string]$Key, [string]$Label, $Control, [string]$Help = '') {
   $err.ForeColor = $Pal.Red2; $err.AutoSize = $true; $err.Visible = $false
   $panel.Controls.Add($err)
   $Script:Card.Controls.Add($panel)
+  $Script:RowLabels[$panel] = $l
   if ($Key) { $Script:Fields[$Key] = $Control; $Script:ErrLabels[$Key] = $err }
   return $Control
 }
@@ -1028,6 +1048,19 @@ function Pref([string]$Name, $Default) {
   if ($prefs -and ($prefs.PSObject.Properties.Name -contains $Name) -and $null -ne $prefs.$Name) { return $prefs.$Name }
   return $Default
 }
+
+# ------------------------------------------------------------------ what is being made
+Add-Header 'What are you setting up?' ('A Raspberry Pi (this writes its SD card), or an old 64-bit PC, laptop or desktop: this writes a USB drive ' +
+  'that installs Debian 12, AllStarLink 3 and allstarVCR on it, erasing its disk.')
+$targetRow = New-Object System.Windows.Forms.FlowLayoutPanel
+$targetRow.AutoSize = $true; $targetRow.WrapContents = $false; $targetRow.FlowDirection = 'TopDown'
+$piRadio = New-Object System.Windows.Forms.RadioButton
+$piRadio.Text = 'Raspberry Pi (SD card)'; $piRadio.AutoSize = $true
+$pcRadio = New-Object System.Windows.Forms.RadioButton
+$pcRadio.Text = 'PC (USB drive): 64-bit, 2 GB memory, 8 GB disk or more'; $pcRadio.AutoSize = $true
+$pcRadio.Checked = ((Pref 'Target' 'pi') -eq 'pc'); $piRadio.Checked = -not $pcRadio.Checked
+$targetRow.Controls.Add($piRadio); $targetRow.Controls.Add($pcRadio)
+[void](Add-Row 'Target' 'Node hardware' $targetRow 'A PC needs a USB drive of 2 GB or more. Its whole internal disk is erased when it installs.')
 
 # ------------------------------------------------------------------ station
 Add-Header 'Your station' 'These set up the AllStarLink node itself, like "sudo asl-menu" would.'
@@ -1088,24 +1121,28 @@ $tzBox.DropDownStyle = 'DropDown'
 foreach ($z in $Script:TimeZones) { [void]$tzBox.Items.Add($z) }
 $tzBox.Text = Pref 'TimeZone' (Get-DefaultTimeZone)
 [void](Add-Row 'TimeZone' 'Time zone' $tzBox 'Schedules and every time on the dashboard use this zone.')
+[void](Add-Row 'IaxPort' 'AllStar port (UDP)' (New-Text ([string](Pref 'IaxPort' '4569')) -Width 80) (
+    'The UDP port other nodes connect to. Leave it at 4569 unless another node on the same internet connection already uses 4569 ' +
+    '(then use 4570, 4571, ...). Forward this UDP port on your router to the node.'))
 [void](Add-Row 'RegIax' '' (New-Check 'T-Mobile Home Internet, cellular or CGNAT (register over IAX)' ([bool](Pref 'RegIax' $false))) (
     'AllStarLink normally registers nodes over HTTP. On T-Mobile Home Internet and similar connections other nodes then cannot ' +
     'connect to yours; IAX registration keeps a connection open so they can. Can be changed later in the dashboard (Settings).'))
 
 # ------------------------------------------------------------------ Pi login
 Add-Header 'Raspberry Pi login' 'The card has no default user. You will use this for SSH and the Cockpit web console.'
+$loginCard = $Script:Card
 $hostBox = New-Text (Pref 'Hostname' '') -Width 220
 $Script:HostEdited = [bool](Pref 'Hostname' '')
 $hostBox.add_TextChanged({ if ($hostBox.Focused) { $Script:HostEdited = $true } })
 $Fields.NodeNumber.add_TextChanged({ if (-not $Script:HostEdited) { $hostBox.Text = "node$($Fields.NodeNumber.Text.Trim())" } })
 if (-not $hostBox.Text) { $hostBox.Text = "node$($Fields.NodeNumber.Text.Trim())" }
-[void](Add-Row 'Hostname' 'Hostname' $hostBox 'The Pi will be reachable as <hostname>.local on your network.')
+[void](Add-Row 'Hostname' 'Hostname' $hostBox 'The node will be reachable as <hostname>.local on your network.')
 [void](Add-Row 'User' 'Username' (New-Text (Pref 'User' 'asl') -Width 220))
 [void](Add-Row 'Password' 'Password' (New-Text '' -Secret -Width 220))
 [void](Add-Row 'Password2' 'Confirm password' (New-Text '' -Secret -Width 220))
 
 # ------------------------------------------------------------------ Wi-Fi
-Add-Header 'Wi-Fi' 'Leave "Use Wi-Fi" off if the Pi will be plugged into Ethernet.'
+Add-Header 'Wi-Fi' 'Leave "Use Wi-Fi" off if the node will be plugged into Ethernet (recommended for a PC).'
 $wifiOn = New-Check 'Use Wi-Fi' ([bool](Pref 'UseWifi' $true))
 [void](Add-Row 'UseWifi' '' $wifiOn)
 [void](Add-Row 'WifiSsid' 'Network name (SSID)' (New-Text (Pref 'WifiSsid' '') -Width 260))
@@ -1161,6 +1198,7 @@ $wgKey = New-Text '' -Secret -Width 380
 [System.Windows.Forms.Application]::DoEvents()   # keep the "Starting" window painted
 # ------------------------------------------------------------------ image + card
 Add-Header 'Write the card' 'Uses the official AllStarLink image and the official Raspberry Pi Imager.'
+$writeCard = $Script:Card
 $imgLabel = New-Object System.Windows.Forms.Label
 $imgLabel.AutoSize = $true; $imgLabel.MaximumSize = New-Object System.Drawing.Size(500, 0)
 $imgLabel.Text = 'Checking the latest AllStarLink image...'
@@ -1178,7 +1216,7 @@ $imagerLabel.Parent.Controls.Add($imagerBtn)
 
 $cardBox = New-Object System.Windows.Forms.ComboBox
 $cardBox.DropDownStyle = 'DropDownList'; $cardBox.Width = 470; $cardBox.DropDownWidth = 620
-[void](Add-Row 'Card' 'SD card' $cardBox 'Only removable USB/SD drives between 7 GB and 1 TB are listed. The list updates by itself when you insert or remove a card.')
+[void](Add-Row 'Card' 'SD card' $cardBox 'Only removable USB/SD drives up to 1 TB are listed. The list updates by itself when you insert or remove one.')
 $cardWarn = New-Object System.Windows.Forms.Label
 $cardWarn.AutoSize = $true; $cardWarn.MaximumSize = New-Object System.Drawing.Size(470, 0)
 $cardWarn.ForeColor = $Pal.Red2; $cardWarn.Visible = $false
@@ -1188,9 +1226,33 @@ $refreshBtn = New-Button 'Rescan drives'
 $refreshBtn.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 2)
 $tip.SetToolTip($refreshBtn, 'Look for SD cards again (it also happens by itself every few seconds).')
 $cardBox.Parent.Controls.Add($refreshBtn); $cardBox.Parent.Controls.SetChildIndex($refreshBtn, 2)
+# Backups: once a node is set up and working, save its whole card (one-to-one) to a file on this PC,
+# and write it back to a card later: same node, same settings, nothing to set up again.
+$backupRow = New-Object System.Windows.Forms.FlowLayoutPanel
+$backupRow.AutoSize = $true; $backupRow.WrapContents = $true
+$backupRow.Margin = New-Object System.Windows.Forms.Padding(0, 4, 0, 2)
+$backupBtn = New-Button 'Back up this card to a file...'
+$backupBtn.Margin = New-Object System.Windows.Forms.Padding(0, 0, 8, 0)
+$restoreBtn = New-Button 'Restore a backup to this card...'
+$restoreBtn.Margin = New-Object System.Windows.Forms.Padding(0)
+$tip.SetToolTip($backupBtn, 'After the node is set up and working: shut it down, put its card (or drive) in this PC, and save all of it to a file.')
+$tip.SetToolTip($restoreBtn, 'Write a saved backup back to a card or drive (same size or larger). Everything on it is replaced.')
+$backupRow.Controls.Add($backupBtn); $backupRow.Controls.Add($restoreBtn)
+$cardBox.Parent.Controls.Add($backupRow); $cardBox.Parent.Controls.SetChildIndex($backupRow, 3)
 $confirm = New-Check 'I understand that EVERYTHING on the selected card will be erased.'
 $confirm.ForeColor = $Pal.Red2
 [void](Add-Row '' '' $confirm)
+# PC drives only: install with no screen or keyboard. Like Rufus, a second box confirms the risk.
+$autoOn = New-Check 'Install without asking (for a PC with no screen or keyboard)'
+[void](Add-Row 'AutoInstall' '' $autoOn ('The drive starts installing 10 seconds after the PC starts from it, and erases the PC''s disk without a question. ' +
+    'When the install is done it erases your settings from the drive and boots the PC''s own disk from then on.'))
+$autoAck = New-Object System.Windows.Forms.CheckBox
+$autoAck.Text = 'I understand: ANY computer that starts from this drive has its whole disk ERASED, without asking, until the install has finished. I will only plug it into the node PC.'
+$autoAck.AutoSize = $false; $autoAck.Size = New-Object System.Drawing.Size(470, 54)
+$autoAck.CheckAlign = 'TopLeft'; $autoAck.TextAlign = 'TopLeft'; $autoAck.ForeColor = $Pal.Red2
+[void](Add-Row 'AutoAck' '' $autoAck)
+$autoOn.add_CheckedChanged({ $autoAck.Enabled = $autoOn.Checked; if (-not $autoOn.Checked) { $autoAck.Checked = $false } })
+$autoAck.Enabled = $false
 
 $logBox = New-Object System.Windows.Forms.TextBox
 $logBox.Multiline = $true; $logBox.ReadOnly = $true; $logBox.ScrollBars = 'Vertical'
@@ -1207,6 +1269,7 @@ function Set-Theme($Parent) {
         if ($c -eq $logBox) { $c.ForeColor = $Pal.Muted } else { $c.ForeColor = $Pal.Text }
       }
       'ComboBox' { $c.FlatStyle = 'Flat'; $c.BackColor = $Pal.Bg2; $c.ForeColor = $Pal.Text }
+      'RadioButton' { $c.FlatStyle = 'Flat'; $c.Cursor = 'Hand'; $c.ForeColor = $Pal.Text }
       'CheckBox' {
         $c.FlatStyle = 'Flat'
         $c.FlatAppearance.BorderColor = $Pal.Line2
@@ -1247,7 +1310,7 @@ $wgToggle = {
 $wgOn.add_CheckedChanged($wgToggle); & $wgToggle
 # A disabled button keeps the dark text on amber unreadable, so dim it instead.
 $writeBtn.add_EnabledChanged({
-    if ($writeBtn.Enabled) { $writeBtn.BackColor = $Pal.Amber; $writeBtn.Text = 'Write card' }
+    if ($writeBtn.Enabled) { $writeBtn.BackColor = $Pal.Amber; $writeBtn.Text = $(if ($Script:Pc) { 'Write USB drive' } else { 'Write card' }) }
     else { $writeBtn.BackColor = $Pal.Line2; $writeBtn.Text = 'Writing...' }
   })
 
@@ -1280,7 +1343,7 @@ $Script:Writing = $false
 function Update-CardWarning {
   $i = $cardBox.SelectedIndex
   if ($i -ge 0 -and $i -lt $Script:Cards.Count -and $Script:Cards[$i].Risky) {
-    $cardWarn.Text = "This looks like a USB hard drive or SSD, not an SD card ($($Script:Cards[$i].Why)). Writing erases the whole drive. Pick the Pi's SD card instead, unless you are sure."
+    $cardWarn.Text = "This looks like a USB hard drive or SSD, not $(if ($Script:Pc) { 'a USB stick' } else { 'an SD card' }) ($($Script:Cards[$i].Why)). Writing erases the whole drive. Pick the $Script:Noun instead, unless you are sure."
     $cardWarn.Visible = $true
   } else {
     $cardWarn.Visible = $false
@@ -1301,7 +1364,7 @@ function Update-Cards([switch]$Quiet) {
   $cardBox.Items.Clear()
   foreach ($c in $found) { [void]$cardBox.Items.Add($c.Label) }
   if (-not $found.Count) {
-    $msg = if ($Script:DiskError) { "(could not list the drives: $Script:DiskError)" } else { '(no SD card found yet: insert one and it will appear here)' }
+    $msg = if ($Script:DiskError) { "(could not list the drives: $Script:DiskError)" } else { "(no $Script:Noun found yet: insert one and it will appear here)" }
     [void]$cardBox.Items.Add($msg)
     $cardBox.SelectedIndex = 0
   } else {
@@ -1328,6 +1391,14 @@ $scanTimer.add_Tick({
 $form.add_Shown({ $scanTimer.Start() })
 $form.add_FormClosed({ $scanTimer.Stop() })
 
+# The image for each kind of node: the AllStarLink Pi image, or the allstarVCR PC installer.
+$Script:Images = @{ pi = $null; pc = $null }
+$Script:ImageText = @{ pi = 'Checking the latest AllStarLink image...'; pc = 'Checking the latest allstarVCR PC installer...' }
+function Update-ImageLabel {
+  $k = if ($Script:Pc) { 'pc' } else { 'pi' }
+  $Script:Image = $Script:Images[$k]
+  $imgLabel.Text = $Script:ImageText[$k]
+}
 function Load-Manifest {
   try {
     $m = Invoke-RestMethod -Uri $Script:ManifestUrl -UseBasicParsing -TimeoutSec 30
@@ -1337,21 +1408,85 @@ function Load-Manifest {
       throw "this image uses '$($os.init_format)' setup, which this version of the Node Builder does not support"
     }
     $file = Join-Path $Script:CacheDir ([IO.Path]::GetFileName(([Uri]$os.url).AbsolutePath))
-    $Script:Image = @{ Name = $os.name; Url = $os.url; Sha256 = $os.image_download_sha256.ToLower(); Size = [long]$os.image_download_size; File = $file; Local = $false }
+    $Script:Images.pi = @{ Name = $os.name; Url = $os.url; Sha256 = $os.image_download_sha256.ToLower(); Size = [long]$os.image_download_size; File = $file; Local = $false }
     $cached = if (Test-Path $file) { ' (already downloaded)' } else { (' ({0:N0} MB download)' -f ($os.image_download_size / 1MB)) }
-    $imgLabel.Text = "$($os.name), released $($os.release_date)$cached"
+    $Script:ImageText.pi = "$($os.name), released $($os.release_date)$cached"
   } catch {
-    $imgLabel.Text = "Could not get the image list from AllStarLink: $($_.Exception.Message)`nCheck the internet connection, or use an image file you downloaded from repo.allstarlink.org/images/pi."
+    $Script:ImageText.pi = "Could not get the image list from AllStarLink: $($_.Exception.Message)`nCheck the internet connection, or use an image file you downloaded from repo.allstarlink.org/images/pi."
   }
+  try {
+    $m = Invoke-RestMethod -Uri $Script:PcManifestUrl -UseBasicParsing -TimeoutSec 30
+    if (-not $m.url -or "$($m.sha256)" -notmatch '^[0-9a-fA-F]{64}$') { throw 'the list has no image' }
+    $file = Join-Path $Script:CacheDir ([IO.Path]::GetFileName(([Uri]$m.url).AbsolutePath))
+    $Script:Images.pc = @{ Name = $m.name; Url = $m.url; Sha256 = "$($m.sha256)".ToLower(); Size = [long]$m.size; File = $file; Local = $false }
+    $cached = if (Test-Path $file) { ' (already downloaded)' } else { (' ({0:N0} MB download)' -f ($m.size / 1MB)) }
+    $Script:ImageText.pc = "$($m.name), released $($m.released)$cached"
+  } catch {
+    $Script:ImageText.pc = "Could not get the allstarVCR PC installer: $($_.Exception.Message)`nCheck the internet connection, or use the .iso file downloaded from allstarvcr.com/install."
+  }
+  Update-ImageLabel
 }
 $imgFileBtn.add_Click({
     $dlg = New-Object System.Windows.Forms.OpenFileDialog
-    $dlg.Filter = 'AllStarLink Pi image (*.img.xz;*.img)|*.img.xz;*.img'
+    $dlg.Filter = if ($Script:Pc) { 'allstarVCR PC installer (*.iso)|*.iso' } else { 'AllStarLink Pi image (*.img.xz;*.img)|*.img.xz;*.img' }
     if ($dlg.ShowDialog() -eq 'OK') {
-      $Script:Image = @{ Name = [IO.Path]::GetFileName($dlg.FileName); Url = $null; Sha256 = $null; Size = 0; File = $dlg.FileName; Local = $true }
-      $imgLabel.Text = "$($dlg.FileName) (your file; Imager verifies the write)"
+      $k = if ($Script:Pc) { 'pc' } else { 'pi' }
+      $Script:Images[$k] = @{ Name = [IO.Path]::GetFileName($dlg.FileName); Url = $null; Sha256 = $null; Size = 0; File = $dlg.FileName; Local = $true }
+      $Script:ImageText[$k] = "$($dlg.FileName) (your file; Imager verifies the write)"
+      Update-ImageLabel
     }
   })
+
+# Switch between a Raspberry Pi card and a PC drive: texts, image, drive list, PC-only options.
+function Set-CardText($Card, [string]$Title, [string]$Sub) {
+  try {
+    $Card.Controls[0].Controls[1].Text = $Title.ToUpper()
+    if ($Card.Controls.Count -gt 1 -and $Card.Controls[1] -is [System.Windows.Forms.Label]) { $Card.Controls[1].Text = $Sub }
+  } catch { }
+}
+# A row made by Add-Row: its control's panel and that row's label. The label is the one Add-Row
+# recorded, not looked up by grid position: once a row is hidden the grid reflows, a position
+# lookup finds the wrong control, and every later row slips one cell (the Log box ended up squeezed
+# into the label column in Raspberry Pi mode).
+function Get-RowParts($Control) {
+  $panel = $Control.Parent
+  return @{ Panel = $panel; Label = $Script:RowLabels[$panel] }
+}
+function Set-RowVisible($Control, [bool]$Visible) {
+  $r = Get-RowParts $Control
+  $r.Panel.Visible = $Visible
+  if ($r.Label -and $r.Label -ne $r.Panel) { $r.Label.Visible = $Visible }
+}
+function Set-RowLabel($Control, [string]$Text) {
+  $r = Get-RowParts $Control
+  if ($r.Label -is [System.Windows.Forms.Label]) { $r.Label.Text = $Text }
+}
+function Update-Target {
+  $Script:Pc = $pcRadio.Checked
+  $Script:Noun = if ($Script:Pc) { 'USB drive' } else { 'SD card' }
+  $Script:MinDriveBytes = if ($Script:Pc) { 1.8GB } else { 7GB }
+  if ($Script:Pc) {
+    Set-CardText $loginCard 'PC login' 'The user for this PC: its screen, SSH and the Cockpit web console.'
+    Set-CardText $writeCard 'Write the USB drive' ('Uses the allstarVCR PC installer (Debian 12, AllStarLink 3 and allstarVCR, all on the drive) ' +
+      'and Raspberry Pi Imager to write it. Your settings go onto the drive; the installer erases them from it when it has finished.')
+    Set-RowLabel $imgLabel 'PC installer'
+    $confirm.Text = 'I understand that EVERYTHING on the selected USB drive will be erased.'
+  } else {
+    Set-CardText $loginCard 'Raspberry Pi login' 'The card has no default user. You will use this for SSH and the Cockpit web console.'
+    Set-CardText $writeCard 'Write the card' 'Uses the official AllStarLink image and the official Raspberry Pi Imager.'
+    Set-RowLabel $imgLabel 'AllStarLink image'
+    $confirm.Text = 'I understand that EVERYTHING on the selected card will be erased.'
+    $autoOn.Checked = $false
+  }
+  Set-RowLabel $cardBox $Script:Noun
+  Set-RowVisible $autoOn $Script:Pc
+  Set-RowVisible $autoAck $Script:Pc
+  if ($writeBtn.Enabled) { $writeBtn.Text = $(if ($Script:Pc) { 'Write USB drive' } else { 'Write card' }) }
+  Update-ImageLabel
+  Update-Cards
+  Resize-Sections
+}
+$pcRadio.add_CheckedChanged({ Update-Target })
 
 # ------------------------------------------------------------------ collect + validate
 function Get-FormSettings {
@@ -1368,7 +1503,8 @@ function Get-FormSettings {
     AutoUpdates = $Fields.AutoUpdates.Checked; Keymap = 'us'
     Https = [bool]($Script:TlsAvailable -and $Fields.Https.Checked)
     UseWg44 = $wgOn.Checked; Wg44Config = $wgConf.Text; Wg44Key = $wgKey.Text
-    RegIax = $Fields.RegIax.Checked
+    RegIax = $Fields.RegIax.Checked; IaxPort = $(if ($Fields.IaxPort.Text.Trim()) { $Fields.IaxPort.Text.Trim() } else { '4569' })
+    Target = $(if ($Script:Pc) { 'pc' } else { 'pi' })
   }
 }
 
@@ -1380,7 +1516,8 @@ function Show-FieldErrors($errs) {
 }
 
 function Save-Prefs($s) {
-  $keep = $s | Select-Object Callsign, NodeNumber, NodeType, Description, Location, TimeZone, Hostname, User, UseWifi, WifiSsid, WifiCountry, WifiHidden, DashUser, AppPort, AutoUpdates, Https, RegIax
+  # Never "install without asking": that is chosen again each time.
+  $keep = $s | Select-Object Callsign, NodeNumber, NodeType, Description, Location, TimeZone, Hostname, User, UseWifi, WifiSsid, WifiCountry, WifiHidden, DashUser, AppPort, AutoUpdates, Https, RegIax, IaxPort, Target
   $keep | ConvertTo-Json | Set-Content -Path $Script:PrefsFile -Encoding UTF8
 }
 
@@ -1443,9 +1580,124 @@ namespace AllstarVcr {
 }
 '@
 
+# PC installer drives: the image has a 64 KiB settings slot and two boot-menu countdown spots, each
+# occurring exactly once (tools/usb/build-usb.sh, tools/usb/configure-image.py). They are found in a
+# copy of the 1.2 GB image and overwritten with text of the same length, so nothing else moves.
+$Script:ImagePatchSource = @'
+using System;
+using System.Collections.Generic;
+using System.IO;
+namespace AllstarVcr {
+  public static class ImagePatch {
+    /// Offsets of up to max occurrences of needle in the file.
+    public static long[] Find(string path, byte[] needle, int max) {
+      List<long> found = new List<long>();
+      int n = needle.Length;
+      byte[] buf = new byte[8 * 1024 * 1024 + n];
+      using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.Read, 1 << 20)) {
+        long basePos = 0; int keep = 0;
+        while (true) {
+          int got = fs.Read(buf, keep, buf.Length - keep);
+          int len = keep + got;
+          if (len < n) break;
+          for (int i = 0; i <= len - n; i++) {
+            if (buf[i] != needle[0]) continue;
+            int j = 1;
+            while (j < n && buf[i + j] == needle[j]) j++;
+            if (j == n) { found.Add(basePos + i); if (found.Count >= max) return found.ToArray(); }
+          }
+          if (got == 0) break;
+          keep = n - 1;
+          Buffer.BlockCopy(buf, len - keep, buf, 0, keep);
+          basePos += len - keep;
+        }
+      }
+      return found.ToArray();
+    }
+    public static void Write(string path, long offset, byte[] data) {
+      using (FileStream fs = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None)) {
+        fs.Seek(offset, SeekOrigin.Begin);
+        fs.Write(data, 0, data.Length);
+        fs.Flush(true);
+      }
+    }
+  }
+}
+'@
+
+# Card backups: reads a whole drive (\\.\PhysicalDriveN, sector-aligned 4 MB reads) into a file,
+# gzip-compressed if the name ends in .gz (empty space then costs almost nothing; Raspberry Pi Imager
+# writes .img.gz files back directly), with a SHA-256 of the raw image. Progress goes to $sync.
+$Script:CardBackupSource = @'
+using System;
+using System.Collections;
+using System.IO;
+using System.IO.Compression;
+using System.Runtime.InteropServices;
+using System.Security.Cryptography;
+using Microsoft.Win32.SafeHandles;
+namespace AllstarVcr {
+  public static class CardBackup {
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)]
+    static extern SafeFileHandle CreateFileW(string name, uint access, uint share, IntPtr sa, uint disposition, uint flags, IntPtr template);
+    /// Returns the SHA-256 (hex) of the raw drive contents.
+    public static string Save(int disk, long size, string outPath, IDictionary sync) {
+      SafeFileHandle h = CreateFileW("\\\\.\\PhysicalDrive" + disk, 0x80000000, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+      if (h.IsInvalid) throw new IOException("Could not open the drive for reading (Windows error " + Marshal.GetLastWin32Error() + ")");
+      byte[] buf = new byte[4 * 1024 * 1024];
+      long done = 0;
+      using (FileStream src = new FileStream(h, FileAccess.Read, 4096))
+      using (FileStream file = new FileStream(outPath, FileMode.Create, FileAccess.Write, FileShare.None, 1 << 20))
+      using (Stream dst = outPath.EndsWith(".gz", StringComparison.OrdinalIgnoreCase) ? (Stream)new GZipStream(file, CompressionLevel.Fastest) : file)
+      using (SHA256 sha = SHA256.Create()) {
+        DateTime start = DateTime.UtcNow;
+        while (done < size) {
+          int want = (int)Math.Min(buf.Length, size - done);
+          int n = src.Read(buf, 0, want);
+          if (n <= 0) break;
+          dst.Write(buf, 0, n);
+          sha.TransformBlock(buf, 0, n, null, 0);
+          done += n;
+          double secs = (DateTime.UtcNow - start).TotalSeconds;
+          sync["Percent"] = (int)(done * 100 / size);
+          sync["Status"] = string.Format("Backing up: {0:N0} of {1:N0} MB{2}", done / 1048576, size / 1048576,
+            secs > 5 ? string.Format(" ({0:N0} MB/s)", done / 1048576.0 / secs) : "");
+        }
+        sha.TransformFinalBlock(buf, 0, 0);
+        if (done < size) throw new IOException(string.Format("The drive stopped answering after {0:N0} MB of {1:N0} MB", done / 1048576, size / 1048576));
+        return BitConverter.ToString(sha.Hash).Replace("-", "").ToLowerInvariant();
+      }
+    }
+  }
+}
+'@
+
+$backupWorker = {
+  param($sync, $disk, $size, $out)
+  try {
+    [void]$sync.Log.Add("Backing up disk $disk ($('{0:N1}' -f ($size / 1GB)) GB) to $out")
+    $hash = [AllstarVcr.CardBackup]::Save($disk, $size, $out, $sync)
+    $raw = [IO.Path]::GetFileName(($out -replace '\.gz$', ''))
+    # The checksum is of the raw card image (what "gzip -d" gives back), as sha256sum prints it.
+    [IO.File]::WriteAllText("$out.sha256", "$hash  $raw`n")
+    $sync.Result = $hash
+    $sync.Percent = 100
+    $sync.Ok = $true
+    [void]$sync.Log.Add("Backup saved. SHA-256 of the card image: $hash")
+  } catch {
+    $sync.Error = $_.Exception.Message
+    [void]$sync.Log.Add("ERROR: $($_.Exception.Message)")
+    Remove-Item -LiteralPath $out -Force -ErrorAction SilentlyContinue   # a partial backup is no backup
+  } finally {
+    $sync.Done = $true
+  }
+}
+
 $worker = {
-  param($sync, $image, $imager, $firstrun, $device)
+  # $pc: $null for a Raspberry Pi card; for a PC drive @{ Lines = settings lines; Autostart = bool }.
+  param($sync, $image, $imager, $firstrun, $device, $pc)
   function Say($m) { $sync.Status = $m; [void]$sync.Log.Add($m) }
+  $copy = $null
   try {
     # 1. image: download (resumable cache) and verify SHA-256 while downloading
     if (-not $image.Local) {
@@ -1461,27 +1713,53 @@ $worker = {
       if (-not $ok) {
         Say "Downloading $($image.Name)..."
         $tmp = "$($image.File).part"
-        $req = [Net.HttpWebRequest]::Create($image.Url)
-        $req.UserAgent = 'allstarVCR-NodeBuilder'
-        $resp = $req.GetResponse()
-        $total = $resp.ContentLength
-        $in = $resp.GetResponseStream()
+        # A connection that ends early (a proxy or Wi-Fi hiccup) is resumed where it stopped with an
+        # HTTP Range request, up to 5 times, hashing as the bytes arrive; a short file is never
+        # reported as "damaged".
         $out = [IO.File]::Create($tmp)
         $sha = [System.Security.Cryptography.SHA256]::Create()
         $buf = New-Object byte[] (1MB)
-        $done = 0L
+        $done = 0L; $total = -1L; $tries = 0; $err = $null
         try {
-          while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
-            $out.Write($buf, 0, $n)
-            [void]$sha.TransformBlock($buf, 0, $n, $null, 0)
-            $done += $n
-            if ($total -gt 0) {
-              $sync.Percent = [int](100 * $done / $total)
-              $sync.Status = ('Downloading image: {0:N0} of {1:N0} MB' -f ($done / 1MB), ($total / 1MB))
+          while ($true) {
+            $req = [Net.HttpWebRequest]::Create($image.Url)
+            $req.UserAgent = 'allstarVCR-NodeBuilder'
+            $req.ReadWriteTimeout = 120000
+            if ($done -gt 0) { $req.AddRange([long]$done) }
+            $resp = $null; $in = $null
+            try {
+              $resp = $req.GetResponse()
+              if ($done -gt 0 -and [int]$resp.StatusCode -ne 206) { throw 'the server would not resume the download' }
+              if ($total -lt 0) { $total = $resp.ContentLength }
+              $in = $resp.GetResponseStream()
+              while (($n = $in.Read($buf, 0, $buf.Length)) -gt 0) {
+                $out.Write($buf, 0, $n)
+                [void]$sha.TransformBlock($buf, 0, $n, $null, 0)
+                $done += $n
+                if ($total -gt 0) {
+                  $sync.Percent = [int](100 * $done / $total)
+                  $sync.Status = ('Downloading image: {0:N0} of {1:N0} MB' -f ($done / 1MB), ($total / 1MB))
+                }
+              }
+            } catch {
+              if ($_.Exception.Message -like '*would not resume*') { throw }
+              $err = $_.Exception.Message
+            } finally {
+              if ($in) { $in.Close() }
+              if ($resp) { $resp.Close() }
             }
+            # No answer at all (offline, server down): report that, as before.
+            if ($total -lt 0 -and $err) { throw "Could not download the image: $err" }
+            if ($total -le 0 -or $done -ge $total) { break }
+            $tries++
+            if ($tries -gt 5) { throw ('The download kept stopping early ({0:N0} of {1:N0} MB). Check the internet connection and try again; it continues where it stopped.' -f ($done / 1MB), ($total / 1MB)) }
+            Say ('The download stopped at {0:N0} of {1:N0} MB{2}; continuing where it stopped...' -f ($done / 1MB), ($total / 1MB), $(if ($err) { " ($err)" } else { '' }))
+            $err = $null
+            Start-Sleep -Seconds ([Math]::Min(30, 3 * $tries))
           }
           [void]$sha.TransformFinalBlock($buf, 0, 0)
-        } finally { $out.Close(); $in.Close(); $resp.Close() }
+        } finally { $out.Close() }
+        if ($total -gt 0 -and $done -ne $total) { Remove-Item $tmp -Force; throw ('The download is incomplete ({0:N0} of {1:N0} bytes). Please try again.' -f $done, $total) }
         $h = ($sha.Hash | ForEach-Object { $_.ToString('x2') }) -join ''
         if ($h -ne $image.Sha256) { Remove-Item $tmp -Force; throw "The download is damaged (SHA-256 mismatch). Please try again." }
         Move-Item $tmp $image.File -Force
@@ -1489,12 +1767,48 @@ $worker = {
       }
     }
 
-    # 2. write with Raspberry Pi Imager (CLI): image + our firstrun.sh, then Imager verifies and ejects
+    # 1b. PC drive: the settings go into a copy of the installer image (its settings slot), and for
+    # "install without asking" both boot menus get a 10-second countdown. Same-length text, in place.
+    $writeFile = $image.File
+    if ($pc) {
+      Say 'Adding your settings to a copy of the PC installer image...'
+      $copy = Join-Path $env:TEMP ("allstarvcr-pc-{0}.iso" -f ([guid]::NewGuid().ToString('N')))
+      Copy-Item -LiteralPath $image.File -Destination $copy -Force
+      $ascii = [Text.Encoding]::ASCII
+      $isoOld = "# allstarvcr-autostart-isolinux`ntimeout 0000`nontimeout avcrinst"
+      $grubOld = "set default=0`nset timeout=-1 # allstarvcr-autostart-grub"
+      $at = @{}
+      foreach ($spot in @(@('Slot', '#allstarvcr-empty-settings-slot:', 'settings slot'), @('Iso', $isoOld, 'BIOS menu countdown spot'), @('Grub', $grubOld, 'GRUB menu countdown spot'))) {
+        $hits = [AllstarVcr.ImagePatch]::Find($copy, $ascii.GetBytes($spot[1]), 2)
+        if ($hits.Count -ne 1) { throw "This image has no usable $($spot[2]) (found $($hits.Count)). Is it the allstarVCR PC installer, as downloaded?" }
+        $at[$spot[0]] = $hits[0]
+      }
+      $lines = @($pc.Lines) + @(
+        "AVPC_UNATTENDED='$(if ($pc.Autostart) { 1 } else { 0 })'",
+        "AVPC_SLOT_OFFSET='$($at.Slot)'", "AVPC_ISOLINUX_OFFSET='$($at.Iso)'", "AVPC_GRUB_OFFSET='$($at.Grub)'")
+      $bytes = [Text.Encoding]::UTF8.GetBytes("#ALLSTARVCR-SETTINGS v1`n" + ($lines -join "`n") + "`n#END`n")
+      if ($bytes.Length -gt 65536) { throw 'The settings are too long for the drive (64 KB).' }
+      $slot = [byte[]]::new(65536)
+      [Array]::Copy([byte[]](,10 * 65536), $slot, 65536)
+      [Array]::Copy($bytes, $slot, $bytes.Length)
+      [AllstarVcr.ImagePatch]::Write($copy, $at.Slot, $slot)
+      if ($pc.Autostart) {
+        [AllstarVcr.ImagePatch]::Write($copy, $at.Iso, $ascii.GetBytes("# allstarvcr-autostart-isolinux`ntimeout 0100`nontimeout avcrinst"))
+        [AllstarVcr.ImagePatch]::Write($copy, $at.Grub, $ascii.GetBytes("set default=0`nset timeout=10 # allstarvcr-autostart-grub"))
+      }
+      $writeFile = $copy
+      Say "Settings added$(if ($pc.Autostart) { ' (this drive installs WITHOUT asking)' } else { '' })."
+    }
+
+    # 2. write with Raspberry Pi Imager (CLI): image (+ our firstrun.sh for a Pi card), then Imager
+    # verifies and ejects
     $sync.Percent = 0
-    Say "Writing the card with Raspberry Pi Imager. This takes 5-15 minutes; don't remove the card."
+    $what = if ($pc) { 'USB drive' } elseif (-not $firstrun) { 'backup' } else { 'card' }
+    Say "Writing the $what with Raspberry Pi Imager. This takes 5-15 minutes; don't remove the $what."
     $psi = New-Object Diagnostics.ProcessStartInfo
     $psi.FileName = $imager
-    $psi.Arguments = "--cli --first-run-script `"$firstrun`" `"$($image.File)`" $device"
+    # No first-run script for a PC drive or when restoring a backup (it is put back exactly as it was).
+    $psi.Arguments = if ($firstrun) { "--cli --first-run-script `"$firstrun`" `"$writeFile`" $device" } else { "--cli `"$writeFile`" $device" }
     $psi.UseShellExecute = $false
     $psi.RedirectStandardOutput = $true
     $psi.RedirectStandardError = $true
@@ -1516,9 +1830,9 @@ $worker = {
         for ($i = $rows.Count - 1; $i -ge 0; $i--) {
           $t = & $clean $rows[$i]
           if ($t -match '^(Writing|Verifying)\b.*?(\d{1,3})\s*%') {
-            $pc = [Math]::Min(100, [int]$Matches[2])
-            $sync.Percent = if ($Matches[1] -eq 'Verifying') { 75 + [int]($pc / 4) } else { [int]($pc * 3 / 4) }
-            $sync.Status = "$($Matches[1]) the card: $pc %"
+            $pct = [Math]::Min(100, [int]$Matches[2])
+            $sync.Percent = if ($Matches[1] -eq 'Verifying') { 75 + [int]($pct / 4) } else { [int]($pct * 3 / 4) }
+            $sync.Status = "$($Matches[1]) the $($what): $pct %"
             break
           }
         }
@@ -1540,12 +1854,14 @@ $worker = {
     if ($p.ExitCode -ne 0) { throw "Raspberry Pi Imager failed (exit code $($p.ExitCode)). See the log above." }
     $sync.Percent = 100
     $sync.Ok = $true
-    Say 'Card written and verified.'
+    Say "$(if ($pc) { 'USB drive' } else { 'Card' }) written and verified."
   } catch {
     $sync.Error = $_.Exception.Message
     [void]$sync.Log.Add("ERROR: $($_.Exception.Message)")
   } finally {
-    Remove-Item $firstrun -Force -ErrorAction SilentlyContinue   # it holds passwords
+    # Both hold passwords.
+    if ($firstrun) { Remove-Item -LiteralPath $firstrun -Force -ErrorAction SilentlyContinue }
+    if ($copy) { Remove-Item -LiteralPath $copy -Force -ErrorAction SilentlyContinue }
     $sync.Done = $true
   }
 }
@@ -1567,8 +1883,24 @@ $timer.add_Tick({
       $Script:Job.PowerShell.EndInvoke($Script:Job.Handle) | Out-Null
       $Script:Job.PowerShell.Dispose()
       $writeBtn.Enabled = $true
+      $backupBtn.Enabled = $true; $restoreBtn.Enabled = $true
       $Script:Writing = $false
       $form.UseWaitCursor = $false
+      if ($Script:JobKind -eq 'backup') {
+        if ($sync.Ok) {
+          $len = 0; try { $len = (Get-Item -LiteralPath $Script:BackupFile).Length } catch { }
+          [void][System.Windows.Forms.MessageBox]::Show(
+            ("Backup saved:`n`n{0}`n({1:N0} MB)`n`nSHA-256 of the card image (also saved next to it):`n{2}`n`nTo put it back on a card: Restore a backup to this card. Raspberry Pi Imager and balenaEtcher can write it too." -f $Script:BackupFile, ($len / 1MB), $sync.Result),
+            'Backup saved', 'OK', 'Information')
+        } else { Show-Error "The backup was not made:`n`n$($sync.Error)" }
+        return
+      }
+      if ($Script:JobKind -eq 'restore') {
+        if ($sync.Ok) {
+          [void][System.Windows.Forms.MessageBox]::Show("The backup was written and verified. Put the card back in the node and power it on: it starts exactly as it was when the backup was made.", 'Backup restored', 'OK', 'Information')
+        } else { Show-Error "The backup was not written:`n`n$($sync.Error)" }
+        return
+      }
       if ($sync.Ok) {
         # Only now that the card is written: trust the node's certificate authority on this PC, and
         # save its public certificate for other devices.
@@ -1591,6 +1923,7 @@ $timer.add_Tick({
 function Show-Done {
   $s = Get-FormSettings
   $h = $s.Hostname
+  if ($Script:Pc) { return (Show-DonePc $s) }
   $info = @"
 allstarVCR node card for $($s.Callsign), node $($s.NodeNumber)
 Written $(Get-Date -Format 'yyyy-MM-dd HH:mm')
@@ -1603,6 +1936,7 @@ Written $(Get-Date -Format 'yyyy-MM-dd HH:mm')
      Cockpit:    https://$h.local:9090        (login: $($s.User)$(if (-not $Script:Tls) { '; accept the certificate warning' }))
      Allmon3:    http://$h.local/allmon3/
    If .local names don't work on your network, find the Pi's IP address in your router.
+   On your router, forward UDP port $($s.IaxPort) to the Pi so other nodes can connect to it.
 
 $(if ($s.UseWg44) { "44Net Connect: the Pi sets up its tunnel at first boot. Its 44.x address is in the progress log`n   and the dashboard (Settings > 44Net Connect). Nodes on the internet connect to it there.`n`n" })Pi login (SSH / Cockpit): $($s.User)
 Progress log on the Pi:   sudo cat /var/log/allstarvcr-firstboot.log
@@ -1625,35 +1959,78 @@ Passwords are not stored in this file.
   [void][System.Windows.Forms.MessageBox]::Show($msg, 'Card ready', 'OK', 'Information')
 }
 
+function Show-DonePc($s) {
+  $h = $s.Hostname
+  $proto = if ($Script:Tls) { 'https' } else { 'http' }
+  $auto = [bool]$autoOn.Checked
+  $info = @"
+allstarVCR PC installer drive for $($s.Callsign), node $($s.NodeNumber)
+Written $(Get-Date -Format 'yyyy-MM-dd HH:mm')$(if ($auto) { "`n`nTHIS DRIVE INSTALLS WITHOUT ASKING: any computer that starts from it has its disk erased.`nLabel it, and only plug it into the node PC." })
+
+1. Plug the drive into the PC$(if (-not $s.UseWifi) { ', with an Ethernet cable,' }) and start the PC from it: usually F12, F11,
+   F10 or Esc right after power-on opens its boot menu (or set USB first in its BIOS/UEFI setup).
+2. $(if ($auto) { "It starts installing by itself after 10 seconds and erases the PC's disk without asking." } else { "Choose `"Install allstarVCR node`", then confirm the disk to erase (its model and size are shown)." })
+   Installing takes 15-30 minutes; everything comes from the drive. The PC restarts by itself.
+   The drive then erases your settings from itself and, if the PC starts from it again, hands over
+   to the PC's own disk after 10 seconds. You can remove it once the PC has restarted.
+3. The node then sets itself up (about 10 minutes; it needs the internet): node $($s.NodeNumber)$(if ($s.UseWg44) { ', 44Net Connect' }) and the dashboard.
+4. Then open, from a computer on the same network:
+     Dashboard:  $($proto)://$h.local:$($s.AppPort)      (login: $($s.DashUser))
+     Cockpit:    https://$h.local:9090        (login: $($s.User)$(if (-not $Script:Tls) { '; accept the certificate warning' }))
+     Allmon3:    http://$h.local/allmon3/
+   If .local names don't work on your network, find the PC's IP address in your router.
+   On your router, forward UDP port $($s.IaxPort) to the PC so other nodes can connect to it.
+
+PC login (screen, SSH, Cockpit): $($s.User)
+Progress log on the PC:   sudo cat /var/log/allstarvcr-firstboot.log
+Fine-tune radio audio:    sudo asl-menu   (Node Settings > interface tuning)
+$(if ($Script:Tls) { "`nhttps: use the name $h.local (not the IP address). $(if ($Script:TlsNote -eq 'trusted') { 'This PC trusts it.' } else { "The certificate is on the drive, but it is $Script:TlsNote." })`n   Other devices: install $(if ($Script:CaFile) { Split-Path -Leaf $Script:CaFile } else { 'the .crt file' }) (on your Desktop), or accept the browser warning.`n" })
+Passwords are not stored in this file. Until the PC has installed, they are on the drive: keep it safe.
+"@
+  $infoFile = Join-Path ([Environment]::GetFolderPath('Desktop')) "allstarVCR-$($s.Callsign)-node$($s.NodeNumber)-PC.txt"
+  try { Set-Content -Path $infoFile -Value $info -Encoding UTF8 } catch { $infoFile = $null }
+  $msg = $info
+  if ($infoFile) { $msg += "`n(Saved to $infoFile)" }
+  [void][System.Windows.Forms.MessageBox]::Show($msg, 'USB drive ready', 'OK', 'Information')
+}
+
 $writeBtn.add_Click({
     $s = Get-FormSettings
     $errs = Test-NodeSettings $s
     if ($s.Password -ne $Fields.Password2.Text) { $errs.Password2 = 'The passwords do not match' }
     if ($s.DashPassword -ne $Fields.DashPassword2.Text) { $errs.DashPassword2 = 'The passwords do not match' }
     $sel = $cardBox.SelectedIndex
-    if (-not $Script:Cards.Count -or $sel -lt 0 -or $sel -ge $Script:Cards.Count) { $errs.Card = 'Pick the SD card to write' }
+    if (-not $Script:Cards.Count -or $sel -lt 0 -or $sel -ge $Script:Cards.Count) { $errs.Card = "Pick the $Script:Noun to write" }
     Show-FieldErrors $errs
     if ($errs.Count) { Show-Error "Please fix the highlighted fields:`n`n$(($errs.Values) -join "`n")"; return }
     if (-not $Script:ImagerPath) { Show-Error 'Raspberry Pi Imager 2.0+ is needed to write the card. Install it, or use "Locate rpi-imager.exe".'; return }
-    if (-not $Script:Image) { Show-Error 'No AllStarLink image yet: check the internet connection or pick a downloaded image file.'; return }
-    if (-not $confirm.Checked) { Show-Error 'Tick the box confirming the card will be erased.'; return }
+    if (-not $Script:Image) { Show-Error "No $(if ($Script:Pc) { 'allstarVCR PC installer' } else { 'AllStarLink image' }) yet: check the internet connection or pick a downloaded image file."; return }
+    if (-not $confirm.Checked) { Show-Error "Tick the box confirming the $Script:Noun will be erased."; return }
+    $auto = $Script:Pc -and $autoOn.Checked
+    if ($auto -and -not $autoAck.Checked) { Show-Error 'Tick the box confirming that this drive erases any computer that starts from it, or untick "Install without asking".'; return }
     $card = $Script:Cards[$sel]
     # The drive must still be there, and be the same drive (a card can be swapped while the form is open).
     $now = $null
     try { $now = Get-Disk -Number $card.Number -ErrorAction Stop } catch { }
     if (-not $now -or [long]$now.Size -ne $card.Size) {
       Update-Cards
-      Show-Error 'The selected drive is no longer there (or was swapped). The list has been rescanned: pick the SD card again.'
+      Show-Error 'The selected drive is no longer there (or was swapped). The list has been rescanned: pick the drive again.'
       return
     }
     if ($card.Risky) {
       $answer = [System.Windows.Forms.MessageBox]::Show(
-        "STOP: this does not look like an SD card.`n`n$($card.Label)`n`n$($card.Why).`n`nIt may be a USB hard drive or SSD, for example a backup drive. Writing will ERASE EVERYTHING on it.`n`nWrite to it anyway?",
+        "STOP: this does not look like $(if ($Script:Pc) { 'a USB stick' } else { 'an SD card' }).`n`n$($card.Label)`n`n$($card.Why).`n`nIt may be a USB hard drive or SSD, for example a backup drive. Writing will ERASE EVERYTHING on it.`n`nWrite to it anyway?",
         'Not an SD card?', 'YesNo', 'Warning', 'Button2')
       if ($answer -ne 'Yes') { return }
     }
     $answer = [System.Windows.Forms.MessageBox]::Show("Erase and write:`n`n$($card.Label)`n`nEverything on it will be lost. Continue?", 'Confirm', 'YesNo', 'Warning', 'Button2')
     if ($answer -ne 'Yes') { return }
+    if ($auto) {
+      $answer = [System.Windows.Forms.MessageBox]::Show(
+        "This drive will install WITHOUT ASKING.`n`nAny computer that starts from it erases its whole disk 10 seconds later, with no question, until the node is installed. Label the drive and only plug it into the node PC.`n`nMake an install-without-asking drive?",
+        'Install without asking', 'YesNo', 'Warning', 'Button2')
+      if ($answer -ne 'Yes') { return }
+    }
 
     $Script:Tls = $null
     if ($s.Https) {
@@ -1661,34 +2038,131 @@ $writeBtn.add_Click({
       try { $Script:Tls = New-NodeTls $s.Hostname }
       catch { Show-Error "Could not make the https certificate: $($_.Exception.Message)`n`nUntick the https box to write the card without it."; return }
     }
+    $firstrun = $null
+    $pcJob = $null
     try {
-      $firstrun = Join-Path $env:TEMP ("allstarvcr-firstrun-{0}.sh" -f ([guid]::NewGuid().ToString('N')))
-      Write-LfFile $firstrun (New-FirstRunScript $s $Template $Payload (New-Secret 24) $Script:Tls)
-    } catch { Show-Error "Could not prepare the first-boot script: $($_.Exception.Message)"; return }
+      if ($Script:Pc) {
+        # PC drive: the same settings lines go into the image's settings slot (in the worker).
+        if (-not ('AllstarVcr.ImagePatch' -as [type])) { Add-Type -TypeDefinition $Script:ImagePatchSource -ErrorAction Stop }
+        $pcJob = @{ Lines = [string[]](New-SettingsLines $s (New-Secret 24) $Script:Tls); Autostart = [bool]$auto }
+      } else {
+        $firstrun = Join-Path $env:TEMP ("allstarvcr-firstrun-{0}.sh" -f ([guid]::NewGuid().ToString('N')))
+        Write-LfFile $firstrun (New-FirstRunScript $s $Template $Payload (New-Secret 24) $Script:Tls)
+      }
+    } catch { Show-Error "Could not prepare the settings: $($_.Exception.Message)"; return }
     Save-Prefs $s
 
     $Script:Sync.Status = ''; $Script:Sync.Percent = 0; $Script:Sync.Done = $false; $Script:Sync.Ok = $false
     $Script:Sync.Error = ''; $Script:Sync.Log.Clear(); $Script:LogShown = 0; $logBox.Clear()
+    $Script:JobKind = 'write'
     $writeBtn.Enabled = $false
+    $backupBtn.Enabled = $false; $restoreBtn.Enabled = $false
     $Script:Writing = $true
     $form.UseWaitCursor = $true
     if (-not ('AllstarVcr.ConsoleText' -as [type])) {
       try { Add-Type -TypeDefinition $Script:ConsoleReaderSource -ErrorAction Stop } catch { }   # no live progress, still writes
     }
     $ps = [PowerShell]::Create()
-    [void]$ps.AddScript($worker).AddArgument($Script:Sync).AddArgument($Script:Image).AddArgument($Script:ImagerPath).AddArgument($firstrun).AddArgument($card.Device)
+    [void]$ps.AddScript($worker).AddArgument($Script:Sync).AddArgument($Script:Image).AddArgument($Script:ImagerPath).AddArgument($firstrun).AddArgument($card.Device).AddArgument($pcJob)
     $Script:Job = @{ PowerShell = $ps; Handle = $ps.BeginInvoke() }
     $timer.Start()
   })
 
+# ------------------------------------------------------------------ card backups
+# The drive picked in the list, checked again (a card can be swapped while the form is open), or $null.
+function Get-PickedDrive([string]$What) {
+  $sel = $cardBox.SelectedIndex
+  if (-not $Script:Cards.Count -or $sel -lt 0 -or $sel -ge $Script:Cards.Count) { Show-Error "Pick the card or drive to $What first (in the list above)."; return $null }
+  $card = $Script:Cards[$sel]
+  $now = $null
+  try { $now = Get-Disk -Number $card.Number -ErrorAction Stop } catch { }
+  if (-not $now -or [long]$now.Size -ne $card.Size) {
+    Update-Cards
+    Show-Error 'The selected drive is no longer there (or was swapped). The list has been rescanned: pick it again.'
+    return $null
+  }
+  return $card
+}
+
+function Start-BuilderJob([string]$Kind, [scriptblock]$Block, [object[]]$ArgList) {
+  $Script:JobKind = $Kind
+  $Script:Sync.Status = ''; $Script:Sync.Percent = 0; $Script:Sync.Done = $false; $Script:Sync.Ok = $false
+  $Script:Sync.Error = ''; $Script:Sync.Result = ''; $Script:Sync.Log.Clear(); $Script:LogShown = 0; $logBox.Clear()
+  $writeBtn.Enabled = $false; $backupBtn.Enabled = $false; $restoreBtn.Enabled = $false
+  $Script:Writing = $true
+  $form.UseWaitCursor = $true
+  $ps = [PowerShell]::Create()
+  [void]$ps.AddScript($Block)
+  foreach ($a in $ArgList) { [void]$ps.AddArgument($a) }
+  $Script:Job = @{ PowerShell = $ps; Handle = $ps.BeginInvoke() }
+  $timer.Start()
+}
+
+$backupBtn.add_Click({
+    if ($Script:Writing) { return }
+    $card = Get-PickedDrive 'back up'
+    if (-not $card) { return }
+    $dlg = New-Object System.Windows.Forms.SaveFileDialog
+    $dlg.Title = 'Save the card backup as'
+    $dlg.Filter = 'Compressed card image (*.img.gz)|*.img.gz|Card image, not compressed (*.img)|*.img'
+    $dlg.InitialDirectory = [Environment]::GetFolderPath('MyDocuments')
+    $name = ($hostBox.Text.Trim() -replace '[^A-Za-z0-9_-]', '')
+    $dlg.FileName = "allstarVCR-backup-$(if ($name) { "$name-" })$(Get-Date -Format 'yyyy-MM-dd').img.gz"
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    $out = $dlg.FileName
+    $free = 0L
+    try { $free = (New-Object IO.DriveInfo ([IO.Path]::GetPathRoot($out))).AvailableFreeSpace } catch { }
+    if ($free -gt 0 -and $free -lt $card.Size) {
+      $answer = [System.Windows.Forms.MessageBox]::Show(
+        ("The drive is {0:N1} GB and there are {1:N1} GB free where the backup goes. A compressed backup is usually much smaller than the drive, but it may not fit.`n`nBack up anyway?" -f ($card.Size / 1GB), ($free / 1GB)),
+        'Disk space', 'YesNo', 'Warning', 'Button2')
+      if ($answer -ne 'Yes') { return }
+    }
+    if (-not ('AllstarVcr.CardBackup' -as [type])) {
+      try { Add-Type -TypeDefinition $Script:CardBackupSource -ErrorAction Stop }
+      catch { Show-Error "Could not start the backup: $($_.Exception.Message)"; return }
+    }
+    $Script:BackupFile = $out
+    Start-BuilderJob 'backup' $backupWorker @($Script:Sync, [int]$card.Number, [long]$card.Size, $out)
+  })
+
+$restoreBtn.add_Click({
+    if ($Script:Writing) { return }
+    if (-not $Script:ImagerPath) { Show-Error 'Raspberry Pi Imager 2.0+ is needed to write the backup. Install it, or use "Locate rpi-imager.exe".'; return }
+    $card = Get-PickedDrive 'restore the backup to'
+    if (-not $card) { return }
+    $dlg = New-Object System.Windows.Forms.OpenFileDialog
+    $dlg.Title = 'Pick the backup to write'
+    $dlg.Filter = 'Card backup (*.img.gz;*.img;*.img.xz;*.zip)|*.img.gz;*.img;*.img.xz;*.zip'
+    $dlg.InitialDirectory = [Environment]::GetFolderPath('MyDocuments')
+    if ($dlg.ShowDialog() -ne 'OK') { return }
+    if ($card.Risky) {
+      $answer = [System.Windows.Forms.MessageBox]::Show(
+        "STOP: this looks like a USB hard drive or SSD.`n`n$($card.Label)`n`n$($card.Why).`n`nWriting the backup will ERASE EVERYTHING on it. Write to it anyway?",
+        'Hard drive?', 'YesNo', 'Warning', 'Button2')
+      if ($answer -ne 'Yes') { return }
+    }
+    $answer = [System.Windows.Forms.MessageBox]::Show(
+      "Erase this drive and write the backup to it?`n`n$($card.Label)`n`n$($dlg.FileName)`n`nEverything on the drive is replaced. It must be at least as large as the card the backup came from.",
+      'Restore a backup', 'YesNo', 'Warning', 'Button2')
+    if ($answer -ne 'Yes') { return }
+    if (-not ('AllstarVcr.ConsoleText' -as [type])) {
+      try { Add-Type -TypeDefinition $Script:ConsoleReaderSource -ErrorAction Stop } catch { }
+    }
+    $img = @{ Name = [IO.Path]::GetFileName($dlg.FileName); Url = $null; Sha256 = $null; Size = 0; File = $dlg.FileName; Local = $true }
+    # The normal writer, without a first-run script or settings: the card goes back exactly as it was saved.
+    Start-BuilderJob 'restore' $worker @($Script:Sync, $img, $Script:ImagerPath, $null, $card.Device, $null)
+  })
+
 $form.add_Shown({
     $form.Activate()
+    Update-Target
     Load-Manifest
   })
 $form.add_FormClosing({
     param($sender, $e)
     if ($Script:Job -and -not $Script:Sync.Done) {
-      $r = [System.Windows.Forms.MessageBox]::Show('A card is being written. Stop and close anyway? The card will be unusable until written again.', 'Writing', 'YesNo', 'Warning')
+      $r = [System.Windows.Forms.MessageBox]::Show("The $Script:Noun is being written. Stop and close anyway? It will be unusable until written again.", 'Writing', 'YesNo', 'Warning')
       if ($r -ne 'Yes') { $e.Cancel = $true }
     }
   })

@@ -44,15 +44,24 @@ log "network is up"
 # The ASL3 appliance installs updates and may reboot during its first boot (20-30 minutes).
 # Wait until boot has finished and apt/dpkg have been idle for 3 minutes in a row (max ~90 min).
 log "waiting for the AllStarLink first-boot setup to finish"
-timeout 1800 systemctl is-system-running --wait >/dev/null 2>&1 || true
+# A PC set up from the allstarVCR USB drive runs this from its setup screen, which is itself part of
+# boot (AV_PC_SETUP=1): don't wait for boot to finish, and one idle check of apt is enough.
+need_idle=6
+if [[ "${AV_PC_SETUP:-}" == 1 ]]; then
+  need_idle=1
+else
+  timeout 1800 systemctl is-system-running --wait >/dev/null 2>&1 || true
+fi
 idle=0
 for i in $(seq 1 180); do
-  if pgrep -x 'apt|apt-get|dpkg|unattended-upgr|packagekitd' >/dev/null || fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
+  # (unattended-upgrades' long-running shutdown helper doesn't count: only a real upgrade run does)
+  if pgrep -x 'apt|apt-get|dpkg|packagekitd' >/dev/null || pgrep -f '/usr/bin/unattended-upgrade( |$)' >/dev/null ||
+     fuser /var/lib/dpkg/lock-frontend >/dev/null 2>&1; then
     idle=0
   else
     idle=$((idle + 1))
   fi
-  [[ $idle -ge 6 ]] && break
+  [[ $idle -ge $need_idle ]] && break
   sleep 30
 done
 systemctl is-active --quiet asterisk || systemctl start asterisk || true
@@ -60,7 +69,7 @@ log "system is idle; continuing"
 
 # ---------------------------------------------------------------- 2. AllStarLink node
 NODE_NUMBER=$AV_NODE_NUMBER NODE_PASSWORD=$AV_NODE_PASSWORD CALLSIGN=$AV_CALLSIGN NODE_TYPE=$AV_NODE_TYPE AMI_SECRET=$AV_AMI_SECRET \
-  bash "$SRC/deploy/pi-node-config.sh"
+  IAX_PORT=${AV_IAX_PORT:-} bash "$SRC/deploy/pi-node-config.sh"
 rc=$?
 case $rc in
   0) log "node configured; restarting Asterisk"
@@ -173,8 +182,16 @@ if [[ $from_repo -eq 1 ]]; then
   # Latest signed release (prebuilt: no build on the Pi). Its postinst runs install.sh, which keeps this .env.
   install -d -m 755 /opt/allstarvcr
   install -m 600 "$SRC/.env" /opt/allstarvcr/.env
+  # The dashboard runs as asterisk and reads this file itself (install.sh also sets this, but on a PC
+  # from the allstarVCR USB drive the package is already installed and apt has nothing to do).
+  id asterisk >/dev/null 2>&1 && chown asterisk:asterisk /opt/allstarvcr/.env
+  # Such a PC may have a package its installer couldn't finish configuring (allstarVCR 1.1.9 tried to
+  # start its service there): finish it now that the settings are in place. No-op otherwise.
+  DEBIAN_FRONTEND=noninteractive dpkg --configure -a >/dev/null 2>&1 || true
   log "installing allstarVCR from apt.allstarvcr.com"
   DEBIAN_FRONTEND=noninteractive apt-get install -y -q -o Dpkg::Options::=--force-confold allstarvcr || fail "apt-get install allstarvcr failed"
+  # Already installed (the allstarVCR USB installer puts it in place): start it with the new settings.
+  systemctl try-restart allstarvcr.service >/dev/null 2>&1 || true
 else
   # Repository unreachable (or no key on this card): install the copy on the card. The nightly updater
   # switches this install over to the package once the repository answers (see the parked source above).
@@ -183,17 +200,22 @@ else
 fi
 
 # The ASL3 image's firewall only allows its own services, so open the dashboard port. The dashboard
-# itself still only answers clients on the local network (netguard).
+# itself still only answers clients on the local network (netguard). The image opens AllStar's
+# default port 4569/udp; a node set to another AllStar port (Node Builder) gets that one opened too.
+open_ports=("$AV_APP_PORT/tcp")
+iax_port=$(awk -F= '/^\[/{s=$0} s=="[general]" && $1 ~ /^[ \t]*bindport[ \t]*$/ {sub(/^[ \t]+/, "", $2); sub(/[ \t;].*/, "", $2); gsub(/[^0-9]/, "", $2); print $2; exit}' /etc/asterisk/iax.conf 2>/dev/null)
+[[ -n "$iax_port" && "$iax_port" != 4569 ]] && open_ports+=("$iax_port/udp")
 if command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
   # Active-zone lines look like "allstarlink (default)"; take only the name.
   for z in $({ firewall-cmd --get-active-zones | awk '!/^[[:space:]]/ { print $1 }'; firewall-cmd --get-default-zone; } | sort -u); do
-    firewall-cmd --permanent --zone="$z" --add-port="$AV_APP_PORT/tcp" >/dev/null 2>&1 || true
+    for p in "${open_ports[@]}"; do firewall-cmd --permanent --zone="$z" --add-port="$p" >/dev/null 2>&1 || true; done
   done
   firewall-cmd --reload >/dev/null 2>&1 || true
-  log "opened $AV_APP_PORT/tcp in firewalld"
+  log "opened ${open_ports[*]} in firewalld"
 elif command -v ufw >/dev/null && ufw status 2>/dev/null | grep -q 'Status: active'; then
   ufw allow "$AV_APP_PORT/tcp" comment 'allstarVCR dashboard' >/dev/null || true
-  log "opened $AV_APP_PORT/tcp in ufw"
+  [[ ${#open_ports[@]} -gt 1 ]] && { ufw allow "$iax_port/udp" comment 'AllStarLink (IAX)' >/dev/null || true; }
+  log "opened ${open_ports[*]} in ufw"
 fi
 scheme=http; (( tls_ok )) && scheme=https
 for _ in $(seq 1 30); do

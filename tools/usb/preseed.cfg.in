@@ -1,0 +1,71 @@
+# allstarVCR PC installer: Debian 12 answers for an unattended install.
+# The only question is asked by pick-disk.sh before anything is written: "Erase <disk, model, size>
+# and install?" (default No; No turns the computer off). Debian's own "Write the changes to disks?"
+# is not shown in automatic mode, so that question is the safeguard.
+# Built into the USB image by tools/usb/build-usb.sh (@PASSWORD_HASH@ is filled in there).
+
+# Language and keyboard (also on the kernel command line, since those come before this file loads)
+d-i debian-installer/locale string en_US.UTF-8
+d-i keyboard-configuration/xkb-keymap select us
+
+# Network: not used during the install (everything needed is on the USB drive), so there are no
+# network questions at all. NetworkManager takes over at first boot, where the setup screen
+# offers Ethernet and Wi-Fi. (netcfg/enable=false is also on the kernel command line.)
+d-i netcfg/enable boolean false
+d-i netcfg/get_hostname string allstarvcr
+d-i netcfg/get_domain string
+d-i netcfg/hostname string allstarvcr
+d-i hw-detect/load_firmware boolean true
+
+# No Debian mirror during the install: everything comes from the USB drive, and late.sh writes the
+# apt sources (Debian, security, AllStarLink, allstarVCR) for updates afterwards.
+d-i apt-setup/use_mirror boolean false
+d-i apt-setup/no_mirror boolean true
+d-i apt-setup/non-free-firmware boolean true
+d-i apt-setup/services-select multiselect
+d-i apt-setup/cdrom/set-first boolean false
+d-i apt-setup/cdrom/set-next boolean false
+d-i apt-setup/cdrom/set-failed boolean false
+d-i apt-setup/disable-cdrom-entries boolean true
+
+# Login: user "allstar". Its password is random here and is set on the first-boot setup screen.
+d-i passwd/root-login boolean false
+d-i passwd/user-fullname string allstarVCR
+d-i passwd/username string allstar
+d-i passwd/user-password-crypted password @PASSWORD_HASH@
+
+# Clock (the time zone is chosen on the first-boot setup screen)
+d-i clock-setup/utc boolean true
+d-i time/zone string UTC
+d-i clock-setup/ntp boolean true
+
+# Disk: the whole internal disk (picked by pick-disk.sh, never the USB drive itself), one partition + swap.
+d-i partman/early_command string sh /cdrom/allstarvcr/pick-disk.sh
+d-i partman-auto/method string regular
+d-i partman-auto/choose_recipe select atomic
+d-i partman-lvm/device_remove_lvm boolean true
+d-i partman-md/device_remove_md boolean true
+d-i partman-lvm/confirm boolean true
+d-i partman-lvm/confirm_nooverwrite boolean true
+d-i partman-partitioning/confirm_write_new_label boolean true
+d-i partman/choose_partition select finish
+d-i partman/confirm_nooverwrite boolean true
+d-i partman-efi/non_efi_system boolean true
+d-i partman/confirm boolean true
+
+# Software: only the base system here; AllStarLink and allstarVCR come from the USB drive (late.sh).
+d-i base-installer/kernel/image string linux-image-amd64
+tasksel tasksel/first multiselect
+d-i pkgsel/include string
+d-i pkgsel/upgrade select none
+popularity-contest popularity-contest/participate boolean false
+
+# Boot loader on the same disk
+d-i grub-installer/only_debian boolean true
+d-i grub-installer/with_other_os boolean true
+d-i grub-installer/bootdev string default
+d-i grub-installer/force-efi-extra-removable boolean true
+
+d-i preseed/late_command string sh /cdrom/allstarvcr/late.sh
+d-i finish-install/reboot_in_progress note
+d-i cdrom-detect/eject boolean true

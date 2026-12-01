@@ -101,7 +101,7 @@ chmod +x /opt/allstarvcr-src/setup.sh /opt/allstarvcr-src/install.sh /opt/allsta
   {
     for v in AV_CALLSIGN AV_NODE_NUMBER AV_NODE_PASSWORD AV_NODE_TYPE AV_NODE_DESCRIPTION AV_NODE_LOCATION \
              AV_TIMEZONE AV_AMI_SECRET AV_DASH_USER AV_DASH_PASSWORD AV_APP_PORT AV_AUTO_UPDATES \
-             AV_TLS_CERT AV_TLS_KEY AV_TLS_CA AV_WG44_CONF AV_REG_IAX; do
+             AV_TLS_CERT AV_TLS_KEY AV_TLS_CA AV_WG44_CONF AV_REG_IAX AV_IAX_PORT; do
       printf '%s=%q\n' "$v" "${!v}"
     done
     echo "AV_ATTEMPT=0"
