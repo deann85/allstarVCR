@@ -50,7 +50,7 @@ body {
     @apply inline-flex items-center gap-1 rounded px-1.5 py-0.5 font-mono text-[10px] font-bold uppercase tracking-wider;
   }
   .navlink {
-    @apply rounded-md px-3 py-1.5 text-sm font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100;
+    @apply whitespace-nowrap rounded-md px-3 py-1.5 text-sm font-medium text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100;
   }
   .navlink-active {
     @apply bg-zinc-800 text-amber-400;

@@ -26,7 +26,7 @@ const reload = () => window.location.reload();
 
 <template>
   <div class="flex min-h-screen flex-col">
-    <header class="sticky top-0 z-50 border-b border-zinc-800 bg-zinc-950/85 backdrop-blur">
+    <header class="z-50 border-b border-zinc-800 bg-zinc-950/85 backdrop-blur md:sticky md:top-0">
       <div class="mx-auto flex max-w-[1700px] flex-wrap items-center gap-x-6 gap-y-2 px-4 py-2">
         <router-link to="/" class="flex items-center gap-2.5">
           <span
@@ -38,21 +38,21 @@ const reload = () => window.location.reload();
           <span class="font-mono text-sm tracking-wider text-zinc-300">{{ live.config?.localNode || '——' }}</span>
           <span v-if="live.config?.nodeDescription" class="hidden max-w-[16rem] truncate text-xs text-zinc-500 xl:inline">{{ live.config.nodeDescription }}</span>
         </router-link>
-        <nav class="flex gap-1">
+        <nav class="order-last flex w-full flex-wrap gap-1 md:order-none md:w-auto" aria-label="Main">
           <router-link v-for="l in links" :key="l.to" :to="l.to" class="navlink" active-class="navlink-active">{{ l.label }}</router-link>
         </nav>
-        <div class="ml-auto flex items-center gap-3">
+        <div class="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
           <HeaderListen />
           <UpdatesStatus variant="chip" />
           <span v-if="live.config?.amiMock" class="badge bg-violet-500/20 text-violet-300" title="AMI_MOCK=true: commands are simulated">Simulated AMI</span>
           <button class="btn btn-ghost btn-xs font-mono" title="Toggle 12/24-hour time" @click="prefs.h24 = !prefs.h24">
             {{ prefs.h24 ? '24H' : '12H' }}
           </button>
-          <div class="text-right leading-tight">
+          <div class="whitespace-nowrap text-right leading-tight">
             <div class="font-mono text-sm text-zinc-100">
               {{ clock }} <span class="text-amber-400">{{ now.zone || tz.abbr }}</span>
             </div>
-            <div class="text-[10px] uppercase tracking-wider text-zinc-500">{{ fmtDate(now.date, { weekday: 'short', month: 'short', day: 'numeric' }) }} · {{ tz.name }}</div>
+            <div class="hidden text-[10px] uppercase tracking-wider text-zinc-500 sm:block">{{ fmtDate(now.date, { weekday: 'short', month: 'short', day: 'numeric' }) }} · {{ tz.name }}</div>
           </div>
         </div>
       </div>

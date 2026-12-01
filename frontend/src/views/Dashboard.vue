@@ -11,7 +11,7 @@ import RecordingNodes from '../components/RecordingNodes.vue';
   <div class="space-y-4">
     <StatusBar />
     <RecordingNodes />
-    <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
+    <div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_22rem]">
       <div class="min-w-0 space-y-4">
         <QuickConnect />
         <ConnectedNodes />

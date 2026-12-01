@@ -353,7 +353,7 @@ async function doImport(replace) {
     </div>
 
     <!-- On air / Up next -->
-    <div class="grid gap-3 md:grid-cols-2">
+    <div class="grid grid-cols-1 gap-3 md:grid-cols-2">
       <div class="panel p-3">
         <div class="panel-title !mb-2"><span class="text-red-400">● On the Air Now</span></div>
         <div v-if="!onAir.length" class="text-sm text-zinc-500">No nets in progress.</div>

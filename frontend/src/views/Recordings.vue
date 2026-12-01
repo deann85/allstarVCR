@@ -104,7 +104,7 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
       </label>
     </div>
 
-    <div class="grid gap-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
+    <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
       <!-- list -->
       <div class="space-y-4">
         <RecorderCard />

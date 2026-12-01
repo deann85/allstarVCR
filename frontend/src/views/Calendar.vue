@@ -176,7 +176,7 @@ async function patch(o, body, msg) {
       </div>
     </section>
 
-    <div class="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,32rem)]">
+    <div class="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(0,32rem)]">
       <!-- Agenda -->
       <section class="panel p-4">
         <div class="panel-title"><span>Agenda</span></div>
