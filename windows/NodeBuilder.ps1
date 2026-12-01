@@ -1035,15 +1035,66 @@ function New-Button([string]$Text) {
 }
 
 # A text box with a "Show" box beside it, for passwords people want to check as they type.
-function Add-ShowToggle($Box) {
+# $Also: other boxes (a "Confirm password" box) that show and hide with it.
+function Add-ShowToggle($Box, $Also = @()) {
   $show = New-Check 'Show'
   $show.Margin = New-Object System.Windows.Forms.Padding(0, 2, 0, 0)
-  $show.add_CheckedChanged({ $Box.UseSystemPasswordChar = -not $show.Checked }.GetNewClosure())
+  $show.add_CheckedChanged({ foreach ($b in @($Box) + @($Also)) { $b.UseSystemPasswordChar = -not $show.Checked } }.GetNewClosure())
   $Box.Parent.Controls.Add($show); $Box.Parent.Controls.SetChildIndex($show, 1)
   return $show
 }
 
 $prefs = Load-Prefs
+
+# A password box and its "Confirm password" box: says "do not match" as soon as the confirm box
+# is wrong (not while it is still a correct beginning), and clears it once they match.
+function Add-MatchCheck([string]$Key, [string]$ConfirmKey) {
+  $a = $Script:Fields[$Key]; $b = $Script:Fields[$ConfirmKey]; $err = $Script:ErrLabels[$ConfirmKey]
+  $check = {
+    param([bool]$Final)
+    $p = $a.Text; $c = $b.Text
+    $bad = $c.Length -gt 0 -and $p -ne $c -and ($Final -or $c.Length -ge $p.Length -or -not $p.StartsWith($c, [StringComparison]::Ordinal))
+    if ($bad) { $err.Text = 'The passwords do not match'; $err.Visible = $true }
+    elseif ($err.Text -eq 'The passwords do not match' -or $p -eq $c) { $err.Visible = $false }
+  }.GetNewClosure()
+  $b.add_TextChanged({ & $check $false }.GetNewClosure())
+  $a.add_TextChanged({ & $check $false }.GetNewClosure())
+  $b.add_Leave({ & $check $true }.GetNewClosure())
+}
+
+# Node passwords remembered per node number, for writing a card again for the same node.
+# Encrypted with Windows DPAPI for this Windows user on this PC (ConvertFrom-SecureString).
+$Script:NodePwFile = Join-Path $Script:DataDir 'node-passwords.json'
+function Get-SavedNodePasswords {
+  $h = @{}
+  try {
+    $j = Get-Content -Raw -LiteralPath $Script:NodePwFile -ErrorAction Stop | ConvertFrom-Json
+    foreach ($p in $j.PSObject.Properties) { $h[$p.Name] = [string]$p.Value }
+  } catch { }
+  return $h
+}
+function Get-SavedNodePassword([string]$Node) {
+  $Node = $Node.Trim()
+  if ($Node -notmatch '^\d+$') { return '' }
+  $h = Get-SavedNodePasswords
+  if (-not $h.ContainsKey($Node)) { return '' }
+  try {
+    $ss = ConvertTo-SecureString $h[$Node] -ErrorAction Stop
+    $ptr = [Runtime.InteropServices.Marshal]::SecureStringToBSTR($ss)
+    try { return [Runtime.InteropServices.Marshal]::PtrToStringBSTR($ptr) } finally { [Runtime.InteropServices.Marshal]::ZeroFreeBSTR($ptr) }
+  } catch { return '' }
+}
+function Save-NodePassword([string]$Node, [string]$Password) {
+  $Node = $Node.Trim()
+  if ($Node -notmatch '^\d+$' -or -not $Password) { return }
+  try {
+    $h = Get-SavedNodePasswords
+    $h[$Node] = ConvertTo-SecureString $Password -AsPlainText -Force | ConvertFrom-SecureString
+    $o = New-Object PSObject
+    foreach ($k in ($h.Keys | Sort-Object)) { $o | Add-Member NoteProperty $k $h[$k] }
+    $o | ConvertTo-Json | Set-Content -LiteralPath $Script:NodePwFile -Encoding ASCII
+  } catch { }
+}
 function Pref([string]$Name, $Default) {
   if ($prefs -and ($prefs.PSObject.Properties.Name -contains $Name) -and $null -ne $prefs.$Name) { return $prefs.$Name }
   return $Default
@@ -1067,8 +1118,18 @@ Add-Header 'Your station' 'These set up the AllStarLink node itself, like "sudo 
 [void](Add-Row 'Callsign' 'Callsign' (New-Text (Pref 'Callsign' '') -Width 140))
 [void](Add-Row 'NodeNumber' 'AllStar node number' (New-Text (Pref 'NodeNumber' '') -Width 140) 'Your node number from the AllStarLink portal. 1000-1999 = private (unregistered) node.')
 $npw = New-Text '' -Secret -Width 220
-[void](Add-Row 'NodePassword' 'Node password' $npw 'The node password from the AllStarLink portal (not your portal login).')
+[void](Add-Row 'NodePassword' 'Node password' $npw ('The node password from the AllStarLink portal (not your portal login). ' +
+  'It is remembered on this PC (encrypted, for your Windows login only) for the next card for the same node.'))
 [void](Add-ShowToggle $npw)
+# Fill in the remembered password for this node number, unless one was typed by hand.
+$Script:NpwAuto = $true
+$npw.add_TextChanged({ if ($npw.Focused) { $Script:NpwAuto = (-not $npw.Text) } })
+$fillNpw = {
+  if (-not $Script:NpwAuto) { return }
+  $npw.Text = Get-SavedNodePassword $Fields.NodeNumber.Text
+}
+$Fields.NodeNumber.add_TextChanged($fillNpw)
+& $fillNpw
 
 # Where to find the node password: two buttons straight to the portal (you must log in first).
 $help = New-Object System.Windows.Forms.TableLayoutPanel
@@ -1138,8 +1199,11 @@ $Fields.NodeNumber.add_TextChanged({ if (-not $Script:HostEdited) { $hostBox.Tex
 if (-not $hostBox.Text) { $hostBox.Text = "node$($Fields.NodeNumber.Text.Trim())" }
 [void](Add-Row 'Hostname' 'Hostname' $hostBox 'The node will be reachable as <hostname>.local on your network.')
 [void](Add-Row 'User' 'Username' (New-Text (Pref 'User' 'asl') -Width 220))
-[void](Add-Row 'Password' 'Password' (New-Text '' -Secret -Width 220))
+$ppw = New-Text '' -Secret -Width 220
+[void](Add-Row 'Password' 'Password' $ppw)
 [void](Add-Row 'Password2' 'Confirm password' (New-Text '' -Secret -Width 220))
+[void](Add-ShowToggle $ppw $Fields.Password2)
+Add-MatchCheck 'Password' 'Password2'
 
 # ------------------------------------------------------------------ Wi-Fi
 Add-Header 'Wi-Fi' 'Leave "Use Wi-Fi" off if the node will be plugged into Ethernet (recommended for a PC).'
@@ -1165,8 +1229,11 @@ $wifiToggle = {
 # ------------------------------------------------------------------ dashboard
 Add-Header 'allstarVCR dashboard' 'The web dashboard that runs on the node (scheduler, net guide, recorder).'
 [void](Add-Row 'DashUser' 'Dashboard login' (New-Text (Pref 'DashUser' 'admin') -Width 220))
-[void](Add-Row 'DashPassword' 'Dashboard password' (New-Text '' -Secret -Width 220) 'Protects the dashboard. Anyone who can open it can key your transmitter.')
+$dpw = New-Text '' -Secret -Width 220
+[void](Add-Row 'DashPassword' 'Dashboard password' $dpw 'Protects the dashboard. Anyone who can open it can key your transmitter.')
 [void](Add-Row 'DashPassword2' 'Confirm password' (New-Text '' -Secret -Width 220))
+[void](Add-ShowToggle $dpw $Fields.DashPassword2)
+Add-MatchCheck 'DashPassword' 'DashPassword2'
 [void](Add-Row 'AppPort' 'Dashboard port' (New-Text ([string](Pref 'AppPort' '8080')) -Width 80))
 [void](Add-Row 'AutoUpdates' '' (New-Check 'Install nightly Debian security updates (never Asterisk/ASL, never reboots)' ([bool](Pref 'AutoUpdates' $true))))
 # https with no browser warning on this PC (see New-NodeTls). Needs .NET Framework 4.7.2+.
@@ -2099,6 +2166,7 @@ $writeBtn.add_Click({
       }
     } catch { Show-Error "Could not prepare the settings: $($_.Exception.Message)"; return }
     Save-Prefs $s
+    if ([int]$s.NodeNumber -ge 2000) { Save-NodePassword $s.NodeNumber $s.NodePassword }
 
     $Script:Sync.Status = ''; $Script:Sync.Percent = 0; $Script:Sync.Done = $false; $Script:Sync.Ok = $false
     $Script:Sync.Error = ''; $Script:Sync.Log.Clear(); $Script:LogShown = 0; $logBox.Clear()
