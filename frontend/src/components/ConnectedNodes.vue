@@ -3,6 +3,10 @@ import { computed } from 'vue';
 import { live } from '../lib/live';
 import { fmtDuration } from '../lib/ct';
 import { nodeActions } from '../lib/node-actions';
+import FavStar from './FavStar.vue';
+
+// Label for a new favorite: the callsign and what the node is.
+const favLabel = (c) => [c.callsign, c.description].filter(Boolean).join(' ').slice(0, 40);
 
 const conns = computed(() => live.status?.connections || []);
 const modeCls = {
@@ -46,7 +50,9 @@ const modeCls = {
             <td class="px-3 py-2">
               <span class="block h-2.5 w-2.5 rounded-full" :class="c.keyed ? 'bg-red-500 shadow-glow-red' : 'bg-zinc-700'" :title="c.keyed ? 'Keyed' : 'Idle'"></span>
             </td>
-            <td class="px-3 py-2 font-mono text-base font-bold" :class="c.keyed ? 'text-red-300' : 'text-zinc-100'">{{ c.node }}</td>
+            <td class="whitespace-nowrap px-3 py-2 font-mono text-base font-bold" :class="c.keyed ? 'text-red-300' : 'text-zinc-100'">
+              <FavStar :node="c.node" :label="favLabel(c)" class="mr-1.5 align-[-1px]" />{{ c.node }}
+            </td>
             <td class="px-3 py-2 font-mono text-amber-300">{{ c.callsign || '—' }}</td>
             <td class="max-w-[18rem] truncate px-3 py-2 text-zinc-400" :title="[c.description, c.location].filter(Boolean).join(' · ')">
               {{ c.description || '—' }}<span v-if="c.location" class="text-zinc-600"> · {{ c.location }}</span>

@@ -3,6 +3,7 @@ import { ref, computed, watch } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { nodeActions } from '../lib/node-actions';
+import FavStar from './FavStar.vue';
 
 const target = ref('');
 const info = ref(null);
@@ -60,7 +61,7 @@ function disconnectAll() {
       <span class="font-mono normal-case tracking-normal text-zinc-600">via {{ live.config?.commandMode === 'fun' ? 'rpt fun' : 'rpt cmd ilink' }}</span>
     </div>
     <div class="flex flex-col gap-3 lg:flex-row lg:items-center">
-      <div class="relative lg:w-56">
+      <div class="relative flex items-center gap-2 lg:w-64">
         <input
           :value="target"
           class="input py-3 font-mono text-2xl tracking-[0.2em]"
@@ -69,6 +70,12 @@ function disconnectAll() {
           aria-label="Target node number"
           @input="onInput"
           @keydown.enter="connect('transceive')"
+        />
+        <FavStar
+          v-if="valid"
+          :node="target"
+          :label="[info?.callsign || info?.stats?.callsign, info?.description || info?.stats?.description].filter(Boolean).join(' ')"
+          size="lg"
         />
       </div>
       <div class="grid flex-1 grid-cols-2 gap-2 sm:grid-cols-4">

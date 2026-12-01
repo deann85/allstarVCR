@@ -7,6 +7,7 @@ import { nodeActions, spareNodes, linkedOn, statusOf } from '../lib/node-actions
 import { catOf } from '../lib/categories';
 import { fromMin, toMin, fmtTime, fmtDate, daysLabel, nextNetDate, netWhen, addDays, prefs, tz } from '../lib/ct';
 import { recordState, recordTitle, toggleRecord, toggleSeries } from '../lib/net-record';
+import FavStar from './FavStar.vue';
 
 const props = defineProps({
   block: { type: Object, required: true }, // { net, occDate, state }
@@ -135,7 +136,9 @@ async function cancelAutoTune(s) {
     <dl class="grid grid-cols-2 gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3 text-sm">
       <div>
         <dt class="label">Node</dt>
-        <dd class="font-mono text-lg font-bold text-amber-400">{{ net.node }}</dd>
+        <dd class="flex items-center gap-1.5 font-mono text-lg font-bold text-amber-400">
+          {{ net.node }}<FavStar v-if="net.node" :node="net.node" :label="net.name" />
+        </dd>
       </div>
       <div>
         <dt class="label">Net Control</dt>

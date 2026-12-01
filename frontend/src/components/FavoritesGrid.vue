@@ -1,19 +1,15 @@
 <script setup>
-import { ref, reactive, computed, onMounted, watch } from 'vue';
+import { ref, reactive, computed, onMounted } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt } from '../lib/toast';
 import { nodeActions } from '../lib/node-actions';
+import { favorites, loadFavorites } from '../lib/favorites';
 
-const favs = ref([]);
+const favs = computed(() => favorites.list);
 const editing = ref(false);
 const form = reactive({ node: '', label: '' });
-
-async function load() {
-  favs.value = await api.get('/favorites').catch(() => favs.value);
-}
-onMounted(load);
-watch(() => live.rev.favorites, load);
+onMounted(loadFavorites);
 
 const links = computed(() => new Map((live.status?.connections || []).map((c) => [c.node, c])));
 
@@ -93,6 +89,9 @@ function cardState(f) {
         <button class="btn btn-primary btn-xs mt-auto" :disabled="!/^\d{3,7}$/.test(form.node)">+ Add</button>
       </form>
     </div>
-    <p v-if="!live.config?.amiMock" class="mt-3 text-[11px] text-zinc-600">Online/keyed status from stats.allstarlink.org, refreshed every 2 minutes.</p>
+    <p class="mt-3 text-[11px] text-zinc-600">
+      Tip: click the ☆ next to a node (Connected Nodes, Quick Connect, or a net in the Net Guide) to add it here.
+      <template v-if="!live.config?.amiMock">Online/keyed status from stats.allstarlink.org, refreshed every 2 minutes.</template>
+    </p>
   </section>
 </template>
