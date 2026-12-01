@@ -173,7 +173,7 @@ const loadPrefs = () => {
     return {};
   }
 };
-export const prefs = reactive({ h24: false, ...loadPrefs() });
+export const prefs = reactive({ h24: false, theme: 'dark', ...loadPrefs() });
 watch(
   prefs,
   (v) => {

@@ -141,7 +141,7 @@ async function patch(o, body, msg) {
             :class="d === now.date && 'bg-amber-500/[0.03]'"
             :style="{
               height: `${hours.length * HOUR_H}px`,
-              backgroundImage: `repeating-linear-gradient(to bottom, rgba(63,63,70,.45) 0 1px, transparent 1px ${HOUR_H}px)`,
+              backgroundImage: `repeating-linear-gradient(to bottom, rgb(var(--c-zinc-700) / .45) 0 1px, transparent 1px ${HOUR_H}px)`,
             }"
           >
             <button

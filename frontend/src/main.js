@@ -15,6 +15,9 @@ import { watch } from 'vue';
 import { connectLive, live } from './lib/live';
 import { setTimeZone } from './lib/ct';
 import './style.css';
+import { initTheme } from './lib/theme';
+
+initTheme();
 
 const router = createRouter({
   history: createWebHistory(),

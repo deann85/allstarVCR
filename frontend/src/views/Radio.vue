@@ -220,7 +220,7 @@ const BOOLS = [
         <div class="panel-title">
           <span>Receive</span>
           <span class="flex items-center gap-2 font-sans text-xs normal-case tracking-normal">
-            <span class="h-2.5 w-2.5 rounded-full" :class="meter?.receiving ? 'bg-emerald-400 shadow-[0_0_8px_rgba(52,211,153,.8)]' : 'bg-zinc-600'"></span>
+            <span class="h-2.5 w-2.5 rounded-full" :class="meter?.receiving ? 'bg-emerald-400 shadow-glow-green' : 'bg-zinc-600'"></span>
             <span :class="meter?.receiving ? 'text-emerald-300' : 'text-zinc-500'">{{ meter?.receiving ? 'Receiving (COS active)' : 'Not receiving' }}</span>
           </span>
         </div>

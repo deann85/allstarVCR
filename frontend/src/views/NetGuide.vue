@@ -136,7 +136,7 @@ const upNext = computed(() => {
 
 const weekStrip = computed(() => Array.from({ length: 7 }, (_, i) => addDays(now.value.date, i)));
 const slotLabel = (i) => fmtTime(fromMin(i * 30), prefs.h24);
-const gridBg = `repeating-linear-gradient(to right, rgba(63,63,70,.55) 0 1px, transparent 1px ${SLOT_W}px), repeating-linear-gradient(to right, transparent 0 ${SLOT_W / 2}px, rgba(39,39,42,.6) ${SLOT_W / 2}px ${SLOT_W / 2 + 1}px, transparent ${SLOT_W / 2 + 1}px ${SLOT_W}px)`;
+const gridBg = `repeating-linear-gradient(to right, rgb(var(--c-zinc-700) / .55) 0 1px, transparent 1px ${SLOT_W}px), repeating-linear-gradient(to right, transparent 0 ${SLOT_W / 2}px, rgb(var(--c-zinc-800) / .6) ${SLOT_W / 2}px ${SLOT_W / 2 + 1}px, transparent ${SLOT_W / 2 + 1}px ${SLOT_W}px)`;
 
 function scrollToFocus() {
   const el = scroller.value;

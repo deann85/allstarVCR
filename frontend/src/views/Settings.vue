@@ -1,5 +1,6 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
+import ThemePicker from '../components/ThemePicker.vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt } from '../lib/toast';
@@ -117,6 +118,8 @@ const setKeep = async (d) => {
         Reset {{ changedCount }} change{{ changedCount === 1 ? '' : 's' }} to recommended
       </button>
     </div>
+
+    <ThemePicker />
 
     <div v-if="!s" class="panel p-6 text-sm text-zinc-500">Loading…</div>
 

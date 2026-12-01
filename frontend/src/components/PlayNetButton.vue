@@ -27,7 +27,7 @@ const click = () => (playing.value ? stopListening() : tuneIn(node.value));
     class="flex shrink-0 items-center justify-center rounded-full border transition disabled:cursor-not-allowed disabled:opacity-30"
     :class="[
       size === 'sm' ? 'h-6 w-6 text-[10px]' : 'h-7 w-7 text-xs',
-      playing ? 'border-sky-400 bg-sky-500 text-zinc-950 shadow-[0_0_10px_rgba(56,189,248,0.6)]' : 'border-zinc-600 bg-zinc-900/80 text-zinc-200 hover:border-sky-400 hover:text-sky-300',
+      playing ? 'border-sky-400 bg-sky-500 text-zinc-950 shadow-[0_0_10px_rgb(var(--c-sky-400)/0.6)]' : 'border-zinc-600 bg-zinc-900/80 text-zinc-200 hover:border-sky-400 hover:text-sky-300',
       listen.busy && 'animate-pulse',
     ]"
     :disabled="disabled || listen.busy"

@@ -14,7 +14,7 @@ const short = computed(() => {
   return `Node ${listen.localNode || live.config?.localNode || ''}`;
 });
 const dot = computed(() =>
-  listen.state === 'live' ? 'bg-sky-400 shadow-[0_0_8px_rgba(56,189,248,0.8)]' : listen.state === 'error' ? 'bg-red-500 animate-pulse' : 'bg-amber-400 animate-pulse'
+  listen.state === 'live' ? 'bg-sky-400 shadow-[0_0_8px_rgb(var(--c-sky-400)/0.8)]' : listen.state === 'error' ? 'bg-red-500 animate-pulse' : 'bg-amber-400 animate-pulse'
 );
 const full = computed(() => (listen.state === 'error' ? listen.error || 'Reconnecting' : `Listening: ${short.value}`));
 </script>
