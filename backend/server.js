@@ -30,6 +30,7 @@ const { Scheduler } = require('./src/scheduler');
 const qso1 = require('./src/qso1');
 const { Recorder } = require('./src/recorder');
 const { ListenerPool } = require('./src/listener');
+const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
 const { Nodes } = require('./src/nodes');
 const { NodeManager } = require('./src/node-manager');
@@ -367,6 +368,16 @@ api.post('/listen/tune', wrap(async (req) => {
   listenHolds.set(hold, linkKey(local, node));
   return { localNode: local, autoLinked: true, hold };
 }));
+
+/**
+ * Live listening as an MP3 stream (phones: it keeps playing with the screen locked; see live-mp3.js).
+ * ?node=<local node> (default: the main node), ?gain=1-4 (volume above 100%).
+ */
+api.get('/listen/live.mp3', (req, res, next) => {
+  const want = String(req.query.node || cfg.localNode);
+  if (!nodes.isLocal(want)) return next(new HttpError(404, 'Not one of this station\'s nodes'));
+  streamMp3(listeners.get(want), req, res, { lameBin: cfg.lameBin, gain: req.query.gain });
+});
 
 /** The browser stopped listening: drop the link it made, unless something else now needs it. */
 api.post('/listen/release', wrap(async (req) => {

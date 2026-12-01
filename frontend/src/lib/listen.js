@@ -35,7 +35,127 @@ export const listen = reactive({
   autoLinked: false,
   hold: null, // the server's id for our claim on that link; handed back when we stop
   busy: false,
+  // Phones and tablets: an MP3 stream that keeps playing with the screen locked (see below).
+  stream: typeof navigator !== 'undefined' && (/Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1)),
 });
+
+// ------------------------------------------------------------ phones: an MP3 stream
+// iOS and Android suspend Web Audio as soon as the screen locks. On phones and tablets Listen plays
+// /api/listen/live.mp3 (backend/src/live-mp3.js) in a plain <audio> element instead: that keeps
+// playing in the background, with play/pause on the lock screen (Media Session). It costs a second
+// or two of extra delay, so desktops keep the Web Audio player below.
+const UNMUTE_AFTER = 1.5; // seconds buffered before it's heard: no crackly start
+const UNMUTE_ANYWAY_MS = 6000;
+let el = null;
+let elGain = 1; // the gain the current stream was asked for (the server applies it)
+let unmuteTimer = null;
+let volTimer = null;
+let ownChangeAt = 0; // when we last changed the stream ourselves (its pause events aren't the user's)
+
+function streamUrl() {
+  elGain = Math.min(MAX_VOLUME, Math.max(1, Math.round(listen.volume)));
+  const q = new URLSearchParams({ gain: String(elGain), t: String(Date.now()) });
+  if (listen.localNode) q.set('node', listen.localNode);
+  return `/api/listen/live.mp3?${q}`;
+}
+function unmute() {
+  clearTimeout(unmuteTimer);
+  if (!el || !listen.on || !listen.stream) return;
+  el.muted = false;
+  listen.state = 'live';
+  listen.error = null;
+}
+function maybeUnmute() {
+  if (!el || !listen.on || !el.muted || el.paused) return;
+  const b = el.buffered;
+  if (b.length && b.end(b.length - 1) - el.currentTime >= UNMUTE_AFTER) unmute();
+}
+function streamLost() {
+  if (!listen.on || !listen.stream) return;
+  listen.state = 'error';
+  listen.error = 'connection lost; retrying';
+  clearTimeout(retryTimer);
+  retryTimer = setTimeout(() => listen.on && startStream(), 3000);
+}
+function audioEl() {
+  if (el) return el;
+  el = new Audio();
+  el.preload = 'none';
+  el.setAttribute('playsinline', '');
+  el.addEventListener('playing', () => listen.on && (el.muted ? maybeUnmute() : ((listen.state = 'live'), (listen.error = null))));
+  el.addEventListener('progress', maybeUnmute);
+  el.addEventListener('timeupdate', maybeUnmute);
+  el.addEventListener('waiting', () => listen.on && listen.state === 'live' && (listen.state = 'starting'));
+  el.addEventListener('error', () => el.getAttribute('src') && streamLost());
+  el.addEventListener('ended', streamLost);
+  // Paused from the lock screen or headphones: that's a stop.
+  el.addEventListener('pause', () => {
+    if (listen.on && listen.stream && el.getAttribute('src') && !el.ended && Date.now() - ownChangeAt > 1500) stopListening();
+  });
+  return el;
+}
+function startStream() {
+  const a = audioEl();
+  clearTimeout(retryTimer);
+  listen.state = 'connecting';
+  a.volume = Math.min(1, listen.volume / elGain);
+  a.muted = true;
+  clearTimeout(unmuteTimer);
+  unmuteTimer = setTimeout(unmute, UNMUTE_ANYWAY_MS);
+  ownChangeAt = Date.now();
+  a.src = streamUrl();
+  a.volume = Math.min(1, listen.volume / elGain);
+  a.play().catch((e) => {
+    if (!listen.on || e.name === 'AbortError') return;
+    if (e.name === 'NotAllowedError') {
+      stopListening();
+      listen.error = 'Tap Listen to start the audio';
+      return;
+    }
+    streamLost();
+  });
+  mediaSession(true);
+}
+function stopStream() {
+  clearTimeout(unmuteTimer);
+  clearTimeout(volTimer);
+  if (el) {
+    ownChangeAt = Date.now();
+    el.removeAttribute('src'); // before pause(), so the pause handler doesn't treat it as the user's
+    el.pause();
+    el.load();
+  }
+  mediaSession(false);
+}
+/** Lock screen / notification: what's playing, and play/pause/stop buttons. */
+function mediaSession(playing) {
+  const ms = typeof navigator !== 'undefined' && navigator.mediaSession;
+  if (!ms) return;
+  try {
+    if (playing && typeof MediaMetadata !== 'undefined') {
+      const node = listen.localNode || live.config?.localNode || '';
+      ms.metadata = new MediaMetadata({
+        title: listen.target ? `Node ${listen.target}, live` : `Node ${node}, live`,
+        artist: [live.config?.callsign, node && `via node ${node}`].filter(Boolean).join(' · ') || 'AllStarLink',
+        album: 'allstarVCR',
+      });
+      for (const [action, fn] of [
+        ['play', () => startListening(listen.localNode)],
+        ['pause', () => stopListening()],
+        ['stop', () => stopListening()],
+      ]) {
+        try {
+          ms.setActionHandler(action, fn);
+        } catch {
+          /* not supported here */
+        }
+      }
+    }
+    ms.playbackState = playing ? 'playing' : 'none';
+  } catch {
+    /* Media Session is optional */
+  }
+}
 
 let ctx = null;
 let gain = null;
@@ -138,6 +258,7 @@ function useLocalNode(localNode = '') {
   if (n === listen.localNode) return;
   listen.localNode = n;
   if (!listen.on) return;
+  if (listen.stream) return startStream();
   ws?.close();
   ws = null;
   wr = rd = 0;
@@ -150,6 +271,7 @@ export async function startListening(localNode = '') {
   useLocalNode(localNode);
   listen.on = true;
   listen.error = null;
+  if (listen.stream) return startStream();
   // Must be created from the click itself, or browsers keep it muted. Ask for 8 kHz so the browser's
   // own high-quality resampler does the conversion; fall back to resampling ourselves.
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -225,6 +347,9 @@ export async function tuneIn(node) {
   if (listen.busy) return;
   listen.busy = true;
   try {
+    // Phones only allow audio to start from the tap itself, not after waiting for the server: start
+    // the stream now (it follows to the right node once the tune answers).
+    if (listen.stream && !listen.on) startListening(listen.localNode);
     if (listen.target && listen.target !== node) await releaseTarget();
     if (listen.target !== node) {
       const r = await attempt(() => api.post('/listen/tune', { node }));
@@ -249,6 +374,7 @@ export function stopListening() {
   listen.level = 0;
   clearTimeout(retryTimer);
   clearInterval(levelTimer);
+  stopStream();
   ws?.close();
   ws = null;
   if (proc) proc.onaudioprocess = null;
@@ -262,4 +388,10 @@ export function setVolume(v) {
   listen.volume = Math.min(Math.max(Number(v) || 0, 0), MAX_VOLUME);
   localStorage.setItem('listenVolume2', String(listen.volume));
   if (gain) gain.gain.value = listen.volume;
+  if (el && listen.on && listen.stream) {
+    el.volume = Math.min(1, listen.volume / elGain);
+    // Louder than this stream's boost allows: ask for a new stream with more (once the slider settles).
+    clearTimeout(volTimer);
+    if (Math.round(listen.volume) > elGain) volTimer = setTimeout(() => listen.on && startStream(), 700);
+  }
 }
