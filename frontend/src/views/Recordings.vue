@@ -159,6 +159,7 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
               <div class="font-mono text-xs text-zinc-500">
                 {{ fmtStamp(selected.startedAt, prefs.h24) }} {{ tz.abbr }} · node {{ selected.node }} · {{ fmtDuration(selected.durationSec) }} ·
                 {{ talkers.length }} transmissions ({{ fmtDuration(totalTalk) }} of talk)
+                <template v-if="selected.silenceRemoved">· {{ fmtDuration(selected.silenceRemoved.totalSec) }} of silence removed</template>
               </div>
             </div>
             <a class="btn btn-xs" :href="`/api/recordings/${selected.id}/audio?download=1`">Download</a>
@@ -196,6 +197,13 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
                 :class="nodeColor(s.node)"
                 :style="{ left: `${(s.start / dur) * 100}%`, width: `max(2px, ${((s.end - s.start) / dur) * 100}%)` }"
                 :title="`${s.node} ${s.callsign} · ${fmtDuration(s.start)}`"
+              ></div>
+              <div
+                v-for="(c, i) in selected.silenceRemoved?.cuts || []"
+                :key="`cut${i}`"
+                class="absolute bottom-0 top-0 w-px border-l border-dashed border-zinc-500"
+                :style="{ left: `${(c.at / dur) * 100}%` }"
+                :title="`${fmtDuration(c.sec)} of silence removed here`"
               ></div>
               <div class="pointer-events-none absolute bottom-0 top-0 w-0.5 bg-red-500" :style="{ left: `${(t / dur) * 100}%` }"></div>
             </div>

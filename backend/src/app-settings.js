@@ -29,6 +29,9 @@ const RECOMMENDED = {
     // A scheduled recording starts this long after the link connects, so it doesn't catch the
     // "connected" announcement.
     startDelaySec: 4,
+    // Cut dead air from finished recordings: 'edges' (before the net starts and after it ends),
+    // 'gaps' (also quiet stretches over a minute in between), or 'off'.
+    trimSilence: 'edges',
   },
   listen: {
     // The shared listening call to the node hangs up this long after the last listener stops.
@@ -63,6 +66,7 @@ const LIMITS = {
 };
 
 const SCOPES = ['scheduled', 'all'];
+const TRIM_MODES = ['edges', 'gaps', 'off'];
 
 /** Current settings: stored values over the recommended defaults (new keys appear automatically). */
 function current(stored = {}) {
@@ -93,6 +97,9 @@ function update(stored, patch) {
       } else if (k === 'dropScope') {
         if (!SCOPES.includes(v)) throw new HttpError(400, `scheduler.dropScope must be one of: ${SCOPES.join(', ')}`);
         next[sec][k] = v;
+      } else if (k === 'trimSilence') {
+        if (!TRIM_MODES.includes(v)) throw new HttpError(400, `recorder.trimSilence must be one of: ${TRIM_MODES.join(', ')}`);
+        next[sec][k] = v;
       } else {
         next[sec][k] = int(v, LIMITS[sec][k], `${sec}.${k}`);
       }
@@ -101,4 +108,4 @@ function update(stored, patch) {
   return next;
 }
 
-module.exports = { RECOMMENDED, LIMITS, SCOPES, current, update };
+module.exports = { RECOMMENDED, LIMITS, SCOPES, TRIM_MODES, current, update };

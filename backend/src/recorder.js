@@ -12,8 +12,9 @@
  *  2. Originates a Local channel into that context. Rpt's phone mode (P) gives the call the node's
  *     audio, and it can only key the transmitter via DTMF, which this call never sends. The other
  *     leg of the Local channel runs Record(), writing a WAV into the Asterisk spool.
- *  3. On stop (or the max-duration watchdog) the channel is hung up, the WAV is encoded to MP3
- *     with lame (kept as WAV if lame is missing) and moved into DATA_DIR/recordings.
+ *  3. On stop (or the max-duration watchdog) the channel is hung up, silence before and after the
+ *     net is cut (silence.js; setting recorder.trimSilence), the WAV is encoded to MP3 with lame
+ *     (kept as WAV if lame is missing) and moved into DATA_DIR/recordings.
  *  4. While recording, the per-link keyed state from the status poller is logged as a "talker
  *     timeline" so playback can jump between transmissions.
  */
@@ -23,6 +24,8 @@ const { EventEmitter } = require('events');
 const { randomBytes } = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
+
+const silence = require('./silence');
 
 const execFileP = promisify(execFile);
 const CONTEXT = 'asl-dashboard-record';
@@ -201,16 +204,37 @@ class Recorder extends EventEmitter {
       const ranSec = (Date.parse(rec.endedAt) - Date.parse(rec.startedAt)) / 1000;
       rec.audioShort = ranSec > 30 && rec.durationSec < ranSec * 0.8 ? Math.round(ranSec) : undefined;
       if (rec.audioShort) console.warn(`[rec] ${rec.id}: ${rec.durationSec} s of audio for ${Math.round(ranSec)} s of recording`);
+      // Dead air before the net starts / after it ends (and, if chosen, long gaps) is cut, and the
+      // talker timeline moved to match. Any problem here keeps the untrimmed audio.
+      let src = rec.wav;
+      const trimmed = `${rec.wav}.trim.wav`;
+      try {
+        const mode = require('./app-settings').current(this.store.data.settings?.app).recorder.trimSilence;
+        const t = silence.trimFile(rec.wav, trimmed, mode);
+        if (t) {
+          rec.talkers = silence.mapTalkers(rec.talkers || [], t.cuts);
+          rec.recordedSec = rec.durationSec;
+          rec.durationSec = Math.round(t.durationSec);
+          rec.silenceRemoved = { totalSec: Math.round(t.removedSec), startSec: Math.round(t.startSec), endSec: Math.round(t.endSec), gaps: t.gaps,
+            // where each cut is in the trimmed audio (for markers on the timeline)
+            cuts: t.cuts.map((c) => ({ at: silence.mapTime(c.from, t.cuts), sec: Math.round(c.to - c.from) })) };
+          src = trimmed;
+          console.log(`[rec] ${rec.id}: removed ${Math.round(t.removedSec)} s of silence (start ${Math.round(t.startSec)} s, end ${Math.round(t.endSec)} s, ${t.gaps} gaps)`);
+        }
+      } catch (e) {
+        console.warn(`[rec] ${rec.id}: silence trim skipped (${e.message})`);
+        fs.rmSync(trimmed, { force: true });
+      }
       let out = path.join(this.dir, `${rec.id}.mp3`);
       try {
-        await execFileP(this.cfg.lameBin, ['--quiet', '-m', 'm', '-b', '24', rec.wav, out], { timeout: 10 * 60e3 });
-        fs.unlinkSync(rec.wav);
+        await execFileP(this.cfg.lameBin, ['--quiet', '-m', 'm', '-b', '24', src, out], { timeout: 10 * 60e3 });
       } catch (e) {
         console.warn(`[rec] lame failed (${e.message}); keeping WAV`);
         out = path.join(this.dir, `${rec.id}.wav`);
-        fs.copyFileSync(rec.wav, out);
-        fs.unlinkSync(rec.wav);
+        fs.copyFileSync(src, out);
       }
+      fs.rmSync(rec.wav, { force: true });
+      fs.rmSync(trimmed, { force: true });
       rec.file = path.basename(out);
       rec.sizeBytes = fs.statSync(out).size;
       rec.status = 'ready';

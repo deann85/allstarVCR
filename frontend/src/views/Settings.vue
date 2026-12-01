@@ -55,6 +55,14 @@ const SECTIONS = [
     fields: [
       { key: 'maxMinutes', label: 'Default length limit for manual recordings', help: 'A safety stop if you forget. Scheduled recordings end with their schedule.', type: 'select', options: [30, 60, 90, 120, 180, 240, 360, 480, 720], fmt: mins },
       { key: 'startDelaySec', label: 'Start scheduled recordings after the link connects by', help: 'Skips the "connected" announcement at the start of the recording.', type: 'select', options: [0, 2, 4, 6, 10, 15, 30], fmt: secs },
+      {
+        key: 'trimSilence',
+        label: 'Remove silence from recordings',
+        help: 'When a recording ends, dead air before the net starts and after it ends is cut (a hub ID in an empty channel counts as dead air). The transmission list moves to match.',
+        type: 'select',
+        options: ['edges', 'gaps', 'off'],
+        fmt: (v) => ({ edges: 'Before and after the net', gaps: 'Also gaps over 1 minute', off: 'Keep everything' })[v],
+      },
     ],
   },
   {
