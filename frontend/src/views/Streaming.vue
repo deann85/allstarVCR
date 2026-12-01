@@ -40,7 +40,8 @@ watch(() => live.rev.streams, load);
 watch(() => live.rev.nodes, loadSetup);
 
 const nodes = computed(() => live.config?.nodes || []);
-// Destinations tried on a real node so far; the rest are marked "not tested yet" in the picker.
+// Destinations tried on a real node so far; the rest are marked "untested" (in the picker and on
+// each saved stream). Add a destination here once it has been confirmed working.
 const TESTED = new Set(['youtube']);
 const PRESET_ORDER = ['broadcastify', 'youtube', 'facebook', 'twitch', 'icecast', 'rtmp'];
 const HELP = {
@@ -180,7 +181,7 @@ async function removePicture(s) {
           </p>
           <p class="mt-2 max-w-3xl text-xs text-amber-300/90">
             Beta: so far only YouTube has been tested on a real node. Broadcastify, Facebook, Twitch, Icecast and other RTMP
-            servers should work the same way but haven't been tried yet. If one gives you trouble, please let us know.
+            servers should work the same way but haven't been tried yet, so they're marked "untested". If one gives you trouble, please let us know.
           </p>
         </div>
         <button class="btn btn-primary" @click="choosing = true">+ Add a stream</button>
@@ -217,6 +218,7 @@ async function removePicture(s) {
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-baseline gap-x-2">
             <span class="font-semibold text-zinc-100">{{ s.name }}</span>
+            <span v-if="!TESTED.has(s.preset)" class="badge bg-amber-500/15 text-amber-300" title="Not tried on a real node yet; please report how it goes">untested</span>
             <span class="text-xs text-zinc-500">{{ s.label }} · node {{ s.node }}</span>
           </div>
           <div class="truncate font-mono text-xs text-zinc-500">{{ target(s) }}</div>
@@ -273,7 +275,7 @@ async function removePicture(s) {
           <div class="font-semibold text-zinc-100">
             {{ presetOf(p).label }}
             <span v-if="TESTED.has(p)" class="badge ml-1 bg-emerald-500/15 text-emerald-400">tested</span>
-            <span v-else class="badge ml-1 bg-zinc-500/15 text-zinc-400">not tested yet</span>
+            <span v-else class="badge ml-1 bg-amber-500/15 text-amber-300" title="Not tried on a real node yet">untested</span>
           </div>
           <div class="text-xs text-zinc-500">{{ presetOf(p).kind === 'icecast' ? 'Audio stream' : 'Video stream (audio + picture)' }}</div>
         </button>
