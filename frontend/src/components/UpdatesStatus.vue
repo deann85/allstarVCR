@@ -65,14 +65,14 @@ const footerText = computed(() => {
   const d = dash.value ? `dashboard ${dash.value.result} ${fmtStamp(dash.value.lastRun, prefs.h24)}` : 'dashboard: waiting for first run';
   return `Security updates · ${os} · ${d}`;
 });
-const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped: 'text-zinc-400', 'rolled-back': 'text-amber-400', error: 'text-red-400' };
+const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped: 'text-zinc-400', 'rolled-back': 'text-warn-400', error: 'text-red-400' };
 </script>
 
 <template>
   <button
     v-if="props.variant === 'chip' && attention"
     class="badge py-1 text-zinc-950"
-    :class="rel?.available && attention.endsWith('available') ? 'bg-sky-400 hover:bg-sky-300' : 'bg-amber-500 hover:bg-amber-400'"
+    :class="rel?.available && attention.endsWith('available') ? 'bg-sky-400 hover:bg-sky-300' : 'bg-warn-500 hover:bg-warn-400'"
     :title="`${attention}: click for details`"
     @click="open = true"
   >
@@ -109,12 +109,12 @@ const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped
         </div>
       </section>
       <BetaPanel @changed="checkNow" />
-      <div v-if="sys.reboot" class="rounded-md border border-amber-600 bg-amber-950/40 p-3 text-amber-200">
+      <div v-if="sys.reboot" class="rounded-md border border-warn-600 bg-warn-950/40 p-3 text-warn-200">
         <div class="font-semibold">A reboot is needed to finish installing updates</div>
         <div v-if="sys.reboot.packages.length" class="mt-1 font-mono text-xs">{{ sys.reboot.packages.join(', ') }}</div>
         <div class="mt-2 text-xs">Nothing reboots automatically. When no net is running: <code class="font-mono">sudo reboot</code></div>
       </div>
-      <div v-else-if="staleLibs.length" class="rounded-md border border-amber-600 bg-amber-950/40 p-3 text-amber-200">
+      <div v-else-if="staleLibs.length" class="rounded-md border border-warn-600 bg-warn-950/40 p-3 text-warn-200">
         <div class="font-semibold">Asterisk is still running pre-update libraries</div>
         <div class="mt-1 font-mono text-xs">{{ staleLibs.join(', ') }}</div>
         <div class="mt-2 text-xs">
@@ -149,7 +149,7 @@ const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped
               <li v-for="c in dash.lastChange.changes" :key="c">{{ c }}</li>
             </ul>
           </div>
-          <div v-if="dash.audit" class="text-xs" :class="dash.audit.total ? 'text-amber-400' : 'text-emerald-400'">
+          <div v-if="dash.audit" class="text-xs" :class="dash.audit.total ? 'text-warn-400' : 'text-emerald-400'">
             {{
               dash.audit.total
                 ? `${dash.audit.total} known issue(s) need a major-version upgrade (${dash.audit.high} high, ${dash.audit.critical} critical); these aren't applied automatically`

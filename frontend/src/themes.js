@@ -18,8 +18,9 @@ export const THEMES = [
 ];
 
 export const SHADES = [50, 100, 200, 300, 400, 500, 600, 700, 800, 900, 950];
-// The palettes the pages use (see the frontend's class names).
-export const PALETTES = ['zinc', 'amber', 'red', 'emerald', 'sky', 'violet', 'pink', 'cyan', 'orange', 'lime'];
+// The palettes the pages use (see the frontend's class names). 'warn' is for notices and warnings
+// (REBOOT NEEDED, "changed", "untested", caution boxes): always amber, whatever the theme's accent.
+export const PALETTES = ['zinc', 'amber', 'warn', 'red', 'emerald', 'sky', 'violet', 'pink', 'cyan', 'orange', 'lime'];
 
 /**
  * How each theme is built from Tailwind's palettes:

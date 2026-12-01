@@ -163,7 +163,7 @@ async function cancelAutoTune(s) {
         </select>
       </label>
       <p v-if="fromNode" class="text-xs text-zinc-500">Recording nodes only listen: Tune / Connect monitors the net from node {{ fromNode }}.</p>
-      <div v-if="link" class="rounded-md border border-amber-600/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-200">
+      <div v-if="link" class="rounded-md border border-warn-600/50 bg-warn-500/10 px-3 py-2 text-xs text-warn-200">
         Already linked to {{ net.node }}{{ fromLabel(linkedNode) }} ({{ link.mode }}).
       </div>
       <div class="grid grid-cols-3 gap-2">

@@ -71,15 +71,15 @@ async function toggle() {
         </div>
       </div>
 
-      <div v-if="busy" class="mt-3 flex items-center gap-2 text-sm text-amber-300">
-        <span class="h-2 w-2 animate-pulse rounded-full bg-amber-400"></span>
+      <div v-if="busy" class="mt-3 flex items-center gap-2 text-sm text-warn-300">
+        <span class="h-2 w-2 animate-pulse rounded-full bg-warn-400"></span>
         Switching to {{ v.busy.mode === 'iax' ? 'IAX' : 'HTTP' }} registration…
       </div>
       <ul v-else-if="iax && v.iax.length" class="mt-3 space-y-1 text-sm">
         <li v-for="r in v.iax" :key="r.node" class="flex flex-wrap items-center gap-x-3">
-          <span class="h-2 w-2 rounded-full" :class="/^Registered/i.test(r.state) ? 'bg-emerald-400' : 'bg-amber-400'"></span>
+          <span class="h-2 w-2 rounded-full" :class="/^Registered/i.test(r.state) ? 'bg-emerald-400' : 'bg-warn-400'"></span>
           <span class="w-20 font-mono text-amber-400">{{ r.node }}</span>
-          <span :class="/^Registered/i.test(r.state) ? 'text-zinc-300' : 'text-amber-300'">{{ r.state }}</span>
+          <span :class="/^Registered/i.test(r.state) ? 'text-zinc-300' : 'text-warn-300'">{{ r.state }}</span>
           <span v-if="r.perceived && r.perceived !== '<Unregistered>'" class="text-xs text-zinc-500">seen as {{ r.perceived }}</span>
         </li>
       </ul>

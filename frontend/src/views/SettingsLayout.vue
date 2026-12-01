@@ -20,7 +20,7 @@ const tabs = [
         :exact-active-class="'navlink-active'"
       >
         {{ t.label }}
-        <span v-if="t.beta" class="badge ml-1 bg-amber-500/15 text-amber-300">beta</span>
+        <span v-if="t.beta" class="badge ml-1 bg-warn-500/15 text-warn-300">beta</span>
       </router-link>
     </nav>
     <router-view />

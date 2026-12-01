@@ -63,9 +63,9 @@ const lastInstall = computed(() => (setup.value?.lastResult?.action === 'install
 
 const STATE = {
   off: { dot: 'bg-zinc-600', text: 'Off', cls: 'text-zinc-500' },
-  starting: { dot: 'bg-amber-400 animate-pulse', text: 'Starting', cls: 'text-amber-300' },
+  starting: { dot: 'bg-warn-400 animate-pulse', text: 'Starting', cls: 'text-warn-300' },
   live: { dot: 'bg-red-500 animate-pulse', text: 'Live', cls: 'text-red-300' },
-  retrying: { dot: 'bg-amber-500', text: 'Reconnecting', cls: 'text-amber-300' },
+  retrying: { dot: 'bg-warn-500', text: 'Reconnecting', cls: 'text-warn-300' },
   error: { dot: 'bg-red-700', text: 'Problem', cls: 'text-red-400' },
 };
 const state = (s) => STATE[s.status?.state] || STATE.off;
@@ -172,14 +172,14 @@ async function removePicture(s) {
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-zinc-100">
-            Live streaming <span class="badge ml-1 align-middle bg-amber-500/15 text-amber-300">beta</span>
+            Live streaming <span class="badge ml-1 align-middle bg-warn-500/15 text-warn-300">beta</span>
           </h1>
           <p class="mt-1 max-w-3xl text-sm text-zinc-400">
             Send your node's audio live to Broadcastify, YouTube, Facebook, Twitch or any Icecast or RTMP server. Streams listen
             only: they hear what your node hears and can never key your transmitter. A stream that's on stays on, also after a
             restart, and reconnects by itself if the internet drops.
           </p>
-          <p class="mt-2 max-w-3xl text-xs text-amber-300/90">
+          <p class="mt-2 max-w-3xl text-xs text-warn-300/90">
             Beta: so far only YouTube has been tested on a real node. Broadcastify, Facebook, Twitch, Icecast and other RTMP
             servers should work the same way but haven't been tried yet, so they're marked "untested". If one gives you trouble, please let us know.
           </p>
@@ -188,10 +188,10 @@ async function removePicture(s) {
       </div>
     </section>
 
-    <div v-if="needFfmpeg" class="panel flex flex-wrap items-center gap-3 border-amber-700/60 bg-amber-950/30 p-4 text-sm">
-      <div class="flex-1 text-amber-200">
+    <div v-if="needFfmpeg" class="panel flex flex-wrap items-center gap-3 border-warn-700/60 bg-warn-950/30 p-4 text-sm">
+      <div class="flex-1 text-warn-200">
         <div class="font-semibold">Video streams need ffmpeg</div>
-        <div class="text-xs text-amber-200/80">
+        <div class="text-xs text-warn-200/80">
           YouTube, Facebook and other video sites need a picture with the audio, which ffmpeg makes. It's a one-time install
           (about 100 MB).
         </div>
@@ -200,9 +200,9 @@ async function removePicture(s) {
       <button v-if="setup?.helperInstalled" class="btn btn-primary" :disabled="installing || (setup?.busy && !installing)" @click="installFfmpeg">
         {{ installing ? 'Installing…' : 'Install ffmpeg' }}
       </button>
-      <div v-else class="text-xs text-amber-200">
+      <div v-else class="text-xs text-warn-200">
         On the node: <code class="font-mono">sudo apt install ffmpeg</code>, then
-        <button class="text-amber-400 hover:underline" @click="recheck">check again</button>
+        <button class="text-warn-400 hover:underline" @click="recheck">check again</button>
       </div>
     </div>
 
@@ -218,7 +218,7 @@ async function removePicture(s) {
         <div class="min-w-0 flex-1">
           <div class="flex flex-wrap items-baseline gap-x-2">
             <span class="font-semibold text-zinc-100">{{ s.name }}</span>
-            <span v-if="!TESTED.has(s.preset)" class="badge bg-amber-500/15 text-amber-300" title="Not tried on a real node yet; please report how it goes">untested</span>
+            <span v-if="!TESTED.has(s.preset)" class="badge bg-warn-500/15 text-warn-300" title="Not tried on a real node yet; please report how it goes">untested</span>
             <span class="text-xs text-zinc-500">{{ s.label }} · node {{ s.node }}</span>
           </div>
           <div class="truncate font-mono text-xs text-zinc-500">{{ target(s) }}</div>
@@ -240,7 +240,7 @@ async function removePicture(s) {
           <span class="absolute top-0.5 h-4 w-4 rounded-full bg-zinc-100 transition-all" :class="s.on ? 'left-6' : 'left-0.5'"></span>
         </button>
       </div>
-      <p v-if="s.on && s.status.message && s.status.state !== 'live'" class="mt-2 text-xs" :class="s.status.state === 'error' ? 'text-red-400' : 'text-amber-300'">
+      <p v-if="s.on && s.status.message && s.status.state !== 'live'" class="mt-2 text-xs" :class="s.status.state === 'error' ? 'text-red-400' : 'text-warn-300'">
         {{ s.status.message }}
       </p>
       <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-3">
@@ -275,7 +275,7 @@ async function removePicture(s) {
           <div class="font-semibold text-zinc-100">
             {{ presetOf(p).label }}
             <span v-if="TESTED.has(p)" class="badge ml-1 bg-emerald-500/15 text-emerald-400">tested</span>
-            <span v-else class="badge ml-1 bg-amber-500/15 text-amber-300" title="Not tried on a real node yet">untested</span>
+            <span v-else class="badge ml-1 bg-warn-500/15 text-warn-300" title="Not tried on a real node yet">untested</span>
           </div>
           <div class="text-xs text-zinc-500">{{ presetOf(p).kind === 'icecast' ? 'Audio stream' : 'Video stream (audio + picture)' }}</div>
         </button>

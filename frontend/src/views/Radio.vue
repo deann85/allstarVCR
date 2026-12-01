@@ -69,7 +69,7 @@ const meterZone = computed(() => {
   if (p == null || !meter.value?.receiving) return { cls: 'bg-zinc-600', text: 'Not receiving' };
   if (p > -9.5) return { cls: 'bg-red-500', text: 'Too loud: lower the receive level' };
   if (p >= -17) return { cls: 'bg-emerald-400', text: 'Good' };
-  return { cls: 'bg-amber-400', text: 'Quiet: raise the receive level' };
+  return { cls: 'bg-warn-400', text: 'Quiet: raise the receive level' };
 });
 const pos = (db) => `${((db + 40) / 40) * 100}%`;
 
@@ -196,10 +196,10 @@ const BOOLS = [
     </section>
 
     <template v-else>
-      <div v-if="!v.hasUsb" class="panel border-amber-700/60 bg-amber-950/30 p-4 text-sm text-amber-200">
+      <div v-if="!v.hasUsb" class="panel border-warn-700/60 bg-warn-950/30 p-4 text-sm text-warn-200">
         The radio interface isn't connected right now. Plug it in (on a HotSpotRadio-USB, the USB-C plug on its normal side, green light
         flashing), wait a few seconds, then
-        <button class="text-amber-400 hover:underline" @click="load">check again</button>.
+        <button class="text-warn-400 hover:underline" @click="load">check again</button>.
       </div>
 
       <!-- preset -->
@@ -261,7 +261,7 @@ const BOOLS = [
             {{ toneBusy ? 'Transmitting…' : 'Send a test tone' }}
           </button>
           <template v-else>
-            <span class="text-xs text-amber-200">This keys your transmitter for 5 seconds with a 1 kHz tone. Go ahead?</span>
+            <span class="text-xs text-warn-200">This keys your transmitter for 5 seconds with a 1 kHz tone. Go ahead?</span>
             <button class="btn btn-xs btn-danger" @click="testTone">Transmit</button>
             <button class="btn btn-ghost btn-xs" @click="toneConfirm = false">Cancel</button>
           </template>
@@ -322,7 +322,7 @@ const BOOLS = [
       </section>
 
       <div class="sticky bottom-2 z-10 flex flex-wrap items-center justify-end gap-2 rounded-lg border border-zinc-800 bg-zinc-950/90 p-3 backdrop-blur">
-        <span class="mr-auto text-xs" :class="dirty ? 'text-amber-300' : 'text-zinc-500'">{{ dirty ? 'Unsaved changes' : 'Saved' }}</span>
+        <span class="mr-auto text-xs" :class="dirty ? 'text-warn-300' : 'text-zinc-500'">{{ dirty ? 'Unsaved changes' : 'Saved' }}</span>
         <button class="btn btn-ghost" :disabled="!dirty" @click="revert">Undo changes</button>
         <button class="btn btn-primary" :disabled="!dirty" @click="save">Save to node</button>
       </div>

@@ -101,7 +101,7 @@ function disconnectAll() {
         <span v-if="info.stats?.online === true" class="ml-2 badge bg-emerald-500/15 text-emerald-400">online</span>
         <span v-else-if="info.stats?.online === false" class="ml-2 badge bg-zinc-700 text-zinc-400">offline</span>
       </template>
-      <span v-else-if="target === live.config?.localNode" class="text-amber-500">That's this node.</span>
+      <span v-else-if="target === live.config?.localNode" class="text-warn-500">That's this node.</span>
     </div>
   </section>
 </template>

@@ -125,7 +125,7 @@ async function copy(text) {
       </div>
     </form>
 
-    <div v-if="info && !info.publicPort" class="mt-3 rounded-md border border-amber-700/60 bg-amber-950/30 p-3 text-xs leading-relaxed text-amber-100">
+    <div v-if="info && !info.publicPort" class="mt-3 rounded-md border border-warn-700/60 bg-warn-950/30 p-3 text-xs leading-relaxed text-warn-100">
       <b>To make the widget reachable from QRZ:</b>
       <ol class="ml-4 mt-1 list-decimal space-y-0.5">
         <li>Add <code class="font-mono">PUBLIC_WIDGET_PORT=8090</code> to <code class="font-mono">.env</code> and re-run the installer.</li>
@@ -151,7 +151,7 @@ async function copy(text) {
         title="Widget preview"
       ></iframe>
       <img v-else :key="previewSrc" :src="previewSrc" alt="Widget image preview" class="max-w-full rounded-lg" />
-      <p v-if="dirty" class="mt-1 text-[11px] text-amber-400">Save to see your changes in the preview.</p>
+      <p v-if="dirty" class="mt-1 text-[11px] text-warn-400">Save to see your changes in the preview.</p>
     </div>
 
     <div class="mt-4 space-y-3">

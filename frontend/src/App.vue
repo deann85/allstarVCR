@@ -59,9 +59,9 @@ const reload = () => window.location.reload();
       <div v-if="!live.wsConnected" class="bg-red-950/80 px-4 py-1 text-center text-xs text-red-300">
         Lost connection to the dashboard server. Reconnecting…
       </div>
-      <div v-else-if="live.updateAvailable" class="flex items-center justify-center gap-3 bg-amber-500 px-4 py-1.5 text-sm font-medium text-zinc-950">
+      <div v-else-if="live.updateAvailable" class="flex items-center justify-center gap-3 bg-warn-500 px-4 py-1.5 text-sm font-medium text-zinc-950">
         The dashboard was updated. Reload to get the new version.
-        <button class="rounded bg-zinc-950 px-3 py-0.5 text-xs font-semibold text-amber-400 hover:bg-zinc-800" @click="reload">Reload</button>
+        <button class="rounded bg-zinc-950 px-3 py-0.5 text-xs font-semibold text-warn-400 hover:bg-zinc-800" @click="reload">Reload</button>
       </div>
     </header>
 

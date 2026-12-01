@@ -137,7 +137,7 @@ const setKeep = async (d) => {
               <div class="flex flex-wrap items-center gap-2 text-sm font-medium text-zinc-100">
                 {{ f.label }}
                 <span v-if="isRec(sec.key, f.key)" class="badge bg-emerald-500/15 text-emerald-400">recommended</span>
-                <span v-else class="badge bg-amber-500/15 text-amber-300">changed</span>
+                <span v-else class="badge bg-warn-500/15 text-warn-300">changed</span>
               </div>
               <div v-if="f.help" class="mt-0.5 text-xs text-zinc-500">{{ f.help }}</div>
             </div>

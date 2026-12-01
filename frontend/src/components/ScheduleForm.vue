@@ -56,7 +56,7 @@ function submit() {
         <option v-for="n in spares" :key="n.number" :value="n.number">{{ n.label }} · node {{ n.number }}</option>
       </select>
       <div v-if="onSpare" class="mt-1 text-xs text-zinc-500">Recording nodes only listen (monitor). They never transmit into the net.</div>
-      <div v-if="needsEnd" class="mt-1 text-xs text-amber-400">Set a disconnect time below, so the recording node is freed when the net ends.</div>
+      <div v-if="needsEnd" class="mt-1 text-xs text-warn-400">Set a disconnect time below, so the recording node is freed when the net ends.</div>
     </div>
 
     <div v-if="!onSpare">

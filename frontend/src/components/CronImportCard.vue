@@ -57,7 +57,7 @@ const dismiss = () => attempt(() => api.post('/cron-import/dismiss')).then(load)
           other; give them a name.
         </p>
         <p v-if="imp.already.length" class="mt-1 text-zinc-400">Already scheduled here, so not added twice: {{ imp.already.join(', ') }}.</p>
-        <p v-if="imp.tzNote" class="mt-1 text-amber-300">{{ imp.tzNote }}</p>
+        <p v-if="imp.tzNote" class="mt-1 text-warn-300">{{ imp.tzNote }}</p>
         <p v-if="imp.skipped.length" class="mt-1 text-red-300">
           Switched off but could not be made into schedules: {{ imp.skipped.join('; ') }}. Use Undo to turn the cron lines back on.
         </p>

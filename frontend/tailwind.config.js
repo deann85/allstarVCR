@@ -37,7 +37,8 @@ function themeVars(recipe) {
   if (recipe.dark900) neutral[900] = rgb(recipe.dark900);
   set('zinc', neutral, recipe.light ? MIRROR : null);
   set('amber', palette(recipe.accent), recipe.light ? LIGHT_COLOUR : null);
-  for (const p of PALETTES.filter((x) => x !== 'zinc' && x !== 'amber')) set(p, palette(p), recipe.light ? LIGHT_COLOUR : null);
+  set('warn', palette('amber'), recipe.light ? LIGHT_COLOUR : null); // warnings: amber in every theme
+  for (const p of PALETTES.filter((x) => !['zinc', 'amber', 'warn'].includes(x))) set(p, palette(p), recipe.light ? LIGHT_COLOUR : null);
   out['color-scheme'] = recipe.light ? 'light' : 'dark';
   return out;
 }

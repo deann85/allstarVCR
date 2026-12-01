@@ -65,8 +65,8 @@ async function disable() {
     <div v-if="!v" class="text-sm text-zinc-500">Loading…</div>
     <template v-else>
       <!-- status -->
-      <div v-if="busy" class="flex items-center gap-2 text-sm text-amber-300">
-        <span class="h-2 w-2 animate-pulse rounded-full bg-amber-400"></span>
+      <div v-if="busy" class="flex items-center gap-2 text-sm text-warn-300">
+        <span class="h-2 w-2 animate-pulse rounded-full bg-warn-400"></span>
         {{ v.busy.action === 'wg-enable' ? 'Setting up the tunnel and checking it (up to a few minutes)…' : 'Turning the tunnel off…' }}
       </div>
       <div v-else-if="v.enabled" class="space-y-1 text-sm">
@@ -77,7 +77,7 @@ async function disable() {
           <span v-if="!v.up" class="text-red-400">(the tunnel is down)</span>
         </div>
         <div v-if="verified" class="text-zinc-400">The internet sees this node at <span class="font-mono">{{ v.publicIp }}</span>, so other AllStar nodes can connect to it.</div>
-        <div v-else-if="v.publicIp" class="text-amber-400">The internet sees this node at <span class="font-mono">{{ v.publicIp }}</span>, not its 44Net address.</div>
+        <div v-else-if="v.publicIp" class="text-warn-400">The internet sees this node at <span class="font-mono">{{ v.publicIp }}</span>, not its 44Net address.</div>
         <div class="text-xs text-zinc-500">Only AllStarLink (IAX2) is allowed in on the 44Net address; this dashboard, Cockpit and SSH stay on your local network.</div>
       </div>
       <p v-else class="text-sm text-zinc-400">
@@ -121,7 +121,7 @@ async function disable() {
               placeholder="[Interface]&#10;PrivateKey = REPLACE_WITH_YOUR_PRIVATE_KEY&#10;Address = 44.x.x.x/32&#10;…&#10;[Peer]&#10;…"
             ></textarea>
           </label>
-          <p v-if="config && !looksRight" class="text-xs text-amber-400">
+          <p v-if="config && !looksRight" class="text-xs text-warn-400">
             That doesn't look like a 44Net Connect config yet: it needs [Interface] with a 44.x.x.x Address, and [Peer].
           </p>
           <label class="block">

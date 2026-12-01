@@ -140,7 +140,7 @@ async function rename(n, label) {
           </div>
           <span v-if="n.main" class="badge bg-emerald-500/15 text-emerald-300">main</span>
           <template v-else>
-            <span v-if="n.inAsterisk === false" class="badge bg-amber-500/15 text-amber-300">not active yet</span>
+            <span v-if="n.inAsterisk === false" class="badge bg-warn-500/15 text-warn-300">not active yet</span>
             <span v-else class="badge bg-sky-500/15 text-sky-300">recording node</span>
             <button
               v-if="!n.fromEnv"
@@ -166,8 +166,8 @@ async function rename(n, label) {
         That did not work: {{ setup.lastResult.message }}
       </div>
 
-      <div v-if="setup.restartNeeded && !busy" class="mt-3 rounded-lg border border-amber-700/70 bg-amber-950/30 p-3 text-sm">
-        <div class="font-semibold text-amber-200">Almost done: Asterisk needs a restart</div>
+      <div v-if="setup.restartNeeded && !busy" class="mt-3 rounded-lg border border-warn-700/70 bg-warn-950/30 p-3 text-sm">
+        <div class="font-semibold text-warn-200">Almost done: Asterisk needs a restart</div>
         <p class="mt-1 text-zinc-300">
           allstarVCR restarts it by itself as soon as nothing is going on
           <template v-if="setup.waitingFor"> (right now {{ setup.waitingFor }})</template>.
@@ -235,11 +235,11 @@ async function rename(n, label) {
             AllStarLink gives every node on one server the same node password, so node {{ number }} uses node
             {{ nearest }}'s. allstarVCR copies it from your node's settings.
           </p>
-          <p v-else-if="validNumber && !isPrivate && nearest && pwMode === 'auto'" class="text-xs text-amber-400">
+          <p v-else-if="validNumber && !isPrivate && nearest && pwMode === 'auto'" class="text-xs text-warn-400">
             {{ number }} isn't close to your other nodes, so it is probably on a different AllStarLink server with
             its own node password. Copy it from the portal's Node Settings.
           </p>
-          <p v-if="isPrivate" class="text-xs text-amber-400">
+          <p v-if="isPrivate" class="text-xs text-warn-400">
             Numbers 1000-1999 are private nodes. They need no password, but public nets usually won't accept a link from them.
             To record public nets, use a registered number from the portal.
           </p>

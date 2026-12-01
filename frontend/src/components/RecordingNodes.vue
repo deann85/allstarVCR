@@ -55,7 +55,7 @@ const toggleListen = (n) => (hearing(n) ? stopListening() : startListening(n));
           <span class="truncate font-semibold text-zinc-100">{{ c.label }}</span>
           <span class="ml-auto font-mono text-sm text-amber-400">{{ c.number }}</span>
         </div>
-        <div class="mt-1 text-xs" :class="c.rec ? 'text-red-300' : c.ok ? 'text-zinc-400' : 'text-amber-400'">
+        <div class="mt-1 text-xs" :class="c.rec ? 'text-red-300' : c.ok ? 'text-zinc-400' : 'text-warn-400'">
           {{ c.state }}<template v-if="c.rec"> · {{ c.rec.label }}</template>
         </div>
         <ul v-if="c.conns.length" class="mt-2 space-y-1">

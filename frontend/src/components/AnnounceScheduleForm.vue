@@ -40,7 +40,7 @@ function submit() {
 
 <template>
   <form class="space-y-5" @submit.prevent="submit">
-    <div v-if="!announcements.length" class="rounded-lg border border-amber-600/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+    <div v-if="!announcements.length" class="rounded-lg border border-warn-600/40 bg-warn-500/10 p-3 text-sm text-warn-200">
       Your announcement library is empty. Create one on the
       <router-link to="/settings/announcements" class="underline">Settings → Announcements</router-link> first.
     </div>
@@ -87,7 +87,7 @@ function submit() {
         </div>
       </div>
     </div>
-    <p v-if="f.mode === 'global'" class="-mt-3 text-xs text-amber-400">Everyone on the linked nodes hears it too. On a big hub or network, only do this with the owner's blessing.</p>
+    <p v-if="f.mode === 'global'" class="-mt-3 text-xs text-warn-400">Everyone on the linked nodes hears it too. On a big hub or network, only do this with the owner's blessing.</p>
 
     <div>
       <div class="flex items-center justify-between">
@@ -112,7 +112,7 @@ function submit() {
             <TimeInput v-model="f.repeatUntil" />
           </div>
           <div v-else class="py-1.5 text-xs text-zinc-500">Plays once at that time</div>
-          <div v-if="repeat" class="mt-1 text-[11px]" :class="plays ? 'text-zinc-500' : 'text-amber-400'">
+          <div v-if="repeat" class="mt-1 text-[11px]" :class="plays ? 'text-zinc-500' : 'text-warn-400'">
             {{ plays ? `${plays} plays: ${fmtTime(f.time, prefs.h24)} to ${fmtTime(f.repeatUntil, prefs.h24)}` : 'The end must be later the same day than the first play' }}
           </div>
         </div>

@@ -2,7 +2,7 @@
 import { toasts } from '../lib/toast';
 const cls = {
   ok: 'border-emerald-600 bg-emerald-950/95 text-emerald-200',
-  warn: 'border-amber-500 bg-amber-950/95 text-amber-200',
+  warn: 'border-warn-500 bg-warn-950/95 text-warn-200',
   error: 'border-red-600 bg-red-950/95 text-red-200',
   info: 'border-zinc-600 bg-zinc-900/95 text-zinc-200',
 };

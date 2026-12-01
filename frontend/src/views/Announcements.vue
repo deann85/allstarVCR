@@ -321,7 +321,7 @@ function remove(a) {
 
       <!-- Text to speech -->
       <div v-if="tab === 'tts'" class="space-y-3">
-        <div v-if="tts && !tts.installed" class="rounded-lg border border-amber-600/40 bg-amber-500/10 p-3 text-sm text-amber-200">
+        <div v-if="tts && !tts.installed" class="rounded-lg border border-warn-600/40 bg-warn-500/10 p-3 text-sm text-warn-200">
           <template v-if="tts.busy">Installing text to speech (AllStarLink's asl3-tts, about 110 MB). This takes a few minutes…</template>
           <template v-else>
             <p>Text to speech needs AllStarLink's <span class="font-mono">asl3-tts</span> package (the Piper voice engine, about 110 MB). It runs on the node itself, with no online service.</p>
@@ -412,7 +412,7 @@ function remove(a) {
               {{ busy ? 'Creating…' : 'Create announcement' }}
             </button>
           </div>
-          <p v-if="missing.length" class="text-xs text-amber-400">Fill in: {{ missing.join(', ') }}</p>
+          <p v-if="missing.length" class="text-xs text-warn-400">Fill in: {{ missing.join(', ') }}</p>
           <p v-if="busy" class="text-xs text-zinc-500">Speaking it takes a few seconds, or up to a minute for long text on a Pi Zero.</p>
 
           <div class="border-t border-zinc-800 pt-3">
@@ -449,7 +449,7 @@ function remove(a) {
 
       <!-- Microphone -->
       <div v-else-if="tab === 'mic'" class="space-y-3">
-        <p v-if="!micOk" class="text-sm text-amber-300">
+        <p v-if="!micOk" class="text-sm text-warn-300">
           The browser only allows the microphone on a secure (https://) page. Open the dashboard with https:// to record here, or record on your phone and use Import a file.
         </p>
         <template v-else>

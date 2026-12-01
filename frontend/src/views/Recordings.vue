@@ -80,7 +80,7 @@ const setKeep = (days) => attempt(() => api.put('/recordings-settings', { keepDa
 
 const statusCls = {
   recording: 'bg-red-600 text-white animate-pulse',
-  processing: 'bg-amber-500/20 text-amber-300',
+  processing: 'bg-warn-500/20 text-warn-300',
   ready: 'bg-emerald-500/15 text-emerald-400',
   failed: 'bg-red-900/60 text-red-300',
 };
@@ -131,7 +131,7 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
               </div>
               <RecWave v-if="r.status === 'ready'" :rec="r" :p="p" class="mt-2" />
               <div v-if="r.error" class="mt-1 text-xs text-red-400">{{ r.error }}</div>
-              <div v-else-if="r.stopReason?.includes('dropped')" class="mt-1 text-xs text-amber-400">Stopped early: {{ r.stopReason }}</div>
+              <div v-else-if="r.stopReason?.includes('dropped')" class="mt-1 text-xs text-warn-400">Stopped early: {{ r.stopReason }}</div>
               <div v-else-if="r.status === 'recording' && r.targetNode" class="mt-1 text-xs text-zinc-500">Stops if node {{ r.targetNode }} drops</div>
             </li>
           </ul>
