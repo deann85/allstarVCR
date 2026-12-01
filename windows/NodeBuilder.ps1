@@ -1203,6 +1203,11 @@ $imgLabel = New-Object System.Windows.Forms.Label
 $imgLabel.AutoSize = $true; $imgLabel.MaximumSize = New-Object System.Drawing.Size(500, 0)
 $imgLabel.Text = 'Checking the latest AllStarLink image...'
 [void](Add-Row '' 'AllStarLink image' $imgLabel)
+$imgDlBtn = New-Button 'Download now'
+$imgDlBtn.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 2)
+$imgDlBtn.Visible = $false
+$tip.SetToolTip($imgDlBtn, 'Download and check the image now, so writing later starts right away. Nothing is written.')
+$imgLabel.Parent.Controls.Add($imgDlBtn)
 $imgFileBtn = New-Button 'Use an image file I already downloaded...'
 $imgFileBtn.Margin = New-Object System.Windows.Forms.Padding(0, 6, 0, 2)
 $imgLabel.Parent.Controls.Add($imgFileBtn)
@@ -1378,7 +1383,10 @@ function Update-Cards([switch]$Quiet) {
   Update-CardWarning
 }
 $cardBox.add_SelectedIndexChanged({ Update-CardWarning })
-$refreshBtn.add_Click({ $form.UseWaitCursor = $true; try { Update-Cards } finally { $form.UseWaitCursor = $Script:Writing } })
+$refreshBtn.add_Click({
+    $form.UseWaitCursor = $true
+    try { Update-Cards; if (-not $Script:Writing) { Load-Manifest } } finally { $form.UseWaitCursor = $Script:Writing }
+  })
 Update-Cards
 
 # Rescan every few seconds, so a card inserted (or removed) after the program opened shows up.
@@ -1394,10 +1402,26 @@ $form.add_FormClosed({ $scanTimer.Stop() })
 # The image for each kind of node: the AllStarLink Pi image, or the allstarVCR PC installer.
 $Script:Images = @{ pi = $null; pc = $null }
 $Script:ImageText = @{ pi = 'Checking the latest AllStarLink image...'; pc = 'Checking the latest allstarVCR PC installer...' }
+# Says what is on this PC right now (checked each time: the file may have been deleted meanwhile).
 function Update-ImageLabel {
   $k = if ($Script:Pc) { 'pc' } else { 'pi' }
-  $Script:Image = $Script:Images[$k]
-  $imgLabel.Text = $Script:ImageText[$k]
+  $img = $Script:Images[$k]
+  $Script:Image = $img
+  $imgDlBtn.Visible = $false
+  if (-not $img) { $imgLabel.Text = $Script:ImageText[$k]; return }
+  $have = [bool]($img.File -and (Test-Path -LiteralPath $img.File))
+  if ($img.Local) {
+    $imgLabel.Text = if ($have) { "$($img.File) (your file; Imager verifies the write)" } else { "$($img.File) is no longer there. Pick it again, or click Rescan drives to use the download." }
+    return
+  }
+  $note = if ($Script:ImageText[$k]) { "`n$($Script:ImageText[$k])" } else { '' }
+  if ($have) {
+    $imgLabel.Text = "$($img.Label)`nDownloaded and ready.$note"
+  } else {
+    $imgLabel.Text = ("{0}`nNot downloaded yet ({1:N0} MB): it downloads when you write, or click Download now.{2}" -f $img.Label, ($img.Size / 1MB), $note)
+    $imgDlBtn.Visible = $true
+    $imgDlBtn.Enabled = -not $Script:Writing
+  }
 }
 function Load-Manifest {
   try {
@@ -1408,21 +1432,30 @@ function Load-Manifest {
       throw "this image uses '$($os.init_format)' setup, which this version of the Node Builder does not support"
     }
     $file = Join-Path $Script:CacheDir ([IO.Path]::GetFileName(([Uri]$os.url).AbsolutePath))
-    $Script:Images.pi = @{ Name = $os.name; Url = $os.url; Sha256 = $os.image_download_sha256.ToLower(); Size = [long]$os.image_download_size; File = $file; Local = $false }
-    $cached = if (Test-Path $file) { ' (already downloaded)' } else { (' ({0:N0} MB download)' -f ($os.image_download_size / 1MB)) }
-    $Script:ImageText.pi = "$($os.name), released $($os.release_date)$cached"
+    if (-not ($Script:Images.pi -and $Script:Images.pi.Local)) {
+      $Script:Images.pi = @{ Name = $os.name; Label = "$($os.name), released $($os.release_date)"; Url = $os.url; Sha256 = $os.image_download_sha256.ToLower(); Size = [long]$os.image_download_size; File = $file; Local = $false }
+    }
+    $Script:ImageText.pi = ''
   } catch {
-    $Script:ImageText.pi = "Could not get the image list from AllStarLink: $($_.Exception.Message)`nCheck the internet connection, or use an image file you downloaded from repo.allstarlink.org/images/pi."
+    $Script:ImageText.pi = if ($Script:Images.pi) { "(Could not check for a newer image: $($_.Exception.Message))" } else {
+      "Could not get the image list from AllStarLink: $($_.Exception.Message)`nCheck the internet connection, or use an image file you downloaded from repo.allstarlink.org/images/pi." }
   }
   try {
     $m = Invoke-RestMethod -Uri $Script:PcManifestUrl -UseBasicParsing -TimeoutSec 30
     if (-not $m.url -or "$($m.sha256)" -notmatch '^[0-9a-fA-F]{64}$') { throw 'the list has no image' }
     $file = Join-Path $Script:CacheDir ([IO.Path]::GetFileName(([Uri]$m.url).AbsolutePath))
-    $Script:Images.pc = @{ Name = $m.name; Url = $m.url; Sha256 = "$($m.sha256)".ToLower(); Size = [long]$m.size; File = $file; Local = $false }
-    $cached = if (Test-Path $file) { ' (already downloaded)' } else { (' ({0:N0} MB download)' -f ($m.size / 1MB)) }
-    $Script:ImageText.pc = "$($m.name), released $($m.released)$cached"
+    if (-not ($Script:Images.pc -and $Script:Images.pc.Local)) {
+      $Script:Images.pc = @{ Name = $m.name; Label = "$($m.name), released $($m.released)"; Url = $m.url; Sha256 = "$($m.sha256)".ToLower(); Size = [long]$m.size; File = $file; Local = $false }
+    }
+    $Script:ImageText.pc = ''
+    # An older installer left in the download folder (each release has its own file name): 1.2 GB each.
+    if (-not $Script:Writing) {
+      Get-ChildItem -LiteralPath $Script:CacheDir -Filter 'allstarvcr-pc-installer-*.iso*' -ErrorAction SilentlyContinue |
+        Where-Object { $_.FullName -ne $file } | Remove-Item -Force -ErrorAction SilentlyContinue
+    }
   } catch {
-    $Script:ImageText.pc = "Could not get the allstarVCR PC installer: $($_.Exception.Message)`nCheck the internet connection, or use the .iso file downloaded from allstarvcr.com/install."
+    $Script:ImageText.pc = if ($Script:Images.pc) { "(Could not check for a newer installer: $($_.Exception.Message))" } else {
+      "Could not get the allstarVCR PC installer: $($_.Exception.Message)`nCheck the internet connection, or use the .iso file downloaded from allstarvcr.com/install." }
   }
   Update-ImageLabel
 }
@@ -1695,7 +1728,8 @@ $backupWorker = {
 
 $worker = {
   # $pc: $null for a Raspberry Pi card; for a PC drive @{ Lines = settings lines; Autostart = bool }.
-  param($sync, $image, $imager, $firstrun, $device, $pc)
+  # $downloadOnly: just download and verify the image ("Download now"), write nothing.
+  param($sync, $image, $imager, $firstrun, $device, $pc, $downloadOnly)
   function Say($m) { $sync.Status = $m; [void]$sync.Log.Add($m) }
   $copy = $null
   try {
@@ -1765,6 +1799,12 @@ $worker = {
         Move-Item $tmp $image.File -Force
         Say 'Image downloaded and verified (SHA-256 OK).'
       }
+    }
+    if ($downloadOnly) {
+      $sync.Percent = 100
+      $sync.Ok = $true
+      Say 'Image downloaded and verified: ready to write.'
+      return
     }
 
     # 1b. PC drive: the settings go into a copy of the installer image (its settings slot), and for
@@ -1886,6 +1926,11 @@ $timer.add_Tick({
       $backupBtn.Enabled = $true; $restoreBtn.Enabled = $true
       $Script:Writing = $false
       $form.UseWaitCursor = $false
+      Update-ImageLabel
+      if ($Script:JobKind -eq 'download') {
+        if ($sync.Ok) { $statusLabel.Text = 'Image downloaded and checked: ready to write.' } else { Show-Error "The download did not finish:`n`n$($sync.Error)" }
+        return
+      }
       if ($Script:JobKind -eq 'backup') {
         if ($sync.Ok) {
           $len = 0; try { $len = (Get-Item -LiteralPath $Script:BackupFile).Length } catch { }
@@ -2004,6 +2049,9 @@ $writeBtn.add_Click({
     Show-FieldErrors $errs
     if ($errs.Count) { Show-Error "Please fix the highlighted fields:`n`n$(($errs.Values) -join "`n")"; return }
     if (-not $Script:ImagerPath) { Show-Error 'Raspberry Pi Imager 2.0+ is needed to write the card. Install it, or use "Locate rpi-imager.exe".'; return }
+    # The latest download link and checksum, just before writing (a new release may be out).
+    if (-not $Script:Image -or -not $Script:Image.Local) { $form.UseWaitCursor = $true; try { Load-Manifest } finally { $form.UseWaitCursor = $false } }
+    if ($Script:Image -and $Script:Image.Local -and -not (Test-Path -LiteralPath $Script:Image.File)) { Show-Error "The image file you picked is no longer there:`n$($Script:Image.File)`n`nPick it again, or click Rescan drives to use the download."; return }
     if (-not $Script:Image) { Show-Error "No $(if ($Script:Pc) { 'allstarVCR PC installer' } else { 'AllStarLink image' }) yet: check the internet connection or pick a downloaded image file."; return }
     if (-not $confirm.Checked) { Show-Error "Tick the box confirming the $Script:Noun will be erased."; return }
     $auto = $Script:Pc -and $autoOn.Checked
@@ -2097,6 +2145,17 @@ function Start-BuilderJob([string]$Kind, [scriptblock]$Block, [object[]]$ArgList
   $Script:Job = @{ PowerShell = $ps; Handle = $ps.BeginInvoke() }
   $timer.Start()
 }
+
+$imgDlBtn.add_Click({
+    if ($Script:Writing) { return }
+    $form.UseWaitCursor = $true
+    try { Load-Manifest } finally { $form.UseWaitCursor = $false }
+    $img = $Script:Image
+    if (-not $img -or $img.Local) { return }
+    if (Test-Path -LiteralPath $img.File) { Update-ImageLabel; return }
+    $imgDlBtn.Enabled = $false
+    Start-BuilderJob 'download' $worker @($Script:Sync, $img, $Script:ImagerPath, $null, $null, $null, $true)
+  })
 
 $backupBtn.add_Click({
     if ($Script:Writing) { return }
