@@ -48,3 +48,35 @@ test('scheduled connect/disconnect keep the link list current; stale entries are
   assert.deepStrictEqual(store.data.scheduleLinks, { 409181: {} });
   assert.deepStrictEqual(sent, ['connect 2000', 'disconnect 2000']);
 });
+
+test('a scheduled connect whose link never comes up is sent again (stuck half-link dropped first)', async () => {
+  const { sent, store, scheduler, control } = rig([], undefined);
+  store.data.settings = { app: { scheduler: { attempts: 3, retryDelaySec: 2, verifySec: 1 } } };
+  let calls = 0;
+  control.connect = async function (n) {
+    sent.push(`connect ${n}`);
+    calls += 1;
+    // First try: the far node never answers (link stuck connecting). Second try: it comes up.
+    this.status.connections.push(calls === 1 ? { node: n, modeCode: '', state: 'CONNECTING' } : { node: n, modeCode: 'T', state: 'ESTABLISHED' });
+    return '';
+  };
+  const r = await scheduler.fire('a', 'connect', 'cron');
+  assert.strictEqual(r.ok, true);
+  assert.deepStrictEqual(sent, ['connect 2000', 'disconnect 2000', 'connect 2000']);
+  assert.match(r.message, /try 2 of 3/);
+  assert.deepStrictEqual(store.data.scheduleLinks, { 409181: { 2000: 'a' } });
+});
+
+test('a scheduled connect that never links fails after the last try; Run now is not re-sent', async () => {
+  const { sent, store, scheduler, control } = rig([], undefined);
+  store.data.settings = { app: { scheduler: { attempts: 2, retryDelaySec: 2, verifySec: 1 } } };
+  control.connect = async (n) => { sent.push(`connect ${n}`); return ''; };
+  const r = await scheduler.fire('a', 'connect', 'cron');
+  assert.strictEqual(r.ok, false);
+  assert.match(r.message, /did not come up within 1 s/);
+  assert.deepStrictEqual(sent, ['connect 2000', 'connect 2000']);
+  sent.length = 0;
+  const m = await scheduler.fire('a', 'connect', 'manual');
+  assert.strictEqual(m.ok, true);
+  assert.deepStrictEqual(sent, ['connect 2000']);
+});

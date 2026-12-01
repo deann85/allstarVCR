@@ -333,6 +333,8 @@ Schedules run as `node-cron` jobs in your `TIMEZONE`.
 
 - Each connect/disconnect is sent over AMI, retried up to 3 times if AMI is down, and logged in
   **Execution History**.
+- A scheduled connect is checked: if the link isn't up 30 seconds later (the far node was busy or
+  didn't answer), it's sent again, within the same 3 tries. Both times are on the Settings page.
 - One-time schedules switch themselves off when done.
 - A connect is skipped if you're already linked to that node in the same mode, and a disconnect is skipped
   if you aren't linked. That way app_rpt doesn't announce "already connected" on the air.

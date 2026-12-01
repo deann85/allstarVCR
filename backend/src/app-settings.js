@@ -22,6 +22,9 @@ const RECOMMENDED = {
     attempts: 3,
     // ...waiting this long between tries.
     retryDelaySec: 10,
+    // After a scheduled connect is sent, wait this long for the link to come up before trying again
+    // (app_rpt accepts the command even when the far node never answers). 0 = don't check.
+    verifySec: 30,
   },
   recorder: {
     // Manual recordings stop by themselves after this long (scheduled ones use the schedule's end).
@@ -51,6 +54,7 @@ const LIMITS = {
     dropLeadMinutes: [1, 15],
     attempts: [1, 5],
     retryDelaySec: [2, 120],
+    verifySec: [0, 120],
   },
   recorder: {
     maxMinutes: [5, 720],

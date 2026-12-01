@@ -48,6 +48,14 @@ const SECTIONS = [
       },
       { key: 'attempts', label: 'Tries for a scheduled connect/disconnect', help: 'A busy or unreachable node is tried again.', type: 'select', options: [1, 2, 3, 4, 5], fmt: (n) => (n === 1 ? 'once' : `${n} times`) },
       { key: 'retryDelaySec', label: 'Wait between tries', type: 'select', options: [5, 10, 20, 30, 60, 120], fmt: secs },
+      {
+        key: 'verifySec',
+        label: 'Try a scheduled connect again if the link is not up after',
+        help: 'AllStarLink accepts a connect even when the far node never answers. The link is checked, and the connect is sent again (up to the tries above).',
+        type: 'select',
+        options: [0, 15, 30, 45, 60, 90, 120],
+        fmt: (n) => (n === 0 ? "don't check" : secs(n)),
+      },
     ],
   },
   {

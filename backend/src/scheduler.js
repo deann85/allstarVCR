@@ -1,6 +1,7 @@
 'use strict';
 /**
- * Connection scheduler: node-cron jobs send connect/disconnect commands over AMI (with retries),
+ * Connection scheduler: node-cron jobs send connect/disconnect commands over AMI (with retries;
+ * a scheduled connect is also tried again when the link doesn't come up),
  * start/stop recordings for schedules marked "record", and log every run to the history. Jobs run
  * while this app is running.
  *
@@ -186,6 +187,31 @@ class Scheduler extends EventEmitter {
     return this.control.statusOf ? this.control.statusOf(local) : this.control.status;
   }
 
+  /** The link from `local` to `target` is up: listed with a mode, or ESTABLISHED. */
+  _linkUp(target, local) {
+    const c = (this._statusOf(local)?.connections || []).find((x) => x.node === target);
+    return Boolean(c && (c.modeCode || c.state === 'ESTABLISHED'));
+  }
+
+  /** Waits up to `ms` for the link to come up (the status is polled about once a second). */
+  async _waitForLink(target, local, ms) {
+    const until = Date.now() + ms;
+    for (;;) {
+      if (this._linkUp(target, local)) return true;
+      if (Date.now() >= until) return false;
+      await sleep(Math.min(1000, Math.max(50, until - Date.now())));
+    }
+  }
+
+  /** Before a connect is sent again: drops a half-made link to `target` that is still trying. */
+  async _clearStuckLink(target, local) {
+    const c = (this._statusOf(local)?.connections || []).find((x) => x.node === target);
+    if (c && !this._linkUp(target, local)) {
+      try { await this.control.disconnect(target, local); } catch { /* the connect is sent anyway */ }
+      await sleep(2000);
+    }
+  }
+
   /** Schedules on "any free recording node": { scheduleId: spare node it is using }. Persisted. */
   get assignments() {
     const d = this.store.data;
@@ -350,7 +376,7 @@ class Scheduler extends EventEmitter {
     if (!s) throw new Error('Schedule not found');
     if (source === 'cron' && !s.enabled) return { ok: false, message: 'disabled' };
 
-    const { attempts: tries, retryDelaySec } = this.prefs.scheduler;
+    const { attempts: tries, retryDelaySec, verifySec } = this.prefs.scheduler;
     const attempts = source === 'cron' ? tries : 1;
     let local = this.localFor(s);
     let ok = false;
@@ -380,15 +406,26 @@ class Scheduler extends EventEmitter {
       const noop = Boolean(st?.amiConnected) && ((action === 'connect' && link?.modeCode === wantCode) || (action === 'disconnect' && !link));
       ok = noop;
       message = noop ? (action === 'connect' ? 'Already connected in this mode; nothing sent' : 'Not connected; nothing sent') : '';
+      // A scheduled connect is checked: app_rpt takes the command even when the far node is busy
+      // or never answers, so if the link isn't up after verifySec it is sent again.
+      const verify = source === 'cron' && action === 'connect' && verifySec > 0;
       for (let i = 1; i <= attempts && !ok; i++) {
+        // Keep a borrowed recording node promised to this schedule while it is still trying.
+        if (s.localNode === 'spare' && this.reserved.get(local)?.owner === s.id) this.reserved.get(local).until = Date.now() + 120e3;
         try {
+          if (verify && i > 1) await this._clearStuckLink(s.node, local);
           const out = action === 'connect' ? await this.control.connect(s.node, mode, local) : await this.control.disconnect(s.node, local);
-          ok = true;
           message = out || 'OK';
+          ok = true;
+          if (verify && !(await this._waitForLink(s.node, local, verifySec * 1000))) {
+            ok = false;
+            message = `Connect sent, but the link to ${s.node} did not come up within ${verifySec} s`;
+          }
         } catch (e) {
           message = e.message;
-          if (i < attempts) await sleep(retryDelaySec * 1000);
         }
+        if (ok && i > 1) message = `${message} (try ${i} of ${attempts})`;
+        if (!ok && i < attempts) await sleep(retryDelaySec * 1000);
       }
       if (s.localNode === 'spare') (ok && action === 'connect' ? this.settleSpare(local, s.id) : this.releaseSpare(local, s.id));
       if (ok && action === 'connect') this.linksOf(local)[s.node] = s.id;
