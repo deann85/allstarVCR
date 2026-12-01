@@ -403,6 +403,12 @@ schedule or Auto-Tune with **Record** ticked, which records from its connect tim
    `RECORD_DROP_GRACE_SEC` (15 s).
 5. Playback shows a colored talker timeline (which directly linked node was keyed, and when) with
    *Previous/Next transmission*, *Skip gaps* and 1–2× speed.
+6. Every recording in the list has a play button and a **waveform** of its loudness: tap or click anywhere on it
+   to play from there (arrow keys: ±10 s), so the talking in a long recording is easy to find. A recording with
+   under 5% sound is marked *Mostly silent*. Each waveform is measured once in the background (`lame --decode`,
+   100 ms windows, the same −48 dBFS threshold as the silence trimming) and cached in `data/waveforms/`. It's
+   only served in the recordings list, behind the dashboard login like the audio itself. One recording plays at
+   a time, and starting one stops live *Listen*.
 
 Playback is in the browser only. Nothing is replayed over the air: Part 97 restricts retransmitting other
 stations.

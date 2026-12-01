@@ -1,18 +1,24 @@
 <script setup>
-import { ref, computed, watch, nextTick } from 'vue';
+import { ref, computed, watch } from 'vue';
 import { api } from '../lib/api';
 import { attempt } from '../lib/toast';
 import { fmtDuration, fmtStamp, prefs, tz } from '../lib/ct';
 import { useRecordings, elapsed, fmtBytes, nodeColor } from '../lib/recordings';
 import RecorderCard from '../components/RecorderCard.vue';
+import RecWave from '../components/RecWave.vue';
+import { useRecPlayer } from '../lib/rec-player';
 
 const { recordings, settings, now, load } = useRecordings();
 const selectedId = ref(null);
-const audio = ref(null);
-const t = ref(0);
-const playing = ref(false);
-const rate = ref(1);
 const skipSilence = ref(false);
+// One player for the page: list cards, the waveform, the talker timeline and the transmission list
+// all play and seek through it (see lib/rec-player.js).
+const p = useRecPlayer({ onTime: skipGaps });
+const rate = p.rate;
+// Where the selected recording is (0 when another one, or none, is loaded).
+const t = computed(() => (p.playingId.value && p.playingId.value === selectedId.value ? p.pos.value : 0));
+// Playing a recording from the list shows its details too.
+watch(p.playingId, (id) => id && (selectedId.value = id));
 const confirmDel = ref(null);
 const renaming = ref(null);
 
@@ -20,11 +26,6 @@ const selected = computed(() => recordings.value.find((r) => r.id === selectedId
 watch(recordings, (list) => {
   if (!selected.value) selectedId.value = list.find((r) => r.status === 'ready')?.id || null;
 });
-watch(selectedId, () => {
-  t.value = 0;
-  playing.value = false;
-});
-
 const dur = computed(() => selected.value?.durationSec || 1);
 const talkers = computed(() => selected.value?.talkers || []);
 const totalTalk = computed(() => talkers.value.reduce((a, s) => a + (s.end - s.start), 0));
@@ -37,19 +38,15 @@ const oneSource = computed(() => {
 });
 const current = computed(() => talkers.value.find((s) => t.value >= s.start && t.value < s.end));
 
-function onTime() {
-  const a = audio.value;
-  if (!a) return;
-  t.value = a.currentTime;
-  if (skipSilence.value && !a.paused && !current.value) {
-    const next = talkers.value.find((s) => s.start > a.currentTime + 1.5);
-    if (next) a.currentTime = Math.max(0, next.start - 0.5);
-  }
+function skipGaps(a) {
+  if (!skipSilence.value || a.paused || p.playingId.value !== selectedId.value) return;
+  const at = a.currentTime;
+  if (talkers.value.some((s) => at >= s.start && at < s.end)) return;
+  const next = talkers.value.find((s) => s.start > at + 1.5);
+  if (next) a.currentTime = Math.max(0, next.start - 0.5);
 }
 function seek(sec) {
-  if (!audio.value) return;
-  audio.value.currentTime = Math.max(0, Math.min(sec, dur.value));
-  audio.value.play();
+  if (selected.value) p.seekTo(selected.value, Math.max(0, Math.min(sec, dur.value)));
 }
 function seekBar(e) {
   const r = e.currentTarget.getBoundingClientRect();
@@ -61,8 +58,6 @@ function jump(dir) {
   const target = dir > 0 ? list.find((s) => s.start > t.value + 0.5) : [...list].reverse().find((s) => s.start < t.value - 2);
   seek(target ? target.start - 0.3 : dir > 0 ? dur.value : 0);
 }
-watch(rate, (r) => audio.value && (audio.value.playbackRate = r));
-watch(selectedId, () => nextTick(() => audio.value && (audio.value.playbackRate = rate.value)));
 
 const stop = (r) => attempt(() => api.post(`/recordings/${r.id}/stop`), 'Recording saved').then(load);
 function remove(r) {
@@ -72,6 +67,7 @@ function remove(r) {
     return;
   }
   confirmDel.value = null;
+  p.unload(r.id);
   if (selectedId.value === r.id) selectedId.value = null;
   attempt(() => api.del(`/recordings/${r.id}`), 'Recording deleted').then(load);
 }
@@ -133,6 +129,7 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
                 <span>{{ r.talkers.length }} tx</span>
                 <span>{{ fmtBytes(r.sizeBytes) }}</span>
               </div>
+              <RecWave v-if="r.status === 'ready'" :rec="r" :p="p" class="mt-2" />
               <div v-if="r.error" class="mt-1 text-xs text-red-400">{{ r.error }}</div>
               <div v-else-if="r.stopReason?.includes('dropped')" class="mt-1 text-xs text-amber-400">Stopped early: {{ r.stopReason }}</div>
               <div v-else-if="r.status === 'recording' && r.targetNode" class="mt-1 text-xs text-zinc-500">Stops if node {{ r.targetNode }} drops</div>
@@ -168,17 +165,8 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
             </button>
           </div>
 
-          <audio
-            :key="selected.id"
-            ref="audio"
-            class="mt-4 w-full"
-            :src="`/api/recordings/${selected.id}/audio`"
-            controls
-            preload="metadata"
-            @timeupdate="onTime"
-            @play="playing = true"
-            @pause="playing = false"
-          ></audio>
+          <RecWave :rec="selected" :p="p" size="lg" class="mt-4" />
+          <p v-if="p.error.value && p.playingId.value === selected.id" class="mt-1 text-xs text-red-400">{{ p.error.value }}</p>
 
           <!-- talker timeline -->
           <div class="mt-4">

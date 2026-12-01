@@ -41,6 +41,7 @@ const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
 const { upcoming } = require('./src/occurrences');
 const widget = require('./src/widget');
+const { Waveforms } = require('./src/waveform');
 const { scheduleTimesFromNet } = require('./src/schedule-utils');
 const cron = require('node-cron');
 
@@ -97,6 +98,8 @@ const nodes = new Nodes({ cfg, store });
 const control = new NodeControl({ ami, cfg, nodedb, nodes });
 const scheduler = new Scheduler({ store, control, cfg });
 const recorder = new Recorder({ ami, control, store, cfg });
+// Loudness graphs of finished recordings (Recordings page), measured once each in the background.
+const waveforms = new Waveforms({ cfg, recorder });
 scheduler.recorder = recorder;
 // Settings page values. First run: carry over RECORD_MAX_MINUTES / LISTEN_IDLE_HANGUP_SEC from .env
 // if they were changed there (those variables are superseded by the Settings page).
@@ -1107,7 +1110,12 @@ const publicRec = (r) => {
   const { wav, ...rest } = r; // eslint-disable-line no-unused-vars
   return rest;
 };
-api.get('/recordings', wrap(() => ({ recordings: store.data.recordings.map(publicRec), settings: store.data.settings.recordings })));
+// The list carries each ready recording's waveform (~1 KB; null = not measured yet). It is behind the
+// dashboard login, the same check as /recordings/:id/audio, and the public widget never sees it.
+api.get('/recordings', wrap(() => ({
+  recordings: store.data.recordings.map((r) => ({ ...publicRec(r), wave: r.status === 'ready' ? waveforms.get(r.id) : null })),
+  settings: store.data.settings.recordings,
+})));
 api.post('/recordings/start', wrap(async (req) => {
   const label = v.text(req.body.label, 80);
   const maxMinutes = req.body.maxMinutes ? v.int(req.body.maxMinutes, 1, 720, 'Max minutes') : undefined;
@@ -1358,7 +1366,15 @@ scheduler.on('changed', () => {
   broadcast('changed', 'schedules');
   broadcast('changed', 'announceSchedules');
 });
-recorder.on('changed', () => broadcast('changed', 'recordings'));
+recorder.on('changed', (r) => {
+  // Deleted (by hand or by the retention setting): its waveform goes too. Ready: measure it.
+  if (r && !recorder.find(r.id)) waveforms.remove(r.id);
+  else waveforms.queue(r);
+  broadcast('changed', 'recordings');
+});
+waveforms.on('ready', () => broadcast('changed', 'recordings'));
+// Recordings made before waveforms existed (or while the dashboard was down), newest first.
+for (const r of store.data.recordings) waveforms.queue(r);
 // Stream status changes come in bursts (connect, live, retry): tell browsers at most every half second.
 let streamsTimer = null;
 const streamsChanged = () => {
