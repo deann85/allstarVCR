@@ -1928,7 +1928,8 @@ $worker = {
     $outTask = $p.StandardOutput.ReadToEndAsync()
     $errTask = $p.StandardError.ReadToEndAsync()
     # Imager's text (see ConsoleReaderSource): "  Writing: [---->    ] 45 %", then "Verifying: ...",
-    # each update overwriting the same row. Writing fills the bar to 75 %, verifying the rest.
+    # each update overwriting the same row. Two steps, each filling the bar from 0, with the same
+    # number in the bar and the label (Imager always verifies: we never pass --disable-verify).
     $clean = { param($t) ($t -replace '(\x1b|\u2190)\[[0-9;]*[A-Za-z]', '').Trim() }
     while (-not $p.WaitForExit(500)) {
       if (-not $haveConsole) { continue }
@@ -1938,8 +1939,8 @@ $worker = {
           $t = & $clean $rows[$i]
           if ($t -match '^(Writing|Verifying)\b.*?(\d{1,3})\s*%') {
             $pct = [Math]::Min(100, [int]$Matches[2])
-            $sync.Percent = if ($Matches[1] -eq 'Verifying') { 75 + [int]($pct / 4) } else { [int]($pct * 3 / 4) }
-            $sync.Status = "$($Matches[1]) the $($what): $pct %"
+            $sync.Percent = $pct
+            $sync.Status = if ($Matches[1] -eq 'Verifying') { "Step 2 of 2, checking the $($what): $pct %" } else { "Step 1 of 2, writing the $($what): $pct %" }
             break
           }
         }
