@@ -7,6 +7,7 @@ import { DAYS, fmtTime, fmtDate, fmtStamp, toMin, prefs, ctParts, tz } from '../
 import Modal from '../components/Modal.vue';
 import ScheduleForm from '../components/ScheduleForm.vue';
 import AnnounceScheduleForm from '../components/AnnounceScheduleForm.vue';
+import CronImportCard from '../components/CronImportCard.vue';
 
 const schedules = ref([]);
 const editing = ref(null);
@@ -113,6 +114,8 @@ const actionCls = (a) =>
       </div>
     </div>
 
+    <CronImportCard />
+
     <!-- Schedule list -->
     <section class="panel overflow-hidden">
       <div class="panel-title px-4 pt-4"><span>Schedules</span><span class="font-mono normal-case tracking-normal text-zinc-500">{{ schedules.filter((s) => s.enabled).length }} active</span></div>
@@ -131,6 +134,7 @@ const actionCls = (a) =>
                 {{ s.mode === 'monitor' ? 'Monitor' : 'Transceive' }}
               </span>
               <span v-if="s.netId" class="badge bg-violet-500/15 text-violet-300" title="Created from the Net Guide">auto-tune</span>
+              <span v-if="s.fromCron" class="badge bg-zinc-700/60 text-zinc-300" title="Moved here from the node's crontab">from cron</span>
               <span v-if="s.recordOnly" class="badge bg-red-600/20 text-red-300" title="Only records; another schedule tunes the net">record only</span>
               <span v-if="s.localNode" class="badge bg-amber-500/15 text-amber-300" title="Links one of your recording nodes, not the main node">
                 {{ s.localNode === 'spare' ? 'any recording node' : `on node ${s.localNode}` }}

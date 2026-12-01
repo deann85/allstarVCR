@@ -120,6 +120,9 @@ fi
 
 # ---------------------------------------------------------------- app files
 say "Installing to $PREFIX"
+# A new install (no dashboard data yet), as opposed to an upgrade: see "cron jobs" below.
+NEW_INSTALL=0
+[[ -f "$PREFIX/data/db.json" ]] || NEW_INSTALL=1
 systemctl stop "$SERVICE" 2>/dev/null || true
 mkdir -p "$PREFIX/app" "$PREFIX/data"
 rm -rf "$PREFIX/app/src" "$PREFIX/app/public"
@@ -158,6 +161,28 @@ if ! command -v lame >/dev/null && [[ "${PACKAGED:-}" != 1 ]]; then # the packag
 fi
 if ! command -v sox >/dev/null && [[ "${PACKAGED:-}" != 1 ]]; then # the package Depends on sox
   if ask "Install sox (audio converter, needed for announcements) with apt-get?"; then apt-get install -y sox; else echo "Skipped. Announcements need it later: sudo apt-get install -y sox"; fi
+fi
+
+# ---------------------------------------------------------------- cron jobs -> scheduler
+# On a node that already links nets with cron jobs (asterisk -rx "rpt fun ... *3..."), a new install
+# moves them into allstarVCR's scheduler, so cron and the scheduler never both drive the links (two
+# nets at once, a cron disconnect-all cutting off a scheduled net). Only lines that fully became
+# schedules are switched off (commented, crontab backed up); Undo is on the Scheduler page.
+# Upgrades never touch the crontab (Scheduler -> "Import cron jobs" does it on request).
+# CRON_IMPORT=no skips this.
+if [[ "$NEW_INSTALL" == 1 && "${CRON_IMPORT:-yes}" != no ]] &&
+   grep -qsE 'rpt[[:space:]]+(fun|cmd)' /var/spool/cron/crontabs/* /etc/crontab /etc/cron.d/* 2>/dev/null; then
+  say "Cron jobs that link nets"
+  PREFIX="$PREFIX" RUN_USER="$RUN_USER" NODE_BIN="$NODE_DIR/bin/node" bash "$SRC/bin/cron-import.sh" scan |
+    "$NODE_DIR/bin/node" -e 'let s="";process.stdin.on("data",d=>s+=d).on("end",()=>{const p=JSON.parse(s);
+      for (const x of p.schedules) console.log(`  ${x.connect}${x.disconnect ? "-" + x.disconnect : ""} ${x.mode === "monitor" ? "monitor" : "connect"} ${x.node} on ${x.days.map(d => "SuMoTuWeThFrSa".substr(d * 2, 2)).join(",")}`);
+      for (const l of p.lines.filter(l => l.status === "kept")) console.log(`  left running: ${l.raw.slice(0, 70)}\n    (${l.reason})`);
+    })' || true
+  if ask "Move these into the allstarVCR scheduler and switch the cron lines off (backed up; Undo on the Scheduler page)?"; then
+    PREFIX="$PREFIX" RUN_USER="$RUN_USER" NODE_BIN="$NODE_DIR/bin/node" bash "$SRC/bin/cron-import.sh" apply || echo "Could not import the cron jobs; they keep running as before."
+  else
+    echo "Left the cron jobs as they are. Later: Scheduler -> Import cron jobs."
+  fi
 fi
 
 # ---------------------------------------------------------------- systemd
@@ -232,6 +257,7 @@ install -m 755 "$SRC/bin/node-manage.sh" "$PREFIX/bin/node-manage.sh"
 install -m 755 "$SRC/bin/wg44.sh" "$PREFIX/bin/wg44.sh"
 install -m 755 "$SRC/bin/asl-regmode.sh" "$PREFIX/bin/asl-regmode.sh"
 install -m 755 "$SRC/bin/allstarvcr-check.sh" "$PREFIX/bin/allstarvcr-check.sh"
+install -m 755 "$SRC/bin/cron-import.sh" "$PREFIX/bin/cron-import.sh"
 if [[ -x /usr/bin/node-setup && -f "$SRC/deploy/allstarvcr-node.path.example" ]]; then
   cat >"/etc/systemd/system/$SERVICE-node.service" <<EOF
 [Unit]

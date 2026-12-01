@@ -138,6 +138,14 @@ const nodeManager = new NodeManager({
     if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
     // ffmpeg may have just been installed: look again, and start video streams that were waiting.
     if (nodeManager?.saved?.lastResult?.action === 'install-ffmpeg') streamer?.refreshTools().catch(() => {});
+    // Cron jobs moved into the scheduler, or put back.
+    const last = nodeManager?.saved?.lastResult;
+    try {
+      if (last?.ok && last.action === 'cron-import') cronImport.ingest();
+      if (last?.ok && last.action === 'cron-restore') cronImport.undone();
+    } catch (e) {
+      console.warn('[cron-import]', e.message);
+    }
   },
   onSchedulesChanged: () => {
     store.save();
@@ -770,6 +778,102 @@ async function afterNetsChange() {
 
 crud('favorites', sanitizeFavorite, () => refreshFavStats());
 crud('schedules', sanitizeSchedule, () => scheduler.apply());
+
+// --- the node's cron jobs that linked nets, moved into the scheduler (bin/cron-import.sh)
+const cronImport = {
+  get file() {
+    return path.join(cfg.dataDir, 'cron-import.json');
+  },
+  read() {
+    try {
+      return JSON.parse(fs.readFileSync(this.file, 'utf8'));
+    } catch {
+      return null;
+    }
+  },
+  /** Turns a pending import (written by the root helper) into schedules. */
+  ingest() {
+    const f = this.read();
+    if (!f || f.status !== 'pending') return false;
+    const now = new Date().toISOString();
+    const ids = [];
+    const already = [];
+    const skipped = [];
+    const same = (a, b) => a.node === b.node && a.localNode === b.localNode && a.connect === b.connect && a.disconnect === b.disconnect && a.mode === b.mode && a.days.join() === b.days.join();
+    for (const s of f.schedules || []) {
+      try {
+        const item = { id: crypto.randomUUID(), ...sanitizeSchedule(s), fromCron: true, createdAt: now };
+        if (store.data.schedules.some((x) => !x.oneTime && same(x, item))) {
+          already.push(item.node);
+          continue;
+        }
+        store.data.schedules.push(item);
+        ids.push(item.id);
+      } catch (e) {
+        skipped.push(`${s.node}: ${e.message}`);
+      }
+    }
+    store.data.cronImport = {
+      status: 'imported',
+      at: f.at,
+      importedAt: now,
+      scheduleIds: ids,
+      already,
+      skipped,
+      lines: (f.lines || []).map(({ source, lineNo, raw, status, reason }) => ({ source, lineNo, raw, status, reason })),
+      backups: f.backups || {},
+      // cron ran in the system's time zone; schedules use the dashboard's
+      tzNote: f.systemTz && f.systemTz !== cfg.timezone ? `The cron jobs ran in ${f.systemTz}; schedules use ${cfg.timezone}. Check the times.` : '',
+      dismissed: false,
+    };
+    fs.writeFileSync(this.file, JSON.stringify({ ...f, status: 'imported', importedAt: now }, null, 2), { mode: 0o600 });
+    store.save();
+    broadcast('changed', 'schedules');
+    broadcast('changed', 'settings');
+    scheduler.apply().catch((e) => console.warn('[cron-import] scheduler:', e.message));
+    console.log(`[cron-import] ${ids.length} schedules from cron${already.length ? `, ${already.length} already scheduled` : ''}${skipped.length ? `, ${skipped.length} skipped` : ''}`);
+    return true;
+  },
+  /** Undo finished on the root side: the cron lines run again, so remove the schedules made from them. */
+  undone() {
+    const c = store.data.cronImport;
+    if (!c || c.status !== 'imported') return;
+    const ids = new Set(c.scheduleIds);
+    store.data.schedules = store.data.schedules.filter((s) => !ids.has(s.id));
+    c.status = 'undone';
+    c.undoneAt = new Date().toISOString();
+    store.save();
+    broadcast('changed', 'schedules');
+    broadcast('changed', 'settings');
+    scheduler.apply().catch(() => {});
+  },
+  view() {
+    const c = store.data.cronImport || null;
+    const busy = nodeManager.info.busy;
+    return {
+      helperInstalled: nodeManager.helperInstalled,
+      busy: busy && busy.action.startsWith('cron-') ? busy.action : '',
+      lastResult: nodeManager.saved.lastResult?.action?.startsWith('cron-') ? nodeManager.saved.lastResult : null,
+      import: c && { ...c, backups: Object.keys(c.backups || {}).length },
+    };
+  },
+};
+api.get('/cron-import', wrap(() => cronImport.view()));
+api.post('/cron-import', wrap(() => {
+  nodeManager.cronImport();
+  return cronImport.view();
+}));
+api.post('/cron-import/undo', wrap(() => {
+  if (store.data.cronImport?.status !== 'imported') throw new HttpError(409, 'There is no cron import to undo.');
+  nodeManager.cronRestore();
+  return cronImport.view();
+}));
+api.post('/cron-import/dismiss', wrap(() => {
+  if (store.data.cronImport) store.data.cronImport.dismissed = true;
+  store.save();
+  broadcast('changed', 'settings');
+  return cronImport.view();
+}));
 crud(
   'announceSchedules',
   (b) => {
@@ -1282,6 +1386,12 @@ listeners.listen();
 nodeManager.start();
 streamer.start().catch((e) => console.warn('[stream] start:', e.message));
 releases.start();
+// A new install may have moved the node's cron jobs into the scheduler (install.sh).
+try {
+  cronImport.ingest();
+} catch (e) {
+  console.warn('[cron-import]', e.message);
+}
 scheduler.apply().then((r) => console.log(`[scheduler] ${r.armed} jobs armed`));
 refreshFavStats();
 setInterval(refreshFavStats, 120e3);

@@ -168,6 +168,14 @@ class NodeManager {
     return this._request({ action: 'sa818', radio });
   }
 
+  /** Moves the crontab's net links into the scheduler (bin/cron-import.sh apply), or puts them back. */
+  cronImport() {
+    return this._request({ action: 'cron-import' });
+  }
+  cronRestore() {
+    return this._request({ action: 'cron-restore' });
+  }
+
   /** Installs ASL3's text to speech (Piper) for announcements. */
   installTts() {
     return this._request({ action: 'install-tts' });

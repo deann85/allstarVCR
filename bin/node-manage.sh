@@ -17,7 +17,9 @@
 #    install-ffmpeg: apt-get install ffmpeg, for video live streams.
 #    sa818: "radio": JSON {port, frequency, bw, squelch, ctcss | dcs, tail}: programs an SA818 radio
 #    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818. install-tts: installs ASL3's
-#    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support)   (add without a password: reuse that node's password; AllStarLink gives every
+#    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support.
+#    cron-import / cron-restore: moves the crontab's net links into the scheduler / puts them back,
+#    see bin/cron-import.sh)   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -72,7 +74,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | install-tts) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | install-tts | cron-import | cron-restore) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -191,6 +193,19 @@ if [[ "$action" == install-ffmpeg ]]; then
     exit 0
   fi
   fail "Could not install ffmpeg: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"
+fi
+
+# ---------------------------------------------------------------- cron jobs -> scheduler
+if [[ "$action" == cron-import || "$action" == cron-restore ]]; then
+  script="$PREFIX/bin/cron-import.sh"
+  [[ -f "$script" ]] || fail "This installation has no cron import yet. Update allstarVCR and try again."
+  if [[ "$action" == cron-import ]]; then
+    out=$(PREFIX="$PREFIX" RUN_USER="$RUN_USER" NODE_BIN="$NODE_BIN" bash "$script" apply 2>&1) || fail "The import failed: $(tail -n 1 <<<"$out" | cut -c1-200)"
+  else
+    out=$(PREFIX="$PREFIX" RUN_USER="$RUN_USER" NODE_BIN="$NODE_BIN" bash "$script" undo 2>&1) || fail "Undo failed: $(tail -n 1 <<<"$out" | cut -c1-200)"
+  fi
+  result true "$(tail -n 1 <<<"$out" | sed 's/^cron-import: //' | cut -c1-300)"
+  exit 0
 fi
 
 # ---------------------------------------------------------------- text to speech (announcements)

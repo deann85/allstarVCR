@@ -43,8 +43,8 @@ if find "$share/backend/node_modules" -name '*.node' | grep -q .; then echo "ref
 cp -a install.sh setup.sh .env.example "$share/"
 mkdir -p "$share/deploy" "$share/bin"
 cp -a deploy/allstarvcr.service.example deploy/allstarvcr-update.path.example deploy/allstarvcr-node.path.example "$share/deploy/"
-cp -a bin/update-dashboard.sh bin/node-manage.sh bin/wg44.sh bin/asl-regmode.sh bin/allstarvcr-check.sh "$share/bin/"
-chmod 755 "$share/install.sh" "$share/setup.sh" "$share/bin/update-dashboard.sh" "$share/bin/node-manage.sh" "$share/bin/wg44.sh" "$share/bin/asl-regmode.sh" "$share/bin/allstarvcr-check.sh"
+cp -a bin/update-dashboard.sh bin/node-manage.sh bin/wg44.sh bin/asl-regmode.sh bin/allstarvcr-check.sh bin/cron-import.sh "$share/bin/"
+chmod 755 "$share/install.sh" "$share/setup.sh" "$share/bin/update-dashboard.sh" "$share/bin/node-manage.sh" "$share/bin/wg44.sh" "$share/bin/asl-regmode.sh" "$share/bin/allstarvcr-check.sh" "$share/bin/cron-import.sh"
 echo "$VERSION" >"$share/VERSION"
 
 # apt source + key, so the node keeps getting updates (the source file is a conffile: local edits are kept).

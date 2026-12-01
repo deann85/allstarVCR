@@ -341,6 +341,23 @@ Schedules run as `node-cron` jobs in your `TIMEZONE`.
   history as `pre-drop`.
 - Jobs run only while the dashboard is running; the service restarts it automatically.
 
+#### Nets linked by cron jobs
+
+Many nodes link nets with cron jobs (`asterisk -rx "rpt fun 123456 *32000"`). Cron and the scheduler
+shouldn't both drive the links: cron's links count as hand-made, so the pre-drop leaves them up (two nets at
+once), and a cron "disconnect all" cuts off scheduled nets. So:
+
+- **A new install** on a node with such cron jobs moves them into the scheduler (`bin/cron-import.sh`).
+  `install.sh` lists what it found and asks first (a packaged install proceeds). Upgrades never touch the
+  crontab. `CRON_IMPORT=no` skips it.
+- **On an existing install:** Scheduler → **Import cron jobs** does the same.
+- Each connect (`*3`/`*2` or `rpt cmd … ilink 3|2`, with the node's own `rpt.conf` function codes) is paired
+  with the disconnect that follows it (`*1<node>` or disconnect-all) and becomes a weekly schedule marked
+  **from cron**. Those cron lines are commented out with a `#allstarVCR-imported <date>#` marker, after a
+  backup in `/opt/allstarvcr/backups/`. Lines that do anything else (scripts, date-specific lines, other
+  commands, a nightly disconnect-all that also runs on other days) keep running and are listed with the reason.
+- **Undo** on the Scheduler page switches exactly those lines back on and removes the schedules made from them.
+
 ### QSO1 net directory sync
 
 The Net Guide can import the AllStarLink net directory from [QSO One](https://qso1.net/nets/allstarlink),
