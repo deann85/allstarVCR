@@ -245,6 +245,11 @@ Older names from earlier versions still work: `LOCAL_NODE`, `AMI_SECRET`, `WEB_U
 > **Set a dashboard password.** Anyone who can open the page can key your transmitter, and you remain the
 > control operator for anything the scheduler does.
 
+**Staying logged in.** After you log in once, the dashboard remembers that browser for a year with a
+signed cookie, so it doesn't ask again when the browser is reopened. On a shared computer, use
+**Settings → Station → Forget this browser**. Changing `DASHBOARD_ADMIN_USER` or `DASHBOARD_ADMIN_PASSWORD`
+(then restarting) logs out every remembered browser; so does deleting `data/remember-secret`.
+
 ---
 
 ## Updating, changing settings, uninstalling
@@ -674,6 +679,7 @@ For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01
 | POST | `/api/listen/tune` `{node}` | link a net for listening; returns `{localNode, autoLinked, hold}` |
 | POST | `/api/listen/release` `{hold}` | stop listening: drops the link Play made, unless a listener, recording or schedule still uses it |
 | GET | `/api/lookup/:node` | astdb + stats.allstarlink.org |
+| POST | `/api/logout` | Forget this browser's saved login cookie |
 | CRUD | `/api/favorites` · `/api/schedules` · `/api/nets` | GET list, POST, PUT `/:id`, DELETE `/:id` |
 | POST | `/api/schedules/:id/run` `{action}` | run connect/disconnect now |
 | GET/DELETE | `/api/history` | execution log |

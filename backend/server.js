@@ -48,6 +48,7 @@ const cron = require('node-cron');
 
 const { HttpError } = v;
 const { isPrivateAddress, parseAllowList } = require('./src/netguard');
+const remember = require('./src/remember');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
 // True when a request reached us on a public address and isn't from an allow-listed remote address.
 const onPublicAddress = (req) =>
@@ -232,14 +233,25 @@ const authEnabled = Boolean(cfg.web.user || cfg.web.password);
 const sha = (s) => crypto.createHash('sha256').update(String(s)).digest();
 const safeEqual = (a, b) => crypto.timingSafeEqual(sha(a), sha(b));
 
-function authOk(req) {
-  if (!authEnabled) return true;
+function basicOk(req) {
   const [type, b64] = (req.headers.authorization || '').split(' ');
   if (type !== 'Basic' || !b64) return false;
   const decoded = Buffer.from(b64, 'base64').toString('utf8');
   const i = decoded.indexOf(':');
   if (i < 0) return false;
-  return safeEqual(decoded.slice(0, i), cfg.web.user) & safeEqual(decoded.slice(i + 1), cfg.web.password);
+  return Boolean(safeEqual(decoded.slice(0, i), cfg.web.user) & safeEqual(decoded.slice(i + 1), cfg.web.password));
+}
+
+// "Remember this browser" cookie (see src/remember.js): signed for the current login, so changing the
+// dashboard password logs out every remembered browser.
+const rememberSecret = authEnabled ? remember.loadSecret(cfg.dataDir) : null;
+const cookieSecondsLeft = (req) =>
+  authEnabled ? remember.tokenSecondsLeft(remember.readCookie(req), rememberSecret, cfg.web.user, cfg.web.password) : 0;
+
+/** True when the request may use the dashboard: no login set, the saved login cookie, or Basic auth. */
+function authOk(req) {
+  if (!authEnabled) return true;
+  return cookieSecondsLeft(req) > 0 || basicOk(req);
 }
 
 // ------------------------------------------------------------------ app
@@ -267,7 +279,17 @@ app.use(express.json({ limit: '2mb' }));
 app.get('/api/health', (req, res) => res.json({ ok: true, ami: ami.connected }));
 
 app.use((req, res, next) => {
-  if (authOk(req)) return next();
+  if (!authEnabled) return next();
+  const left = cookieSecondsLeft(req);
+  if (left > 0 && !remember.needsRenewal(left)) return next();
+  if (basicOk(req)) {
+    // Logged in with the browser's login box: remember this browser (or renew a cookie near expiry).
+    if (req.path !== '/api/logout' && !remember.readCookie(req, remember.FORGOT)) {
+      res.append('Set-Cookie', remember.cookieHeader(remember.makeToken(rememberSecret, cfg.web.user, cfg.web.password), { secure: req.secure }));
+    }
+    return next();
+  }
+  if (left > 0) return next(); // still valid, just old; it's renewed on the next login-box request
   res.set('WWW-Authenticate', 'Basic realm="ASL Dashboard"').status(401).send('Authentication required');
 });
 
@@ -310,6 +332,15 @@ const publicConfig = () => ({
 });
 
 api.get('/config', wrap(() => publicConfig()));
+
+// "Forget this browser": drops the saved login cookie. The browser may still hold the login-box
+// password until it is closed; after that it asks again.
+api.post('/logout', (req, res) => {
+  res.append('Set-Cookie', remember.cookieHeader('', { secure: req.secure, maxAge: 0 }));
+  // Until the browser closes, don't remember it again from the login-box password it still sends.
+  res.append('Set-Cookie', `${remember.FORGOT}=1; Path=/; HttpOnly; SameSite=Lax${req.secure ? '; Secure' : ''}`);
+  res.json({ ok: true });
+});
 api.get('/status', wrap(() => control.status));
 
 // --- node control

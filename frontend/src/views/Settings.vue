@@ -115,6 +115,13 @@ const setKeep = async (d) => {
   const r = await attempt(() => api.put('/recordings-settings', { keepDays: Number(d) }), 'Saved');
   if (r) keepDays.value = r.settings.keepDays;
 };
+
+// Drops this browser's saved login (use it on a shared computer). Changing the dashboard password
+// forgets every browser at once.
+const forgotten = ref(false);
+async function forgetBrowser() {
+  if (await attempt(() => api.post('/logout'), 'This browser will ask for the login again after it is closed')) forgotten.value = true;
+}
 </script>
 
 <template>
@@ -205,6 +212,13 @@ const setKeep = async (d) => {
           <dd class="text-zinc-200">{{ tz.name }} ({{ live.config?.timezone }})</dd>
           <dt class="text-zinc-500">Version</dt>
           <dd class="font-mono text-zinc-200">allstarVCR {{ live.config?.version }}</dd>
+          <template v-if="live.config?.authEnabled">
+            <dt class="text-zinc-500">This browser</dt>
+            <dd class="flex flex-wrap items-center gap-2 text-zinc-200">
+              <span>{{ forgotten ? 'Forgotten: you will be asked to log in after closing the browser' : 'Remembered for a year, no login needed' }}</span>
+              <button v-if="!forgotten" class="btn btn-ghost btn-xs" @click="forgetBrowser">Forget this browser</button>
+            </dd>
+          </template>
         </dl>
         <p class="mt-3 text-xs text-zinc-500">
           These come from the node's settings file and need a restart to change: on the node,
