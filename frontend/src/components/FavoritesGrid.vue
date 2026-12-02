@@ -1,5 +1,5 @@
 <script setup>
-import { ref, reactive, computed, onMounted } from 'vue';
+import { ref, reactive, computed, onMounted, nextTick } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt } from '../lib/toast';
@@ -21,7 +21,36 @@ async function add() {
   }
 }
 const remove = (f) => attempt(() => api.del(`/favorites/${f.id}`), `Removed ${f.node}`);
-const rename = (f, label) => attempt(() => api.put(`/favorites/${f.id}`, { label }));
+// Renaming: the pencil on a card opens a name box in place (Enter saves, Esc cancels).
+// An empty name falls back to the node's callsign. Edit mode's label boxes use the same save.
+const renamingId = ref(null);
+const draft = ref('');
+const renameInput = ref(null);
+
+async function startRename(f) {
+  renamingId.value = f.id;
+  draft.value = f.label || '';
+  await nextTick();
+  const el = Array.isArray(renameInput.value) ? renameInput.value[0] : renameInput.value;
+  el?.focus();
+  el?.select();
+}
+function cancelRename() {
+  renamingId.value = null;
+}
+async function rename(f, value) {
+  const label = String(value ?? '').trim().slice(0, 40);
+  if (label === (f.label || '')) return true;
+  const r = await attempt(
+    () => api.put(`/favorites/${f.id}`, { label }),
+    label ? `Renamed ${f.node} to "${label}"` : `Name cleared for ${f.node}`
+  );
+  if (r) await loadFavorites();
+  return r;
+}
+async function saveRename(f) {
+  if (await rename(f, draft.value)) renamingId.value = null;
+}
 
 function cardState(f) {
   const st = live.favStats[f.node] || {};
@@ -34,7 +63,7 @@ function cardState(f) {
   <section class="panel p-4">
     <div class="panel-title">
       <span>Favorites · Speed Dial</span>
-      <button class="btn btn-ghost btn-xs normal-case tracking-normal" @click="editing = !editing">{{ editing ? 'Done' : 'Edit' }}</button>
+      <button class="btn btn-ghost btn-xs normal-case tracking-normal" @click="editing = !editing; cancelRename()">{{ editing ? 'Done' : 'Edit' }}</button>
     </div>
 
     <div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:grid-cols-6">
@@ -54,9 +83,36 @@ function cardState(f) {
               :value="f.label"
               class="input mt-1 px-2 py-1 text-xs"
               placeholder="Label"
+              maxlength="40"
+              :aria-label="`Name for node ${f.node}`"
               @change="rename(f, $event.target.value)"
+              @keydown.enter="$event.target.blur()"
             />
-            <div v-else class="truncate text-sm font-medium text-amber-300">{{ f.label || cardState(f).st.callsign || 'Node ' + f.node }}</div>
+            <form v-else-if="renamingId === f.id" class="mt-1 flex items-center gap-1" @submit.prevent="saveRename(f)">
+              <input
+                ref="renameInput"
+                v-model="draft"
+                class="input min-w-0 flex-1 px-2 py-1 text-xs"
+                maxlength="40"
+                :placeholder="cardState(f).st.callsign || 'Name'"
+                :aria-label="`Name for node ${f.node}`"
+                @keydown.esc.prevent="cancelRename"
+              />
+              <button type="submit" class="btn btn-xs btn-primary px-2" :aria-label="`Save name for node ${f.node}`" title="Save (Enter)">✓</button>
+              <button type="button" class="btn btn-xs px-2" :aria-label="`Cancel renaming node ${f.node}`" title="Cancel (Esc)" @click="cancelRename">✕</button>
+            </form>
+            <div v-else class="group/name flex min-w-0 items-center gap-1">
+              <span class="truncate text-sm font-medium text-amber-300">{{ f.label || cardState(f).st.callsign || 'Node ' + f.node }}</span>
+              <button
+                type="button"
+                class="shrink-0 rounded px-1 text-xs leading-none text-zinc-500 transition hover:text-amber-300 focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                :title="`Rename ${f.node}`"
+                :aria-label="`Rename node ${f.node}`"
+                @click="startRename(f)"
+              >
+                ✎
+              </button>
+            </div>
           </div>
           <div class="flex shrink-0 flex-col items-end gap-1">
             <span v-if="cardState(f).st.private" class="badge bg-zinc-800 text-zinc-500">private</span>
@@ -90,7 +146,7 @@ function cardState(f) {
       </form>
     </div>
     <p class="mt-3 text-[11px] text-zinc-600">
-      Tip: click the ☆ next to a node (Connected Nodes, Quick Connect, or a net in the Net Guide) to add it here.
+      Tip: click ✎ next to a name to rename it. Click the ☆ next to a node (Connected Nodes, Quick Connect, or a net in the Net Guide) to add it here.
       <template v-if="!live.config?.amiMock">Online/keyed status from stats.allstarlink.org, refreshed every 2 minutes.</template>
     </p>
   </section>
