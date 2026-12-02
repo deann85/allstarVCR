@@ -1162,15 +1162,28 @@ api.post('/nets-import', wrap((req) => {
 }));
 
 // --- recordings
+/**
+ * Folder a recording shows in: one the operator chose, else its net (Net Guide name), else the
+ * schedule that recorded it, else "Other recordings".
+ */
+const OTHER_FOLDER = 'Other recordings';
+function autoFolder(r) {
+  const net = r.netId && store.data.nets.find((n) => n.id === r.netId);
+  if (net?.name) return net.name;
+  const sched = r.scheduleId && store.data.schedules.find((x) => x.id === r.scheduleId);
+  if (sched?.label) return sched.label;
+  return OTHER_FOLDER;
+}
 const publicRec = (r) => {
   const { wav, ...rest } = r; // eslint-disable-line no-unused-vars
-  return rest;
+  return { ...rest, locked: Boolean(r.locked), folder: r.folder || autoFolder(r), folderChosen: Boolean(r.folder) };
 };
 // The list carries each ready recording's waveform (~1 KB; null = not measured yet). It is behind the
 // dashboard login, the same check as /recordings/:id/audio, and the public widget never sees it.
 api.get('/recordings', wrap(() => ({
   recordings: store.data.recordings.map((r) => ({ ...publicRec(r), wave: r.status === 'ready' ? waveforms.get(r.id) : null })),
   settings: store.data.settings.recordings,
+  storage: recorder.storage(),
 })));
 api.post('/recordings/start', wrap(async (req) => {
   const label = v.text(req.body.label, 80);
@@ -1235,17 +1248,31 @@ api.post('/recordings/:id/stop', wrap(async (req) => publicRec(await recorder.st
 api.put('/recordings/:id', wrap((req) => {
   const r = recorder.find(req.params.id);
   if (!r) throw new HttpError(404, 'Recording not found');
-  r.label = v.text(req.body.label, 80, true, 'Label');
+  // Any of: label, locked (auto-clean and Delete leave it alone), folder ('' = back to automatic).
+  if (req.body.label !== undefined) r.label = v.text(req.body.label, 80, true, 'Label');
+  if (req.body.locked !== undefined) r.locked = Boolean(req.body.locked) || undefined;
+  if (req.body.folder !== undefined) {
+    const f = v.text(req.body.folder, 60).trim();
+    r.folder = f && f !== autoFolder(r) ? f : undefined;
+  }
   store.save();
   broadcast('changed', 'recordings');
   return publicRec(r);
 }));
-api.delete('/recordings/:id', wrap((req) => publicRec(recorder.remove(req.params.id))));
+api.delete('/recordings/:id', wrap((req) => {
+  if (recorder.find(req.params.id)?.locked) throw new HttpError(409, 'This recording is locked. Unlock it first to delete it.');
+  return publicRec(recorder.remove(req.params.id));
+}));
+// Auto-clean rules (any of them; 0 = off). Locked recordings are never cleaned up.
 api.put('/recordings-settings', wrap((req) => {
-  store.data.settings.recordings.keepDays = v.int(req.body.keepDays ?? 0, 0, 3650, 'Keep days');
+  const r = store.data.settings.recordings;
+  if (req.body.keepDays !== undefined) r.keepDays = v.int(req.body.keepDays ?? 0, 0, 3650, 'Keep days');
+  if (req.body.maxGB !== undefined) r.maxGB = v.int(req.body.maxGB ?? 0, 0, 100000, 'Size limit (GB)');
+  if (req.body.minFreeGB !== undefined) r.minFreeGB = v.int(req.body.minFreeGB ?? 0, 0, 100000, 'Keep free (GB)');
   store.save();
   const pruned = recorder.prune();
-  return { settings: store.data.settings.recordings, pruned };
+  broadcast('changed', 'recordings');
+  return { settings: r, pruned, storage: recorder.storage() };
 }));
 api.get('/recordings/:id/audio', (req, res, next) => {
   const r = recorder.find(req.params.id);

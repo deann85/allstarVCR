@@ -29,6 +29,22 @@ const silence = require('./silence');
 
 const execFileP = promisify(execFile);
 const CONTEXT = 'asl-dashboard-record';
+// Finished recordings: MP3, 24 kbit/s mono (see _finalize) = 10.8 MB per hour of audio.
+const MP3_BYTES_PER_HOUR = (24000 / 8) * 3600;
+// While a recording runs: an 8 kHz 16-bit mono WAV in the spool = 57.6 MB per hour.
+const WAV_BYTES_PER_SEC = 16000;
+// Below this much room, a recording is refused instead of failing part way through a net.
+const MIN_RECORD_SEC = 30 * 60;
+const MARGIN = 20e6;
+const GB = 1024 ** 3; // the same GB the page shows
+
+/** Free and total bytes of the disk holding `dir` (or its nearest existing parent). */
+function disk(dir) {
+  let d = path.resolve(dir);
+  while (!fs.existsSync(d) && path.dirname(d) !== d) d = path.dirname(d);
+  const s = fs.statfsSync(d);
+  return { free: s.bavail * s.bsize, total: s.blocks * s.bsize, dev: fs.statSync(d).dev };
+}
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 class Recorder extends EventEmitter {
@@ -103,6 +119,7 @@ class Recorder extends EventEmitter {
     if (this.control.isLocal && !this.control.isLocal(node)) throw new Error(`Node ${node} is not one of this station's nodes`);
     const defaultMax = require('./app-settings').current(this.store.data.settings?.app).recorder.maxMinutes;
     const max = Math.min(Math.max(Number(maxMinutes) || defaultMax, 1), 12 * 60);
+    const spaceWarning = this._checkSpace(max);
     const id = `${Date.now().toString(36)}${randomBytes(3).toString('hex')}`;
     fs.mkdirSync(this.spool, { recursive: true });
     const wav = path.join(this.spool, `${id}.wav`);
@@ -128,6 +145,7 @@ class Recorder extends EventEmitter {
       wav,
       talkers: [],
       error: null,
+      ...(spaceWarning ? { spaceWarning } : {}),
     };
     await this._ensureAsterisk();
     await this._ensureNodeExten(node);
@@ -243,6 +261,12 @@ class Recorder extends EventEmitter {
       rec.error = e.message;
     }
     this._save(rec);
+    // Auto-clean: a new recording may have taken the folder over its size limit.
+    try {
+      this.prune();
+    } catch (e) {
+      console.warn(`[rec] auto-clean: ${e.message}`);
+    }
     return rec;
   }
 
@@ -343,14 +367,123 @@ class Recorder extends EventEmitter {
     return rec;
   }
 
-  /** Deletes finished recordings older than keepDays (0 = keep forever). */
-  prune() {
-    const days = this.store.data.settings.recordings?.keepDays || 0;
-    if (!days) return 0;
-    const cutoff = Date.now() - days * 86400e3;
-    const old = this.list.filter((r) => r.status !== 'recording' && Date.parse(r.startedAt) < cutoff);
-    for (const r of old) this.remove(r.id);
-    return old.length;
+  get rules() {
+    const r = this.store.data.settings.recordings || {};
+    return { keepDays: r.keepDays || 0, maxGB: r.maxGB || 0, minFreeGB: r.minFreeGB || 0 };
+  }
+
+  /**
+   * Auto-clean. Deletes finished recordings that aren't locked, oldest first:
+   *   keepDays   older than this many days
+   *   maxGB      while all recordings together take more than this
+   *   minFreeGB  while the disk has less free than this (or than `needFree`, to fit a new recording)
+   * 0 turns a rule off. Locked recordings and ones still recording are never deleted.
+   */
+  prune({ needFree = 0 } = {}) {
+    const { keepDays, maxGB, minFreeGB } = this.rules;
+    const removed = [];
+    const candidates = () =>
+      this.list.filter((r) => !r.locked && r.status !== 'recording' && r.status !== 'processing').sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+    const drop = (r, why) => {
+      this.remove(r.id);
+      removed.push(r);
+      console.log(`[rec] auto-clean: deleted ${r.id} "${r.label}" (${why})`);
+    };
+    if (keepDays) {
+      const cutoff = Date.now() - keepDays * 86400e3;
+      for (const r of candidates()) if (Date.parse(r.startedAt) < cutoff) drop(r, `older than ${keepDays} days`);
+    }
+    if (maxGB) {
+      let total = this.list.reduce((a, r) => a + (r.sizeBytes || 0), 0);
+      for (const r of candidates()) {
+        if (total <= maxGB * GB) break;
+        total -= r.sizeBytes || 0;
+        drop(r, `recordings over ${maxGB} GB`);
+      }
+    }
+    const want = Math.max(minFreeGB * GB, needFree);
+    if (want) {
+      let free = disk(this.dir).free;
+      for (const r of candidates()) {
+        if (free >= want) break;
+        free += r.sizeBytes || 0;
+        drop(r, 'to keep disk space free');
+      }
+    }
+    return removed.length;
+  }
+
+  /**
+   * Disk space for recordings. hoursLeft: hours of finished (MP3) recordings that still fit, after
+   * leaving room for one maximum-length recording in progress when the spool is on the same disk.
+   */
+  storage() {
+    const done = this.list.filter((r) => r.sizeBytes);
+    const out = {
+      count: this.list.length,
+      usedBytes: done.reduce((a, r) => a + r.sizeBytes, 0),
+      lockedCount: this.list.filter((r) => r.locked).length,
+      lockedBytes: done.filter((r) => r.locked).reduce((a, r) => a + r.sizeBytes, 0),
+      mp3BytesPerHour: MP3_BYTES_PER_HOUR,
+      wavBytesPerHour: WAV_BYTES_PER_SEC * 3600,
+      rules: this.rules,
+    };
+    try {
+      const data = disk(this.dir);
+      const spool = disk(this.spool);
+      const maxMinutes = require('./app-settings').current(this.store.data.settings?.app).recorder.maxMinutes;
+      const spoolNeed = maxMinutes * 60 * WAV_BYTES_PER_SEC;
+      const sameDisk = data.dev === spool.dev;
+      Object.assign(out, {
+        freeBytes: data.free,
+        totalBytes: data.total,
+        spoolFreeBytes: spool.free,
+        sameDisk,
+        maxMinutes,
+        spoolNeedBytes: spoolNeed,
+        hoursLeft: Math.max(0, data.free - (sameDisk ? spoolNeed + MARGIN : 0)) / MP3_BYTES_PER_HOUR,
+        // Minutes one recording can run before the spool fills (the WAV is 5x the MP3).
+        recordMinutesLeft: Math.max(0, spool.free - MARGIN) / WAV_BYTES_PER_SEC / 60,
+        low: spool.free < spoolNeed + MARGIN,
+      });
+    } catch (e) {
+      out.error = `Could not read the disk space: ${e.message}`;
+    }
+    return out;
+  }
+
+  /**
+   * Before a recording starts: is there room for it in the spool? With the "keep free" rule on,
+   * old unlocked recordings are cleaned up to make room. Throws when there's room for less than
+   * MIN_RECORD_SEC; returns a warning when it may not reach `maxMinutes`.
+   */
+  _checkSpace(maxMinutes) {
+    let spool;
+    try {
+      spool = disk(this.spool);
+    } catch {
+      return null; // can't tell: don't block the recording
+    }
+    const need = maxMinutes * 60 * WAV_BYTES_PER_SEC + MARGIN;
+    if (spool.free < need && this.rules.minFreeGB && disk(this.dir).dev === spool.dev) {
+      this.prune({ needFree: need });
+      spool = disk(this.spool);
+    }
+    const fitsMin = (spool.free - MARGIN) / WAV_BYTES_PER_SEC / 60;
+    const mb = (b) => `${Math.round(b / 1e6)} MB`;
+    if (fitsMin < Math.min(maxMinutes, MIN_RECORD_SEC / 60)) {
+      const e = new Error(
+        `Not enough disk space to record: ${mb(spool.free)} free, and a recording needs about ${mb(WAV_BYTES_PER_SEC * 3600)} an hour while it runs. ` +
+          'Delete or download old recordings, or turn on Auto-clean on the Recordings page.'
+      );
+      e.status = 507;
+      throw e;
+    }
+    if (fitsMin < maxMinutes) {
+      console.warn(`[rec] low disk space: room for about ${Math.floor(fitsMin)} of ${maxMinutes} minutes`);
+      return `Low disk space: there was room for about ${Math.floor(fitsMin)} minutes when this recording started.`;
+    }
+    return null;
   }
 
   filePath(rec) {
@@ -358,4 +491,4 @@ class Recorder extends EventEmitter {
   }
 }
 
-module.exports = { Recorder, CONTEXT };
+module.exports = { Recorder, CONTEXT, disk, MP3_BYTES_PER_HOUR, WAV_BYTES_PER_SEC };

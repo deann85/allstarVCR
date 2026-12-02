@@ -6,6 +6,7 @@ import { live } from './live';
 export function useRecordings() {
   const recordings = ref([]);
   const settings = ref({ keepDays: 0 });
+  const storage = ref(null);
   const now = ref(Date.now());
   let t;
   const load = async () => {
@@ -13,6 +14,7 @@ export function useRecordings() {
       const r = await api.get('/recordings');
       recordings.value = r.recordings;
       settings.value = r.settings;
+      storage.value = r.storage || null;
     } catch {
       /* keep last */
     }
@@ -23,7 +25,7 @@ export function useRecordings() {
   });
   onUnmounted(() => clearInterval(t));
   watch(() => live.rev.recordings, load);
-  return { recordings, settings, now, load };
+  return { recordings, settings, storage, now, load };
 }
 
 export const elapsed = (rec, now) => Math.max(0, Math.floor((now - Date.parse(rec.startedAt)) / 1000));
@@ -31,7 +33,8 @@ export const elapsed = (rec, now) => Math.max(0, Math.floor((now - Date.parse(re
 export function fmtBytes(n) {
   if (!n) return '—';
   if (n < 1024 * 1024) return `${Math.round(n / 1024)} KB`;
-  return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  if (n < 1024 ** 3) return `${(n / 1024 / 1024).toFixed(1)} MB`;
+  return `${(n / 1024 ** 3).toFixed(n < 10 * 1024 ** 3 ? 1 : 0)} GB`;
 }
 
 /** Stable color per node for talker segments. */

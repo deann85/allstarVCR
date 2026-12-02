@@ -5,10 +5,11 @@ import { attempt } from '../lib/toast';
 import { fmtDuration, fmtStamp, prefs, tz } from '../lib/ct';
 import { useRecordings, elapsed, fmtBytes, nodeColor } from '../lib/recordings';
 import RecorderCard from '../components/RecorderCard.vue';
+import RecStorage from '../components/RecStorage.vue';
 import RecWave from '../components/RecWave.vue';
 import { useRecPlayer } from '../lib/rec-player';
 
-const { recordings, settings, now, load } = useRecordings();
+const { recordings, settings, storage, now, load } = useRecordings();
 const selectedId = ref(null);
 const skipSilence = ref(false);
 // One player for the page: list cards, the waveform, the talker timeline and the transmission list
@@ -76,7 +77,44 @@ async function rename(r, label) {
   if (label && label !== r.label) await attempt(() => api.put(`/recordings/${r.id}`, { label }));
   load();
 }
-const setKeep = (days) => attempt(() => api.put('/recordings-settings', { keepDays: Number(days) }), 'Retention updated').then(load);
+
+// --- lock and folders
+const toggleLock = (r) => attempt(() => api.put(`/recordings/${r.id}`, { locked: !r.locked }), r.locked ? 'Unlocked' : 'Locked: auto-clean and Delete will leave it alone').then(load);
+async function moveTo(r, value) {
+  let folder = value;
+  if (value === '__new') {
+    folder = window.prompt('New folder name:', '')?.trim();
+    if (!folder) return load();
+  }
+  await attempt(() => api.put(`/recordings/${r.id}`, { folder: value === '__auto' ? '' : folder }), value === '__auto' ? 'Back in its automatic folder' : `Moved to ${folder}`);
+  load();
+}
+// Folders: one per net (or the folder you chose), newest activity first; one with a recording running on top.
+const folders = computed(() => {
+  const m = new Map();
+  for (const r of recordings.value) {
+    if (!m.has(r.folder)) m.set(r.folder, { name: r.folder, recs: [], size: 0, locked: 0, live: false, latest: '' });
+    const f = m.get(r.folder);
+    f.recs.push(r);
+    f.size += r.sizeBytes || 0;
+    if (r.locked) f.locked++;
+    if (r.status === 'recording') f.live = true;
+    if (r.startedAt > f.latest) f.latest = r.startedAt;
+  }
+  return [...m.values()].sort((a, b) => b.live - a.live || (a.latest < b.latest ? 1 : -1));
+});
+const folderNames = computed(() => folders.value.map((f) => f.name).sort((a, b) => a.localeCompare(b)));
+const collapsed = ref(new Set(JSON.parse(localStorage.getItem('rec-collapsed') || '[]')));
+function toggleFolder(name) {
+  const c = new Set(collapsed.value);
+  c.has(name) ? c.delete(name) : c.add(name);
+  collapsed.value = c;
+  try {
+    localStorage.setItem('rec-collapsed', JSON.stringify([...c]));
+  } catch {
+    /* storage unavailable */
+  }
+}
 
 const statusCls = {
   recording: 'bg-red-600 text-white animate-pulse',
@@ -84,7 +122,6 @@ const statusCls = {
   ready: 'bg-emerald-500/15 text-emerald-400',
   failed: 'bg-red-900/60 text-red-300',
 };
-const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBytes || 0), 0));
 </script>
 
 <template>
@@ -94,25 +131,34 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
         <h1 class="text-lg font-semibold text-zinc-100">Recordings</h1>
         <p class="text-sm text-zinc-500">Recorded only when you start one, or when a schedule set to record runs.</p>
       </div>
-      <label class="flex items-center gap-2 text-xs text-zinc-400">
-        Keep recordings
-        <select class="input w-auto py-1 text-xs" :value="settings.keepDays" @change="setKeep($event.target.value)">
-          <option :value="0">forever</option>
-          <option v-for="d in [7, 14, 30, 60, 90, 180, 365]" :key="d" :value="d">{{ d }} days</option>
-        </select>
-        <span class="font-mono text-zinc-600">{{ fmtBytes(totalSize) }} used</span>
-      </label>
     </div>
 
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,24rem)_minmax(0,1fr)]">
       <!-- list -->
       <div class="space-y-4">
         <RecorderCard />
+        <RecStorage :storage="storage" :settings="settings" @changed="load" />
         <section class="panel overflow-hidden">
           <div v-if="!recordings.length" class="p-6 text-center text-sm text-zinc-500">No recordings yet.</div>
-          <ul class="max-h-[60vh] divide-y divide-zinc-800/80 overflow-y-auto">
+          <div class="max-h-[70vh] overflow-y-auto">
+          <div v-for="f in folders" :key="f.name" class="border-b border-zinc-800 last:border-b-0">
+            <button
+              type="button"
+              class="sticky top-0 z-10 flex w-full items-center gap-2 bg-zinc-900 px-4 py-2 text-left text-sm hover:bg-zinc-800/70"
+              :aria-expanded="!collapsed.has(f.name)"
+              @click="toggleFolder(f.name)"
+            >
+              <span class="text-zinc-500" aria-hidden="true">{{ collapsed.has(f.name) ? '▸' : '▾' }}</span>
+              <span aria-hidden="true">📁</span>
+              <span class="flex-1 truncate font-medium text-zinc-200">{{ f.name }}</span>
+              <span v-if="f.live" class="badge bg-red-600 text-white">● rec</span>
+              <span class="font-mono text-[11px] text-zinc-500">
+                {{ f.recs.length }}<template v-if="f.locked"> · 🔒{{ f.locked }}</template> · {{ fmtBytes(f.size) }}
+              </span>
+            </button>
+          <ul v-if="!collapsed.has(f.name)" class="divide-y divide-zinc-800/80">
             <li
-              v-for="r in recordings"
+              v-for="r in f.recs"
               :key="r.id"
               class="cursor-pointer px-4 py-3 transition"
               :class="r.id === selectedId ? 'bg-amber-500/10' : 'hover:bg-zinc-800/40'"
@@ -121,6 +167,7 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
               <div class="flex items-center gap-2">
                 <span class="badge" :class="statusCls[r.status]">{{ r.status === 'recording' ? '● rec' : r.status }}</span>
                 <span class="flex-1 truncate font-medium text-zinc-100">{{ r.label }}</span>
+                <span v-if="r.locked" title="Locked: auto-clean and Delete leave it alone" aria-label="Locked">🔒</span>
                 <span v-if="r.source === 'schedule'" class="badge bg-violet-500/15 text-violet-300">sched</span>
               </div>
               <div class="mt-1 flex gap-3 font-mono text-xs text-zinc-500">
@@ -130,11 +177,14 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
                 <span>{{ fmtBytes(r.sizeBytes) }}</span>
               </div>
               <RecWave v-if="r.status === 'ready'" :rec="r" :p="p" class="mt-2" />
+              <div v-if="r.spaceWarning" class="mt-1 text-xs text-warn-400">{{ r.spaceWarning }}</div>
               <div v-if="r.error" class="mt-1 text-xs text-red-400">{{ r.error }}</div>
               <div v-else-if="r.stopReason?.includes('dropped')" class="mt-1 text-xs text-warn-400">Stopped early: {{ r.stopReason }}</div>
               <div v-else-if="r.status === 'recording' && r.targetNode" class="mt-1 text-xs text-zinc-500">Stops if node {{ r.targetNode }} drops</div>
             </li>
           </ul>
+          </div>
+          </div>
         </section>
       </div>
 
@@ -159,11 +209,34 @@ const totalSize = computed(() => recordings.value.reduce((a, r) => a + (r.sizeBy
                 <template v-if="selected.silenceRemoved">· {{ fmtDuration(selected.silenceRemoved.totalSec) }} of silence removed</template>
               </div>
             </div>
+            <button
+              class="btn btn-xs"
+              :class="selected.locked && 'border-amber-500 text-amber-300'"
+              :aria-pressed="selected.locked"
+              :title="selected.locked ? 'Locked: auto-clean and Delete leave it alone. Click to unlock.' : 'Lock it so it is never deleted'"
+              @click="toggleLock(selected)"
+            >
+              {{ selected.locked ? '🔒 Locked' : '🔓 Lock' }}
+            </button>
             <a class="btn btn-xs" :href="`/api/recordings/${selected.id}/audio?download=1`">Download</a>
-            <button class="btn btn-xs" :class="confirmDel === selected.id ? 'btn-danger' : 'hover:border-red-700'" @click="remove(selected)">
+            <button
+              class="btn btn-xs"
+              :class="confirmDel === selected.id ? 'btn-danger' : 'hover:border-red-700'"
+              :disabled="selected.locked"
+              :title="selected.locked ? 'Unlock it first to delete it' : ''"
+              @click="remove(selected)"
+            >
               {{ confirmDel === selected.id ? 'Confirm delete' : 'Delete' }}
             </button>
           </div>
+          <label class="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+            Folder
+            <select class="input w-auto py-1 text-xs" :value="selected.folder" @change="moveTo(selected, $event.target.value)">
+              <option v-for="n in folderNames" :key="n" :value="n">{{ n }}</option>
+              <option v-if="selected.folderChosen" value="__auto">Back to its automatic folder</option>
+              <option value="__new">New folder…</option>
+            </select>
+          </label>
 
           <RecWave :rec="selected" :p="p" size="lg" class="mt-4" />
           <p v-if="p.error.value && p.playingId.value === selected.id" class="mt-1 text-xs text-red-400">{{ p.error.value }}</p>
