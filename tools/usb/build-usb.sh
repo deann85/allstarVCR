@@ -148,7 +148,7 @@ asl=$(dpkg-deb -f "$(ls "$S"/allstarvcr/pool/asl3_*.deb | sort -V | tail -n 1)" 
 # drive (countdown spots and AVPC_UNATTENDED below).
 BOOTARGS="auto=true priority=critical netcfg/enable=false preseed/file=/cdrom/allstarvcr/preseed.cfg debian-installer/locale=en_US.UTF-8 keyboard-configuration/xkb-keymap=us netcfg/get_hostname=allstarvcr netcfg/get_domain="
 cd "$WORK"
-7z e -y -o"$WORK/orig" "$ISO" isolinux/isolinux.cfg isolinux/menu.cfg isolinux/gtk.cfg isolinux/spkgtk.cfg boot/grub/grub.cfg >/dev/null
+7z e -y -o"$WORK/orig" "$ISO" isolinux/isolinux.cfg isolinux/menu.cfg isolinux/gtk.cfg isolinux/spkgtk.cfg boot/grub/grub.cfg boot/grub/theme/1 >/dev/null
 # Countdown spots: as built, both menus wait for a key forever. For an "install without asking" drive the
 # Node Builder changes these same-length texts on its copy of the image: the BIOS menu's "timeout 0000"
 # to "timeout 0100" (tenths of a second) and GRUB's "set timeout=-1" to "set timeout=10" (seconds).
@@ -199,6 +199,30 @@ awk -v args="$BOOTARGS" '
   { print }
 ' "$WORK/orig/grub.cfg" | awk 'NR == 1 { print "set default=0"; print "set timeout=-1 # allstarvcr-autostart-grub" } { print }' >"$S/boot/grub/grub.cfg"
 grep -q 'Install allstarVCR node' "$S/boot/grub/grub.cfg" || die "could not add the GRUB menu entry"
+# A countdown people can see (only while one runs: an "install without asking" drive, or a drive left in
+# the PC after installing). Debian's BIOS menu puts its countdown row under the menu box, and its GRUB
+# theme has no countdown at all.
+cat >>"$S/isolinux/menu.cfg" <<'MENU'
+menu timeoutrow 20
+menu color timeout_msg * #ffffffff #00000000 none
+menu color timeout * #ffffffff #00000000 none
+menu autoboot Starting in # second{,s}. Press any key to stop.
+MENU
+mkdir -p "$S/boot/grub/theme"
+cat "$WORK/orig/1" - >"$S/boot/grub/theme/1" <<'THEME'
+
++ label {
+  id = "__timeout__"
+  top = 100%-100
+  left = 10%
+  width = 80%
+  align = "center"
+  font = "Sans Regular 12"
+  color = "white"
+  text = "Starting in %d seconds. Press any key to stop."
+}
+THEME
+grep -q '__timeout__' "$S/boot/grub/theme/1" || die "could not add the GRUB countdown"
 grep -q 'include allstarvcr.cfg' "$S/isolinux/menu.cfg" || die "could not add the BIOS menu entry"
 
 # ---------------------------------------------------------------- 5. the image
@@ -213,6 +237,7 @@ rm -f "$OUT"
   -map "$S/isolinux/menu.cfg" /isolinux/menu.cfg \
   -map "$S/isolinux/spkgtk.cfg" /isolinux/spkgtk.cfg \
   -map "$S/boot/grub/grub.cfg" /boot/grub/grub.cfg \
+  -map "$S/boot/grub/theme/1" /boot/grub/theme/1 \
   -boot_image any replay 2>&1 | grep -E 'FAILURE|SORRY|WARNING|Writing to' || true
 [[ -s "$OUT" ]] || die "xorriso did not write the image"
 # Each spot the Node Builder patches must be in the image exactly once.

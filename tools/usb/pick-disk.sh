@@ -25,6 +25,35 @@ done
 
 debconf-loadtemplate allstarvcr /cdrom/allstarvcr/templates
 
+# Clears what an earlier system left on the chosen disk, after the erase is confirmed (or for "install
+# without asking"). The Debian installer can't take apart everything it finds: Proxmox's LVM thin
+# pools and ZFS, for example, make writing the new partitions fail. So: stop LVM and RAID, then zero
+# the first and last 4 MB of every old partition (LVM, RAID, ZFS and file system labels live there; a
+# new partition at the same place would otherwise bring an old label back) and of the whole disk
+# (both copies of the partition table). Never touches the drive this installer runs from.
+wipe_disk() {
+  d=$1; n=$(basename "$d")
+  [ -b "$d" ] && [ "$d" != "$mdisk" ] || return 0
+  logger -t allstarvcr "clearing old partitions, LVM, RAID and ZFS labels on $d"
+  if command -v vgchange >/dev/null; then vgchange -an >/dev/null 2>&1 || true
+  elif command -v lvm >/dev/null; then lvm vgchange -an >/dev/null 2>&1 || true; fi
+  command -v mdadm >/dev/null && { mdadm --stop --scan >/dev/null 2>&1 || true; }
+  command -v dmsetup >/dev/null && { dmsetup remove_all >/dev/null 2>&1 || true; }
+  # start/size are in 512-byte sectors; 8192 sectors = 4 MB
+  for p in /sys/block/$n/$n*; do
+    [ -r "$p/start" ] && [ -r "$p/size" ] || continue
+    st=$(cat "$p/start"); sz=$(cat "$p/size")
+    dd if=/dev/zero of="$d" bs=512 seek="$st" count=8192 conv=notrunc 2>/dev/null || true
+    [ "$sz" -gt 8192 ] && { dd if=/dev/zero of="$d" bs=512 seek=$((st + sz - 8192)) count=8192 conv=notrunc 2>/dev/null || true; }
+  done
+  total=$(cat /sys/block/$n/size 2>/dev/null || echo 0)
+  dd if=/dev/zero of="$d" bs=512 count=8192 conv=notrunc 2>/dev/null || true
+  [ "$total" -gt 16384 ] && { dd if=/dev/zero of="$d" bs=512 seek=$((total - 8192)) count=8192 conv=notrunc 2>/dev/null || true; }
+  sync
+  command -v blockdev >/dev/null && { blockdev --rereadpt "$d" >/dev/null 2>&1 || true; }
+  return 0
+}
+
 # A drive made by the Node Builder with "Install without asking" (for a computer with no screen or
 # keyboard) skips the question below. Only a filled-in settings slot can say so.
 SET=/cdrom/allstarvcr/node-settings.txt
@@ -42,6 +71,7 @@ if [ -n "$pick" ]; then
   gb=$(( $(cat /sys/block/$n/size 2>/dev/null || echo 0) / 2097152 ))
   if [ $unattended = 1 ]; then
     logger -t allstarvcr "installing to $pick ($model, $gb GB) without asking (Node Builder: install without asking)"
+    wipe_disk "$pick"
     db_set partman-auto/disk "$pick"
     db_fset partman-auto/disk seen true
     exit 0
@@ -62,6 +92,7 @@ if [ -n "$pick" ]; then
     exit 1
   fi
   logger -t allstarvcr "installing to $pick ($model, $gb GB; boot media: ${media:-unknown})"
+  wipe_disk "$pick"
   db_set partman-auto/disk "$pick"
   db_fset partman-auto/disk seen true
 else

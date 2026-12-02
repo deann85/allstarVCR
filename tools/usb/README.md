@@ -7,7 +7,8 @@ A USB drive image that turns an old 64-bit PC into an AllStarLink node with alls
 2. Boot the PC from the drive (usually F12, F11, F10, F8 or Esc for the boot menu) and choose
    **Install allstarVCR node**. It works with both UEFI and older BIOS computers.
 3. Confirm the one question: which disk will be erased (model and size). **No** turns the
-   computer off and nothing is changed. **Yes** installs Debian 12, AllStarLink 3 (as on the ASL
+   computer off and nothing is changed. **Yes** clears what the old system left on that disk
+   (partitions, LVM, RAID and ZFS labels, so a disk from Proxmox or a NAS works too) and installs Debian 12, AllStarLink 3 (as on the ASL
    Raspberry Pi appliance: Cockpit, Allmon3, firewalld, `.local` names), text to speech and
    allstarVCR. Everything comes from the drive: no internet is needed to install. Allow 15-30
    minutes; the computer restarts when it's done (remove the USB drive then).

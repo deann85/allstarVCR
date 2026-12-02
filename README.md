@@ -279,7 +279,9 @@ Make sure the `permit =` line allows `127.0.0.1`.
 `NODE_NUMBER` doesn't match your node. List your nodes with `sudo grep -E '^\[[0-9]+\]' /etc/asterisk/rpt.conf`.
 
 **Can't open the page from another computer**
-- *Firewall:* ASL3 can run `ufw` or `firewalld`. Allow the port from your LAN only, e.g.
+- *Firewall:* on the ASL3 Raspberry Pi image (firewalld), `install.sh` opens the dashboard port once by
+  itself (it notes the port in `/etc/allstarvcr/firewall-port`; delete that file to have it opened again
+  at the next update). Otherwise allow the port from your LAN only, e.g.
   `sudo ufw allow from 192.168.0.0/16 to any port 8080 proto tcp`, or open it in the Cockpit web console
   (`https://<node-ip>:9090` → Networking → Firewall).
 - *Port clash:* Cockpit uses **9090** and Allmon3 uses Apache on **80**. Don't set `APP_PORT` or

@@ -228,6 +228,23 @@ if [[ -n "$PUB_PORT" && "$PUB_PORT" != "$DASH_PORT" ]] && command -v ufw >/dev/n
   fi
 fi
 
+# ---------------------------------------------------------------- dashboard port (firewalld)
+# The AllStarLink 3 Pi image runs firewalld with only its own services open (zone "allstarlink"), so
+# without this the dashboard, and the first-run setup page, can't be reached from the local network.
+# (The dashboard itself still only answers clients on the local network: netguard.) Done once per
+# port: /etc/allstarvcr/firewall-port remembers it, so a port someone closed on purpose stays closed.
+FW_MARK=/etc/allstarvcr/firewall-port
+if [[ "$(cat "$FW_MARK" 2>/dev/null)" != "$DASH_PORT" ]] && command -v firewall-cmd >/dev/null && firewall-cmd --state >/dev/null 2>&1; then
+  # Active-zone lines look like "allstarlink (default)"; take only the name.
+  for z in $({ firewall-cmd --get-active-zones | awk '!/^[[:space:]]/ { print $1 }'; firewall-cmd --get-default-zone; } | sort -u); do
+    firewall-cmd --permanent --zone="$z" --add-port="$DASH_PORT/tcp" >/dev/null 2>&1 || true
+  done
+  if firewall-cmd --reload >/dev/null 2>&1; then
+    mkdir -p /etc/allstarvcr && echo "$DASH_PORT" >"$FW_MARK"
+    echo "Opened the dashboard port $DASH_PORT/tcp in firewalld"
+  fi
+fi
+
 # ---------------------------------------------------------------- automatic updates (optional)
 want_updates=${AUTO_UPDATES:-}
 if [[ -z "$want_updates" ]]; then
