@@ -1,6 +1,5 @@
 <script setup>
 import { ref, computed, onMounted, watch } from 'vue';
-import ThemePicker from '../components/ThemePicker.vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt } from '../lib/toast';
@@ -134,7 +133,10 @@ async function forgetBrowser() {
       </button>
     </div>
 
-    <ThemePicker />
+    <router-link to="/themes" class="panel flex items-center gap-3 p-4 transition hover:border-zinc-600">
+      <span class="text-sm text-zinc-300">Colours, letters and text size are on the <span class="text-amber-400">Themes</span> page now, with more themes and your own.</span>
+      <span class="ml-auto text-amber-400" aria-hidden="true">→</span>
+    </router-link>
 
     <div v-if="!s" class="panel p-6 text-sm text-zinc-500">Loading…</div>
 

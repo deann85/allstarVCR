@@ -7,6 +7,7 @@ import NetGuide from './views/NetGuide.vue';
 import Recordings from './views/Recordings.vue';
 import Calendar from './views/Calendar.vue';
 import Settings from './views/Settings.vue';
+import Themes from './views/Themes.vue';
 import Streaming from './views/Streaming.vue';
 import Radio from './views/Radio.vue';
 import Announcements from './views/Announcements.vue';
@@ -27,6 +28,7 @@ const router = createRouter({
     { path: '/guide', component: NetGuide, meta: { title: 'Net Guide' } },
     { path: '/calendar', component: Calendar, meta: { title: 'Calendar' } },
     { path: '/recordings', component: Recordings, meta: { title: 'Recordings' } },
+    { path: '/themes', component: Themes, meta: { title: 'Themes' } },
     {
       path: '/settings',
       component: SettingsLayout,

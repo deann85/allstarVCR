@@ -13,6 +13,7 @@ const links = [
   { to: '/guide', label: 'Net Guide' },
   { to: '/calendar', label: 'Calendar' },
   { to: '/recordings', label: 'Recordings' },
+  { to: '/themes', label: 'Themes' },
   { to: '/settings', label: 'Settings' },
 ];
 

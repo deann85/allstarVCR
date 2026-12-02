@@ -2,8 +2,13 @@
 @tailwind components;
 @tailwind utilities;
 
-/* color-scheme and every colour come from the theme (tailwind.config.js, src/themes.js). */
+/* color-scheme, every colour, the font, corners and text size come from the theme
+   (tailwind.config.js, src/themes.js, src/theme-build.js). */
+html {
+  font-size: calc(100% * var(--ui-scale, 1));
+}
 body {
+  font-stretch: var(--font-stretch, normal);
   @apply bg-zinc-950 text-zinc-200 antialiased;
   background-image: radial-gradient(ellipse at top, rgb(var(--c-zinc-800) / 0.55), transparent 60%);
   background-attachment: fixed;
