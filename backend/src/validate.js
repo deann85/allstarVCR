@@ -6,9 +6,11 @@
  */
 
 class HttpError extends Error {
-  constructor(status, message) {
+  /** `data`: extra fields sent with the error (e.g. { bridge } for a connect that needs confirming). */
+  constructor(status, message, data = null) {
     super(message);
     this.status = status;
+    this.data = data;
   }
 }
 const bad = (msg) => new HttpError(400, msg);

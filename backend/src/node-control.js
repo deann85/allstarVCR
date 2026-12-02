@@ -11,7 +11,11 @@ const DASHBOARD_CALL = /^09[89]\d+$/;
 
 const execFileP = promisify(execFile);
 const MODES = { T: 'Transceive', R: 'Monitor', C: 'Connecting', L: 'Local Monitor' };
-const ILINK = { transceive: 3, monitor: 2, disconnect: 1, disconnectAll: 6 };
+// localMonitor (ilink 8): heard on this node only. app_rpt passes audio from monitor and transceive
+// links out on every transceive link, but never audio from a local-monitor link.
+const ILINK = { transceive: 3, monitor: 2, localMonitor: 8, disconnect: 1, disconnectAll: 6 };
+// A link whose talker was heard this recently counts as a net in progress.
+const ACTIVE_SEC = 600;
 
 const toSeconds = (s) => {
   const p = String(s).split(':').map(Number);
@@ -249,11 +253,35 @@ class NodeControl extends EventEmitter {
     return n;
   }
 
+  /**
+   * Would linking `target` (in `mode`) on `local` join it to links that are already up? app_rpt
+   * relays audio heard on a monitor or transceive link out on every transceive link, so a node
+   * playing audio, linked next to a net, is heard on the net (and in transceive mode, the net's
+   * audio goes to it too). A local-monitor link is never relayed. Returns null when nothing would
+   * be joined, else { links, active }: the links that would hear it, and whether someone talked on
+   * one of them in the last ACTIVE_SEC seconds (a net is probably in progress).
+   */
+  bridgeRisk(target, mode = 'transceive', local = '') {
+    if (mode === 'localMonitor') return null;
+    const st = this.statusOf(local || this.main);
+    const tx = mode === 'transceive' && String(local || this.main) === this.main;
+    const links = (st.connections || []).filter(
+      // A monitor link next to a new monitor link: neither transmits, so nothing is passed on.
+      (c) => c.node !== String(target) && c.modeCode !== 'L' && (tx || c.modeCode !== 'R')
+    );
+    if (!links.length) return null;
+    const recent = (c) => c.keyed || (Number.isFinite(c.secsSinceKeyed) && c.secsSinceKeyed < ACTIVE_SEC);
+    return {
+      links: links.map((c) => ({ node: c.node, callsign: c.callsign, description: c.description, mode: c.mode, keyed: c.keyed, secsSinceKeyed: c.secsSinceKeyed })),
+      active: links.some(recent),
+    };
+  }
+
   /** Spare nodes only ever link in monitor mode: they must never transmit into a net. */
   async connect(target, mode = 'transceive', local = '') {
     const n = this._local(local);
     if (this.isLocal(target)) throw new Error(`Node ${target} is one of this station's own nodes`);
-    const m = n !== this.main || mode === 'monitor' ? 'monitor' : 'transceive';
+    const m = mode === 'localMonitor' ? 'localMonitor' : n !== this.main || mode === 'monitor' ? 'monitor' : 'transceive';
     return this.exec(this.linkCommand(m, target, n));
   }
 
@@ -266,4 +294,4 @@ class NodeControl extends EventEmitter {
   }
 }
 
-module.exports = { NodeControl };
+module.exports = { NodeControl, ACTIVE_SEC };

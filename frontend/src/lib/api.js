@@ -11,7 +11,12 @@ async function request(method, url, body) {
   } catch {
     data = text;
   }
-  if (!res.ok) throw new Error(data?.error || `${res.status} ${res.statusText}`);
+  if (!res.ok) {
+    const e = new Error(data?.error || `${res.status} ${res.statusText}`);
+    e.status = res.status;
+    e.data = data && typeof data === 'object' ? data : null;
+    throw e;
+  }
   return data;
 }
 

@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { live } from './lib/live';
 import { ctParts, fmtClock, fmtDate, prefs, tz } from './lib/ct';
 import Toasts from './components/Toasts.vue';
+import BridgeGuard from './components/BridgeGuard.vue';
 import UpdatesStatus from './components/UpdatesStatus.vue';
 import HeaderListen from './components/HeaderListen.vue';
 
@@ -75,5 +76,6 @@ const reload = () => window.location.reload();
       <div class="mt-1"><UpdatesStatus variant="footer" /></div>
     </footer>
     <Toasts />
+    <BridgeGuard />
   </div>
 </template>

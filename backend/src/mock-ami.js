@@ -60,14 +60,14 @@ class MockAMI extends EventEmitter {
     else if (action === 'disconnect') links.delete(target);
     else if (target && !this.seen.has(target)) {
       const prev = links.get(target);
-      links.set(target, { mode: action === 'monitor' ? 'R' : 'T', since: prev?.since ?? Date.now(), dir: 'OUT' });
+      links.set(target, { mode: { monitor: 'R', localMonitor: 'L' }[action] || 'T', since: prev?.since ?? Date.now(), dir: 'OUT' });
     }
     if (this.talker && this.talker !== 'local' && ![...this.linksBy.values()].some((m) => m.has(this.talker))) this.talker = null;
   }
 
   _cmd(c) {
     let m;
-    const ilinkMap = { 1: 'disconnect', 2: 'monitor', 3: 'transceive', 6: 'disconnectAll' };
+    const ilinkMap = { 1: 'disconnect', 2: 'monitor', 3: 'transceive', 6: 'disconnectAll', 8: 'localMonitor' };
     if ((m = /^rpt cmd (\d+) ilink (\d+) ?(\d*)/.exec(c))) {
       if (!ilinkMap[m[2]]) return `Unknown ilink ${m[2]}`;
       this._link(ilinkMap[m[2]], m[3], m[1]);
@@ -80,6 +80,7 @@ class MockAMI extends EventEmitter {
       if (digits === d.disconnectAll) this._link('disconnectAll', '', local);
       else if (digits.startsWith(d.connect)) this._link('transceive', digits.slice(d.connect.length), local);
       else if (digits.startsWith(d.monitor)) this._link('monitor', digits.slice(d.monitor.length), local);
+      else if (d.localMonitor && digits.startsWith(d.localMonitor)) this._link('localMonitor', digits.slice(d.localMonitor.length), local);
       else if (digits.startsWith(d.disconnect)) this._link('disconnect', digits.slice(d.disconnect.length), local);
       return '';
     }

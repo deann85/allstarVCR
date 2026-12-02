@@ -344,19 +344,28 @@ api.post('/logout', (req, res) => {
 api.get('/status', wrap(() => control.status));
 
 // --- node control
-const MODES = ['transceive', 'monitor'];
+const MODES = ['transceive', 'monitor', 'localMonitor'];
 // `localNode` (optional) picks which of this station's nodes links; the main node by default.
 const localParam = (b) => {
   const n = b?.localNode ? String(b.localNode) : cfg.localNode;
   if (!nodes.isLocal(n)) throw new HttpError(400, `Node ${n} is not one of this station's nodes`);
   return n;
 };
+const nodeName = (l) => `${l.node}${l.callsign ? ` (${l.callsign})` : ''}`;
+const bridgeMessage = (node, local, risk) =>
+  `Node ${local} is linked to ${risk.links.map(nodeName).join(', ')}${risk.active ? ', where someone talked in the last 10 minutes' : ''}. ` +
+  `Linking ${node} as well joins them: anything on ${node} is heard there.`;
 api.post('/node/connect', wrap(async (req) => {
   const node = v.node(req.body.node);
   const local = localParam(req.body);
   if (nodes.isLocal(node)) throw new HttpError(400, `Node ${node} is one of this station's own nodes`);
-  // Spare (recording) nodes only ever monitor.
-  const mode = local !== cfg.localNode ? 'monitor' : MODES.includes(req.body.mode) ? req.body.mode : 'transceive';
+  // Spare (recording) nodes only ever monitor (or local-monitor).
+  const asked = MODES.includes(req.body.mode) ? req.body.mode : 'transceive';
+  const mode = asked === 'localMonitor' ? asked : local !== cfg.localNode ? 'monitor' : asked;
+  // Net guard: don't join a new node to links already up (e.g. a net) without the operator saying so.
+  const risk = req.body.confirmBridge ? null : control.bridgeRisk(node, mode, local);
+  if (risk) throw new HttpError(409, bridgeMessage(node, local, risk), { bridge: { ...risk, node, localNode: local, mode } });
+  if (req.body.confirmBridge) console.warn(`[guard] ${node} linked on ${local} next to other links: operator confirmed`);
   return { ok: true, localNode: local, output: await control.connect(node, mode, local), command: control.linkCommand(mode, node, local) };
 }));
 api.post('/node/disconnect', wrap(async (req) => {
@@ -388,6 +397,11 @@ api.post('/listen/tune', wrap(async (req) => {
   const owner = `listen:${hold}`;
   const spare = scheduler.reserveSpare(owner);
   const local = spare || cfg.localNode;
+  // Play only listens: it must never put a node's audio on a net the main node is in.
+  const risk = !spare && control.bridgeRisk(node, 'monitor', local);
+  if (risk) {
+    throw new HttpError(409, `${bridgeMessage(node, local, risk)} Play won't do that. Disconnect ${local} first${nodes.spares().length ? ', or wait for a recording node to be free' : ''}.`);
+  }
   try {
     await control.connect(node, 'monitor', local);
   } catch (e) {
@@ -1190,6 +1204,8 @@ api.post('/recordings/start', wrap(async (req) => {
       }
       localNode = spare || cfg.localNode;
       autoUnlink = Boolean(spare);
+      const risk = !spare && control.bridgeRisk(targetNode, 'monitor', localNode);
+      if (risk) throw new HttpError(409, `${bridgeMessage(targetNode, localNode, risk)} Recording won't do that. Disconnect ${localNode} first.`);
       try {
         await control.connect(targetNode, 'monitor', localNode);
       } catch (e) {
@@ -1257,7 +1273,7 @@ if (fs.existsSync(path.join(cfg.staticDir, 'index.html'))) {
 app.use((err, req, res, next) => {
   const status = err.status || err.statusCode || 500;
   if (status >= 500) console.error('[api]', err);
-  res.status(status).json({ error: err.message || 'Server error' });
+  res.status(status).json({ ...(err instanceof HttpError && err.data ? err.data : {}), error: err.message || 'Server error' });
 });
 
 // ------------------------------------------------------------------ websocket

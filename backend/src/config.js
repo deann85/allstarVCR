@@ -62,6 +62,7 @@ const config = {
   dtmf: {
     connect: dtmfPrefix(env.DTMF_CONNECT, '*3'),
     monitor: dtmfPrefix(env.DTMF_MONITOR, '*2'),
+    localMonitor: dtmfPrefix(env.DTMF_LOCAL_MONITOR, '*8'),
     disconnect: dtmfPrefix(env.DTMF_DISCONNECT, '*1'),
     disconnectAll: dtmfPrefix(env.DTMF_DISCONNECT_ALL, '*76'),
   },
