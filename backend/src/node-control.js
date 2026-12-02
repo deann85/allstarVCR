@@ -157,6 +157,7 @@ class NodeControl extends EventEmitter {
   _build(xLines, sLines, localNode = this.cfg.localNode) {
     const conns = [];
     let linked = [];
+    let listed = false; // saw a LinkedNodes line
     const vars = {};
     for (const line of xLines) {
       if (line.startsWith('Conn: ')) {
@@ -171,6 +172,7 @@ class NodeControl extends EventEmitter {
           state: di >= 0 ? t[di + 2] || '' : '',
         });
       } else if (line.startsWith('LinkedNodes: ')) {
+        listed = true;
         linked = line.slice(13).split(/[,\s]+/).filter((v) => /^[A-Z]\d+$/.test(v));
       } else if (line.startsWith('Var: ')) {
         const [k, ...v] = line.slice(5).split('=');
@@ -181,11 +183,14 @@ class NodeControl extends EventEmitter {
     for (const line of sLines) {
       if (!line.startsWith('Conn: ')) continue;
       const t = line.slice(6).trim().split(/\s+/);
-      saw.set(t[0], { keyed: t[1] === '1', secsSinceKeyed: Number(t[2]) });
+      // -1: not keyed since the link came up.
+      saw.set(t[0], { keyed: t[1] === '1', secsSinceKeyed: Number(t[2]) >= 0 ? Number(t[2]) : null });
     }
     const modeOf = new Map(linked.map((v) => [v.slice(1), v[0]]));
     const connections = conns.map((c) => {
-      const code = modeOf.get(c.node) || '';
+      // app_rpt leaves local-monitor links out of LinkedNodes (they aren't part of the network), so
+      // an established link that is missing from it is one.
+      const code = modeOf.get(c.node) || (listed && c.state === 'ESTABLISHED' ? 'L' : '');
       const info = this.nodedb.lookup(c.node) || {};
       const k = saw.get(c.node);
       return {

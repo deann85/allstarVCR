@@ -7,8 +7,9 @@ import { computed, ref } from 'vue';
 import { api } from '../lib/api';
 import { attempt, toast } from '../lib/toast';
 import { fmtBytes } from '../lib/recordings';
+import UsbStorage from './UsbStorage.vue';
 
-const props = defineProps({ storage: Object, settings: Object });
+const props = defineProps({ storage: Object, settings: Object, recordings: Array });
 const emit = defineEmits(['changed']);
 
 const s = computed(() => props.storage || {});
@@ -51,7 +52,9 @@ const FREE = [1, 2, 5, 10, 20];
     <template v-else-if="s.totalBytes">
       <div class="text-2xl font-semibold text-zinc-100">
         ≈ {{ fmtHours(s.hoursLeft) }}
-        <span class="block text-xs font-normal text-zinc-500">of recording left, at {{ fmtBytes(s.mp3BytesPerHour) }} per hour</span>
+        <span class="block text-xs font-normal text-zinc-500">
+          of recording left {{ s.savingTo === 'usb' ? 'on the USB drive' : 'on the node' }}, at {{ fmtBytes(s.mp3BytesPerHour) }} per hour
+        </span>
       </div>
 
       <div
@@ -64,7 +67,7 @@ const FREE = [1, 2, 5, 10, 20];
       </div>
       <div class="mt-1.5 flex flex-wrap gap-x-3 gap-y-1 text-[11px] text-zinc-400">
         <span><span class="mr-1 inline-block h-2 w-2 rounded-full bg-amber-500"></span>Recordings {{ fmtBytes(s.usedBytes) || '0' }}</span>
-        <span><span class="mr-1 inline-block h-2 w-2 rounded-full bg-zinc-600"></span>Other {{ fmtBytes(otherUsed) }}</span>
+        <span><span class="mr-1 inline-block h-2 w-2 rounded-full bg-zinc-600"></span>{{ s.savingTo === 'usb' ? 'Other files' : 'System and other' }} {{ fmtBytes(otherUsed) }}</span>
         <span><span class="mr-1 inline-block h-2 w-2 rounded-full bg-zinc-800 ring-1 ring-zinc-700"></span>Free {{ fmtBytes(s.freeBytes) }} of {{ fmtBytes(s.totalBytes) }}</span>
       </div>
 
@@ -78,6 +81,8 @@ const FREE = [1, 2, 5, 10, 20];
       </p>
     </template>
     <p v-else class="text-sm text-zinc-500">Loading…</p>
+
+    <UsbStorage :storage="storage" :recordings="recordings" @changed="emit('changed')" />
 
     <!-- auto-clean -->
     <div class="mt-4 border-t border-zinc-800 pt-3">

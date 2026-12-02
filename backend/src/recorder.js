@@ -26,6 +26,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 
 const silence = require('./silence');
+const usb = require('./usb');
 
 const execFileP = promisify(execFile);
 const CONTEXT = 'asl-dashboard-record';
@@ -51,7 +52,9 @@ class Recorder extends EventEmitter {
   constructor({ ami, control, store, cfg }) {
     super();
     Object.assign(this, { ami, control, store, cfg });
-    this.dir = path.join(cfg.dataDir, 'recordings');
+    this.dir = path.join(cfg.dataDir, 'recordings'); // on the node; a USB drive is the other place
+    this.folderOf = () => 'Other recordings'; // set by the server (folder names come from nets)
+    this.moveJob = null; // { to, total, done, failed, current }
     this.spool = cfg.recordSpoolDir;
     this.active = new Map(); // id -> { watchdog, open: Map(key -> segment) }
     fs.mkdirSync(this.dir, { recursive: true });
@@ -243,19 +246,21 @@ class Recorder extends EventEmitter {
         console.warn(`[rec] ${rec.id}: silence trim skipped (${e.message})`);
         fs.rmSync(trimmed, { force: true });
       }
-      let out = path.join(this.dir, `${rec.id}.mp3`);
+      // Encoded next to the WAV first, then moved to where recordings are kept (the node, or a USB
+      // drive), so a drive pulled out mid-write never leaves half a file as the only copy.
+      let out = path.join(this.spool, `${rec.id}.mp3`);
       try {
         await execFileP(this.cfg.lameBin, ['--quiet', '-m', 'm', '-b', '24', src, out], { timeout: 10 * 60e3 });
       } catch (e) {
         console.warn(`[rec] lame failed (${e.message}); keeping WAV`);
-        out = path.join(this.dir, `${rec.id}.wav`);
+        out = path.join(this.spool, `${rec.id}.out.wav`);
         fs.copyFileSync(src, out);
       }
       fs.rmSync(rec.wav, { force: true });
       fs.rmSync(trimmed, { force: true });
-      rec.file = path.basename(out);
       rec.sizeBytes = fs.statSync(out).size;
       rec.status = 'ready';
+      this._place(rec, out, path.extname(out) === '.mp3' ? 'mp3' : 'wav');
     } catch (e) {
       rec.status = 'failed';
       rec.error = e.message;
@@ -353,18 +358,217 @@ class Recorder extends EventEmitter {
   remove(id) {
     const i = this.list.findIndex((r) => r.id === id);
     if (i < 0) throw Object.assign(new Error('Recording not found'), { status: 404 });
+    if (!this.online(this.list[i])) throw Object.assign(new Error('This recording is on a USB drive that is not connected. Connect the drive to delete it.'), { status: 409 });
     const [rec] = this.list.splice(i, 1);
     if (rec.status === 'recording') this.stop(rec.id).catch(() => {});
-    for (const f of [rec.file && path.join(this.dir, rec.file), rec.wav]) {
+    const file = rec.file && path.join(this._base(rec), rec.file);
+    const sidecar = file && Recorder.usbOf(rec) ? file.replace(/\.[a-z0-9]+$/, '.json') : null;
+    for (const f of [file, sidecar, rec.wav]) {
       try {
         if (f) fs.unlinkSync(f);
       } catch {
         /* already gone */
       }
     }
+    if (sidecar) this._pruneEmptyDirs(this._base(rec), path.dirname(sidecar));
     this.store.save();
     this.emit('changed', rec);
     return rec;
+  }
+
+  // ------------------------------------------------------------ where recordings are kept
+
+  /** The USB drive chosen for new recordings ({ uuid, label }), or null for the node itself. */
+  get location() {
+    const l = this.store.data.settings.recordings?.location;
+    return l && usb.UUID_RE.test(l.uuid || '') ? l : null;
+  }
+
+  /** Where a new recording goes now: the chosen USB drive if it's there, else the node. */
+  _target() {
+    const l = this.location;
+    if (l && usb.ready(this.cfg, l.uuid)) return { store: `usb:${l.uuid}`, base: usb.appDir(this.cfg, l.uuid) };
+    return { store: '', base: this.dir, missing: Boolean(l) };
+  }
+
+  static usbOf(rec) {
+    return rec.store?.startsWith('usb:') ? rec.store.slice(4) : null;
+  }
+
+  /** False for a recording on a USB drive that isn't connected. */
+  online(rec) {
+    const u = Recorder.usbOf(rec);
+    return !u || usb.ready(this.cfg, u);
+  }
+
+  _base(rec) {
+    const u = Recorder.usbOf(rec);
+    return u ? usb.appDir(this.cfg, u) : this.dir;
+  }
+
+  /** Moves a file, across disks if need be (copy, check, then delete the original). */
+  static _moveFile(src, dest) {
+    try {
+      fs.renameSync(src, dest);
+      return;
+    } catch (e) {
+      if (e.code !== 'EXDEV') throw e;
+    }
+    fs.copyFileSync(src, dest);
+    const fd = fs.openSync(dest, 'r');
+    try {
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    if (fs.statSync(dest).size !== fs.statSync(src).size) {
+      fs.rmSync(dest, { force: true });
+      throw new Error('The copy came out a different size');
+    }
+    fs.rmSync(src, { force: true });
+  }
+
+  /** A path on the drive for this recording that no other file has. */
+  _usbPath(rec, base, ext) {
+    let rel = usb.recordingPath(rec, this.folderOf(rec), ext, this.cfg.timezone);
+    const stem = rel.slice(0, -ext.length - 1);
+    for (let i = 2; fs.existsSync(path.join(base, rel)) && i < 1000; i++) rel = `${stem} (${i}).${ext}`;
+    return rel;
+  }
+
+  /** Puts a finished recording's file where recordings are kept now. */
+  _place(rec, file, ext) {
+    const t = this._target();
+    delete rec.storageNote;
+    if (t.store) {
+      try {
+        const rel = this._usbPath(rec, t.base, ext);
+        fs.mkdirSync(path.dirname(path.join(t.base, rel)), { recursive: true });
+        Recorder._moveFile(file, path.join(t.base, rel));
+        Object.assign(rec, { store: t.store, file: rel });
+        this._writeSidecar(rec);
+        usb.writeReadme(t.base);
+        return;
+      } catch (e) {
+        console.warn(`[rec] ${rec.id}: could not save on the USB drive (${e.message}); keeping it on the node`);
+        rec.storageNote = `It couldn't be saved on the USB drive (${e.message}), so it was kept on the node.`;
+      }
+    } else if (t.missing) {
+      rec.storageNote = "The USB drive wasn't connected, so this recording was saved on the node.";
+    }
+    const name = `${rec.id}.${ext}`;
+    Recorder._moveFile(file, path.join(this.dir, name));
+    delete rec.store;
+    rec.file = name;
+  }
+
+  /** Next to a recording on a drive: what it is, for anyone who copies the files elsewhere. */
+  _writeSidecar(rec) {
+    if (!Recorder.usbOf(rec)) return;
+    const f = path.join(this._base(rec), rec.file.replace(/\.[a-z0-9]+$/, '.json'));
+    const { label, startedAt, endedAt, durationSec, node, targetNode, talkers, silenceRemoved, source } = rec;
+    try {
+      fs.writeFileSync(f, JSON.stringify({ app: 'allstarVCR', label, folder: this.folderOf(rec), startedAt, endedAt, durationSec, node, targetNode, source, talkers, silenceRemoved }, null, 2));
+    } catch (e) {
+      console.warn(`[rec] ${rec.id}: details file not written (${e.message})`);
+    }
+  }
+
+  /** Removes now-empty folders between `dir` and the drive's Recordings folder. */
+  _pruneEmptyDirs(base, dir) {
+    const stop = path.join(base, 'Recordings');
+    for (let d = dir; d.startsWith(stop) && d !== stop; d = path.dirname(d)) {
+      try {
+        fs.rmdirSync(d);
+      } catch {
+        return;
+      }
+    }
+  }
+
+  /** After a rename or a folder change: a recording on a drive moves to match (name and folder). */
+  relocate(rec) {
+    if (!Recorder.usbOf(rec) || !rec.file || !this.online(rec)) return;
+    const base = this._base(rec);
+    const ext = path.extname(rec.file).slice(1) || 'mp3';
+    const want = usb.recordingPath(rec, this.folderOf(rec), ext, this.cfg.timezone);
+    if (want === rec.file) return this._writeSidecar(rec);
+    const rel = this._usbPath(rec, base, ext);
+    const oldFile = path.join(base, rec.file);
+    try {
+      fs.mkdirSync(path.dirname(path.join(base, rel)), { recursive: true });
+      fs.renameSync(oldFile, path.join(base, rel));
+      fs.rmSync(oldFile.replace(/\.[a-z0-9]+$/, '.json'), { force: true });
+      rec.file = rel;
+      this._writeSidecar(rec);
+      this._pruneEmptyDirs(base, path.dirname(oldFile));
+      this.store.save();
+    } catch (e) {
+      console.warn(`[rec] ${rec.id}: could not rename on the drive (${e.message})`);
+    }
+  }
+
+  /** Moves one finished recording to the node ('node') or to a connected USB drive ('usb:<uuid>'). */
+  moveOne(rec, to) {
+    if (rec.status !== 'ready' || !rec.file) throw new Error('Only finished recordings can be moved');
+    if ((rec.store || 'node') === to || (!rec.store && to === 'node')) return false;
+    if (!this.online(rec)) throw new Error('Its USB drive is not connected');
+    const from = path.join(this._base(rec), rec.file);
+    const ext = path.extname(rec.file).slice(1) || 'mp3';
+    const fromSidecar = Recorder.usbOf(rec) ? from.replace(/\.[a-z0-9]+$/, '.json') : null;
+    const fromBase = this._base(rec);
+    if (to === 'node') {
+      const name = `${rec.id}.${ext}`;
+      Recorder._moveFile(from, path.join(this.dir, name));
+      delete rec.store;
+      rec.file = name;
+    } else {
+      const uuid = to.slice(4);
+      if (!usb.ready(this.cfg, uuid)) throw new Error('That USB drive is not connected');
+      const base = usb.appDir(this.cfg, uuid);
+      const rel = this._usbPath(rec, base, ext);
+      fs.mkdirSync(path.dirname(path.join(base, rel)), { recursive: true });
+      Recorder._moveFile(from, path.join(base, rel));
+      Object.assign(rec, { store: to, file: rel });
+      this._writeSidecar(rec);
+      usb.writeReadme(base);
+    }
+    if (fromSidecar) {
+      fs.rmSync(fromSidecar, { force: true });
+      this._pruneEmptyDirs(fromBase, path.dirname(fromSidecar));
+    }
+    delete rec.storageNote;
+    this.store.save();
+    return true;
+  }
+
+  /** Moves recordings in the background, one at a time; progress in this.moveJob. */
+  moveMany(ids, to) {
+    if (this.moveJob) throw Object.assign(new Error('Recordings are already being moved. Wait for that to finish.'), { status: 409 });
+    const recs = ids.map((id) => this.find(id)).filter((r) => r && r.status === 'ready' && (r.store || 'node') !== to);
+    this.moveJob = { to, total: recs.length, done: 0, failed: 0, current: '', error: '' };
+    this.emit('changed');
+    (async () => {
+      for (const r of recs) {
+        this.moveJob.current = r.label;
+        this.emit('changed');
+        await sleep(10); // let other requests in between files
+        try {
+          this.moveOne(r, to);
+          this.moveJob.done++;
+        } catch (e) {
+          this.moveJob.failed++;
+          this.moveJob.error = `${r.label}: ${e.message}`;
+          console.warn(`[rec] move ${r.id}: ${e.message}`);
+          if (to !== 'node' && !usb.ready(this.cfg, to.slice(4))) break; // drive gone: stop
+        }
+      }
+      const job = this.moveJob;
+      this.moveJob = null;
+      this.lastMove = { ...job, current: '', at: new Date().toISOString() };
+      this.emit('changed');
+    })();
+    return this.moveJob;
   }
 
   get rules() {
@@ -383,7 +587,9 @@ class Recorder extends EventEmitter {
     const { keepDays, maxGB, minFreeGB } = this.rules;
     const removed = [];
     const candidates = () =>
-      this.list.filter((r) => !r.locked && r.status !== 'recording' && r.status !== 'processing').sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
+      this.list
+        .filter((r) => !r.locked && r.status !== 'recording' && r.status !== 'processing' && this.online(r))
+        .sort((a, b) => Date.parse(a.startedAt) - Date.parse(b.startedAt));
     const drop = (r, why) => {
       this.remove(r.id);
       removed.push(r);
@@ -403,8 +609,10 @@ class Recorder extends EventEmitter {
     }
     const want = Math.max(minFreeGB * GB, needFree);
     if (want) {
-      let free = disk(this.dir).free;
-      for (const r of candidates()) {
+      // The disk new recordings go to: only recordings on it free space there.
+      const t = this._target();
+      let free = disk(t.base).free;
+      for (const r of candidates().filter((x) => (x.store || '') === t.store)) {
         if (free >= want) break;
         free += r.sizeBytes || 0;
         drop(r, 'to keep disk space free');
@@ -428,8 +636,18 @@ class Recorder extends EventEmitter {
       wavBytesPerHour: WAV_BYTES_PER_SEC * 3600,
       rules: this.rules,
     };
+    const t = this._target();
+    const onUsb = this.list.filter((r) => Recorder.usbOf(r));
+    Object.assign(out, {
+      location: this.location ? { ...this.location, ready: Boolean(t.store) } : null,
+      savingTo: t.store ? 'usb' : 'node',
+      onUsbCount: onUsb.length,
+      offlineCount: onUsb.filter((r) => !this.online(r)).length,
+      moveJob: this.moveJob,
+      lastMove: this.lastMove || null,
+    });
     try {
-      const data = disk(this.dir);
+      const data = disk(t.base);
       const spool = disk(this.spool);
       const maxMinutes = require('./app-settings').current(this.store.data.settings?.app).recorder.maxMinutes;
       const spoolNeed = maxMinutes * 60 * WAV_BYTES_PER_SEC;
@@ -486,8 +704,10 @@ class Recorder extends EventEmitter {
     return null;
   }
 
+  /** The recording's audio file, or null (none, or on a USB drive that isn't connected). */
   filePath(rec) {
-    return rec.file ? path.join(this.dir, rec.file) : null;
+    if (!rec.file || rec.file.split(/[\\/]/).includes('..') || !this.online(rec)) return null;
+    return path.join(this._base(rec), rec.file);
   }
 }
 

@@ -7,6 +7,7 @@ export function useRecordings() {
   const recordings = ref([]);
   const settings = ref({ keepDays: 0 });
   const storage = ref(null);
+  const folderInfo = ref({}); // folder name -> { category, art }
   const now = ref(Date.now());
   let t;
   const load = async () => {
@@ -15,6 +16,7 @@ export function useRecordings() {
       recordings.value = r.recordings;
       settings.value = r.settings;
       storage.value = r.storage || null;
+      folderInfo.value = r.folders || {};
     } catch {
       /* keep last */
     }
@@ -25,7 +27,7 @@ export function useRecordings() {
   });
   onUnmounted(() => clearInterval(t));
   watch(() => live.rev.recordings, load);
-  return { recordings, settings, storage, now, load };
+  return { recordings, settings, storage, folderInfo, now, load };
 }
 
 export const elapsed = (rec, now) => Math.max(0, Math.floor((now - Date.parse(rec.startedAt)) / 1000));

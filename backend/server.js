@@ -29,6 +29,7 @@ const { NodeControl } = require('./src/node-control');
 const { Scheduler } = require('./src/scheduler');
 const qso1 = require('./src/qso1');
 const { Recorder } = require('./src/recorder');
+const usb = require('./src/usb');
 const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
@@ -63,6 +64,7 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
     widget: { ...widget.DEFAULTS },
   },
   recordings: [],
+  folderArt: {}, // recording folder name -> { file, rev }: its uploaded picture
   streams: [],
   favorites: [],
   schedules: [],
@@ -100,6 +102,7 @@ const nodes = new Nodes({ cfg, store });
 const control = new NodeControl({ ami, cfg, nodedb, nodes });
 const scheduler = new Scheduler({ store, control, cfg });
 const recorder = new Recorder({ ami, control, store, cfg });
+recorder.folderOf = (r) => r.folder || autoFolder(r);
 // Loudness graphs of finished recordings (Recordings page), measured once each in the background.
 const waveforms = new Waveforms({ cfg, recorder });
 scheduler.recorder = recorder;
@@ -143,6 +146,13 @@ const nodeManager = new NodeManager({
     if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
     // ffmpeg may have just been installed: look again, and start video streams that were waiting.
     if (nodeManager?.saved?.lastResult?.action === 'install-ffmpeg') streamer?.refreshTools().catch(() => {});
+    // A USB drive was mounted with "use it for recordings": now it is.
+    const usbLast = nodeManager?.saved?.lastResult;
+    if (usbLast?.action === 'usb-mount' && usbLast.ok && pendingUsbUse === usbLast.uuid) {
+      pendingUsbUse = null;
+      setRecordingLocation(usbLast.uuid);
+    }
+    if (usbLast?.action?.startsWith('usb-')) broadcast('changed', 'recordings');
     // Cron jobs moved into the scheduler, or put back.
     const last = nodeManager?.saved?.lastResult;
     try {
@@ -1176,7 +1186,14 @@ function autoFolder(r) {
 }
 const publicRec = (r) => {
   const { wav, ...rest } = r; // eslint-disable-line no-unused-vars
-  return { ...rest, locked: Boolean(r.locked), folder: r.folder || autoFolder(r), folderChosen: Boolean(r.folder) };
+  return {
+    ...rest,
+    locked: Boolean(r.locked),
+    folder: r.folder || autoFolder(r),
+    folderChosen: Boolean(r.folder),
+    onUsb: Boolean(Recorder.usbOf(r)),
+    offline: !recorder.online(r), // on a USB drive that isn't connected
+  };
 };
 // The list carries each ready recording's waveform (~1 KB; null = not measured yet). It is behind the
 // dashboard login, the same check as /recordings/:id/audio, and the public widget never sees it.
@@ -1184,7 +1201,137 @@ api.get('/recordings', wrap(() => ({
   recordings: store.data.recordings.map((r) => ({ ...publicRec(r), wave: r.status === 'ready' ? waveforms.get(r.id) : null })),
   settings: store.data.settings.recordings,
   storage: recorder.storage(),
+  folders: folderInfo(),
 })));
+
+// --- USB drives (usb.js; mounting and ejecting go through the root helper)
+let pendingUsbUse = null; // mounting this drive, then using it for recordings
+function setRecordingLocation(uuid) {
+  const r = store.data.settings.recordings;
+  if (uuid) r.location = { uuid, label: r.location?.uuid === uuid ? r.location.label : usbLabels.get(uuid) || '' };
+  else delete r.location;
+  store.save();
+  broadcast('changed', 'recordings');
+}
+const usbLabels = new Map(); // uuid -> label, from the last listing
+const usbBusy = () => {
+  const b = nodeManager.info.busy;
+  return b && b.action.startsWith('usb-') ? b : null;
+};
+api.get('/usb', wrap(async () => {
+  const drives = await usb.list(cfg);
+  for (const d of drives) usbLabels.set(d.uuid, d.label || d.model || 'USB drive');
+  const last = nodeManager.saved.lastResult;
+  return {
+    drives,
+    location: store.data.settings.recordings.location || null,
+    helperInstalled: nodeManager.helperInstalled,
+    busy: usbBusy(),
+    otherBusy: Boolean(nodeManager.info.busy && !usbBusy()),
+    lastResult: last?.action?.startsWith('usb-') ? last : null,
+  };
+}));
+// Connect a drive; with use: true, new recordings are saved on it once it's mounted.
+api.post('/usb/mount', wrap(async (req) => {
+  const uuid = String(req.body.uuid || '');
+  const d = (await usb.list(cfg)).find((x) => x.uuid === uuid);
+  if (!d) throw new HttpError(404, "That drive isn't plugged in.");
+  if (d.ready) {
+    if (req.body.use) setRecordingLocation(uuid);
+    return { ok: true, ready: true };
+  }
+  pendingUsbUse = req.body.use ? uuid : null;
+  usbLabels.set(uuid, d.label || d.model || 'USB drive');
+  nodeManager.usbMount(uuid);
+  return { ok: true, ready: false };
+}));
+api.post('/usb/use', wrap((req) => {
+  const uuid = req.body.uuid ? String(req.body.uuid) : null;
+  if (uuid && !usb.ready(cfg, uuid)) throw new HttpError(409, 'Connect the drive first.');
+  setRecordingLocation(uuid);
+  return { ok: true };
+}));
+api.post('/usb/eject', wrap((req) => {
+  const uuid = String(req.body.uuid || '');
+  if (recorder.moveJob) throw new HttpError(409, 'Recordings are being moved. Wait for that to finish before ejecting.');
+  if (store.data.recordings.some((r) => r.status === 'processing')) throw new HttpError(409, 'A recording is being saved. Try again in a moment.');
+  // New recordings go back to the node; the ones on the drive show as "not connected" until it's back.
+  if (store.data.settings.recordings.location?.uuid === uuid) setRecordingLocation(null);
+  nodeManager.usbEject(uuid);
+  return { ok: true };
+}));
+// Move recordings between the node and the USB drive: ids, a folder, or all.
+api.post('/recordings/move', wrap((req) => {
+  let to = req.body.to === 'node' ? 'node' : null;
+  if (req.body.to === 'usb') {
+    const uuid = req.body.uuid || store.data.settings.recordings.location?.uuid;
+    if (!uuid || !usb.ready(cfg, uuid)) throw new HttpError(409, 'Connect a USB drive first.');
+    to = `usb:${uuid}`;
+  }
+  if (!to) throw new HttpError(400, 'Move them to "node" or "usb"');
+  let recs = store.data.recordings;
+  if (Array.isArray(req.body.ids)) recs = recs.filter((r) => req.body.ids.includes(r.id));
+  else if (req.body.folder) recs = recs.filter((r) => (r.folder || autoFolder(r)) === String(req.body.folder));
+  else if (!req.body.all) throw new HttpError(400, 'Say which recordings to move');
+  const job = recorder.moveMany(recs.map((r) => r.id), to);
+  return { ok: true, job };
+}));
+
+// --- folder pictures: an uploaded one (JPEG/PNG/WebP, made square and small by the page), else the
+// page draws one from the net's name and category.
+const ART_DIR = path.join(cfg.dataDir, 'folder-art');
+const artKey = (folder) => crypto.createHash('sha1').update(String(folder)).digest('hex').slice(0, 16);
+const IMAGE_TYPES = [
+  { ext: 'jpg', test: (b) => b[0] === 0xff && b[1] === 0xd8 && b[2] === 0xff },
+  { ext: 'png', test: (b) => b.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a])) },
+  { ext: 'webp', test: (b) => b.subarray(0, 4).toString('latin1') === 'RIFF' && b.subarray(8, 12).toString('latin1') === 'WEBP' },
+];
+/** Each folder in use: its net's category (for the drawn picture) and its uploaded picture, if any. */
+function folderInfo() {
+  const out = {};
+  for (const r of store.data.recordings) {
+    const name = r.folder || autoFolder(r);
+    if (out[name]) continue;
+    const net = !r.folder && r.netId && store.data.nets.find((n) => n.id === r.netId);
+    const art = store.data.folderArt[name];
+    out[name] = { category: net?.category || '', art: art ? `/api/recordings/folder-art/${artKey(name)}?v=${art.rev}` : null };
+  }
+  return out;
+}
+api.post('/recordings/folder-art', wrap((req) => {
+  const folder = v.text(req.body.folder, 60, true, 'Folder');
+  const m = /^data:image\/[a-z]+;base64,([A-Za-z0-9+/=]+)$/.exec(String(req.body.image || ''));
+  if (!m) throw new HttpError(400, 'Send the picture as a data URL');
+  const buf = Buffer.from(m[1], 'base64');
+  if (buf.length > 1024 * 1024) throw new HttpError(413, 'That picture is too big (1 MB at most)');
+  const type = IMAGE_TYPES.find((t) => t.test(buf));
+  if (!type) throw new HttpError(400, 'Use a JPEG, PNG or WebP picture');
+  fs.mkdirSync(ART_DIR, { recursive: true });
+  const old = store.data.folderArt[folder];
+  if (old) fs.rmSync(path.join(ART_DIR, old.file), { force: true });
+  const file = `${artKey(folder)}.${type.ext}`;
+  fs.writeFileSync(path.join(ART_DIR, file), buf);
+  store.data.folderArt[folder] = { file, rev: Date.now().toString(36) };
+  store.save();
+  broadcast('changed', 'recordings');
+  return { ok: true };
+}));
+api.delete('/recordings/folder-art', wrap((req) => {
+  const folder = v.text(req.query.folder, 60, true, 'Folder');
+  const old = store.data.folderArt[folder];
+  if (old) fs.rmSync(path.join(ART_DIR, old.file), { force: true });
+  delete store.data.folderArt[folder];
+  store.save();
+  broadcast('changed', 'recordings');
+  return { ok: true };
+}));
+api.get('/recordings/folder-art/:key', (req, res, next) => {
+  const hit = Object.values(store.data.folderArt).find((a) => a.file.startsWith(`${req.params.key}.`));
+  if (!hit || !/^[0-9a-f]{16}\.(jpg|png|webp)$/.test(hit.file)) return next(new HttpError(404, 'No picture'));
+  res.set('Cache-Control', 'private, max-age=31536000, immutable'); // the URL changes with each upload
+  res.set('X-Content-Type-Options', 'nosniff');
+  res.sendFile(path.join(ART_DIR, hit.file));
+});
 api.post('/recordings/start', wrap(async (req) => {
   const label = v.text(req.body.label, 80);
   const maxMinutes = req.body.maxMinutes ? v.int(req.body.maxMinutes, 1, 720, 'Max minutes') : undefined;
@@ -1256,6 +1403,7 @@ api.put('/recordings/:id', wrap((req) => {
     r.folder = f && f !== autoFolder(r) ? f : undefined;
   }
   store.save();
+  recorder.relocate(r); // on a USB drive, the file's name and folder follow
   broadcast('changed', 'recordings');
   return publicRec(r);
 }));
@@ -1451,9 +1599,18 @@ scheduler.on('changed', () => {
   broadcast('changed', 'schedules');
   broadcast('changed', 'announceSchedules');
 });
+let recTimer = null;
 recorder.on('changed', (r) => {
+  // No recording: progress of a move to or from a USB drive. Told at most every 0.4 s.
+  if (!r) {
+    recTimer ||= setTimeout(() => {
+      recTimer = null;
+      broadcast('changed', 'recordings');
+    }, 400);
+    return;
+  }
   // Deleted (by hand or by the retention setting): its waveform goes too. Ready: measure it.
-  if (r && !recorder.find(r.id)) waveforms.remove(r.id);
+  if (!recorder.find(r.id)) waveforms.remove(r.id);
   else waveforms.queue(r);
   broadcast('changed', 'recordings');
 });

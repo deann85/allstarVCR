@@ -13,6 +13,7 @@ const modeCls = {
   T: 'bg-emerald-500/15 text-emerald-300 border border-emerald-700/60',
   R: 'bg-sky-500/15 text-sky-300 border border-sky-700/60',
   C: 'bg-amber-500/15 text-amber-300 border border-amber-700/60 animate-pulse',
+  L: 'bg-violet-500/15 text-violet-300 border border-violet-700/60',
 };
 </script>
 
@@ -68,10 +69,10 @@ const modeCls = {
             <td class="whitespace-nowrap px-3 py-2 text-right">
               <button
                 class="btn btn-ghost btn-xs"
-                :title="c.modeCode === 'R' ? 'Switch to transceive' : 'Switch to monitor'"
-                @click="nodeActions.connect(c.node, c.modeCode === 'R' ? 'transceive' : 'monitor')"
+                :title="c.modeCode === 'T' ? 'Switch to monitor' : 'Switch to transceive'"
+                @click="nodeActions.connect(c.node, c.modeCode === 'T' ? 'monitor' : 'transceive')"
               >
-                {{ c.modeCode === 'R' ? '→ TX' : '→ MON' }}
+                {{ c.modeCode === 'T' ? '→ MON' : '→ TX' }}
               </button>
               <button class="btn btn-xs border-red-800 bg-red-900/40 text-red-200 hover:bg-red-800" @click="nodeActions.disconnect(c.node)">Drop</button>
             </td>

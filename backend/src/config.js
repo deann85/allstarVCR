@@ -80,6 +80,8 @@ const config = {
 
   // Recorder: Asterisk writes the raw WAV here (must be writable by Asterisk and readable by this app).
   recordSpoolDir: env.RECORD_SPOOL_DIR || '/var/spool/asterisk/monitor/asl-dashboard',
+  // USB drives for recordings are mounted under here by the root helper (bin/node-manage.sh).
+  usbMountRoot: env.USB_MOUNT_ROOT || '/media/allstarvcr',
   recordMaxMinutes: Math.max(1, int(env.RECORD_MAX_MINUTES, 180)),
   // A recording for a specific node stops once that node has been unlinked this long (seconds).
   recordDropGraceSec: Math.max(0, int(env.RECORD_DROP_GRACE_SEC, 15)),

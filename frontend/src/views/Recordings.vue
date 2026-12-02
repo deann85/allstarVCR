@@ -6,10 +6,12 @@ import { fmtDuration, fmtStamp, prefs, tz } from '../lib/ct';
 import { useRecordings, elapsed, fmtBytes, nodeColor } from '../lib/recordings';
 import RecorderCard from '../components/RecorderCard.vue';
 import RecStorage from '../components/RecStorage.vue';
+import FolderArt from '../components/FolderArt.vue';
+import Modal from '../components/Modal.vue';
 import RecWave from '../components/RecWave.vue';
 import { useRecPlayer } from '../lib/rec-player';
 
-const { recordings, settings, storage, now, load } = useRecordings();
+const { recordings, settings, storage, folderInfo, now, load } = useRecordings();
 const selectedId = ref(null);
 const skipSilence = ref(false);
 // One player for the page: list cards, the waveform, the talker timeline and the transmission list
@@ -103,6 +105,47 @@ const folders = computed(() => {
   }
   return [...m.values()].sort((a, b) => b.live - a.live || (a.latest < b.latest ? 1 : -1));
 });
+// --- USB drive
+const usbReady = computed(() => Boolean(storage.value?.location?.ready));
+const folderOnUsb = (name) => recordings.value.filter((r) => r.folder === name && r.onUsb && !r.offline && r.status === 'ready').length;
+const folderOnNode = (name) => recordings.value.filter((r) => r.folder === name && !r.onUsb && r.status === 'ready').length;
+const moveRecs = (body, msg) => attempt(() => api.post('/recordings/move', body), msg).then(load);
+
+// --- folder pictures
+const picFor = ref(null); // folder name whose picture dialog is open
+const picBusy = ref(false);
+const fileInput = ref(null);
+/** Crops the chosen picture to a centred square, 256 px, as JPEG: small whatever the camera made. */
+function squareJpeg(file) {
+  return new Promise((resolve, reject) => {
+    const img = new Image();
+    img.onload = () => {
+      const side = Math.min(img.naturalWidth, img.naturalHeight);
+      const c = document.createElement('canvas');
+      c.width = c.height = 256;
+      c.getContext('2d').drawImage(img, (img.naturalWidth - side) / 2, (img.naturalHeight - side) / 2, side, side, 0, 0, 256, 256);
+      URL.revokeObjectURL(img.src);
+      resolve(c.toDataURL('image/jpeg', 0.86));
+    };
+    img.onerror = () => reject(new Error("That file isn't a picture this browser can open"));
+    img.src = URL.createObjectURL(file);
+  });
+}
+async function uploadPic(e) {
+  const file = e.target.files?.[0];
+  e.target.value = '';
+  if (!file || !picFor.value) return;
+  picBusy.value = true;
+  await attempt(async () => api.post('/recordings/folder-art', { folder: picFor.value, image: await squareJpeg(file) }), 'Folder picture saved');
+  picBusy.value = false;
+  load();
+}
+async function resetPic() {
+  picBusy.value = true;
+  await attempt(() => api.del(`/recordings/folder-art?folder=${encodeURIComponent(picFor.value)}`), 'Back to the generated picture');
+  picBusy.value = false;
+  load();
+}
 const folderNames = computed(() => folders.value.map((f) => f.name).sort((a, b) => a.localeCompare(b)));
 const collapsed = ref(new Set(JSON.parse(localStorage.getItem('rec-collapsed') || '[]')));
 function toggleFolder(name) {
@@ -137,37 +180,51 @@ const statusCls = {
       <!-- list -->
       <div class="space-y-4">
         <RecorderCard />
-        <RecStorage :storage="storage" :settings="settings" @changed="load" />
+        <RecStorage :storage="storage" :settings="settings" :recordings="recordings" @changed="load" />
         <section class="panel overflow-hidden">
           <div v-if="!recordings.length" class="p-6 text-center text-sm text-zinc-500">No recordings yet.</div>
           <div class="max-h-[70vh] overflow-y-auto">
           <div v-for="f in folders" :key="f.name" class="border-b border-zinc-800 last:border-b-0">
-            <button
-              type="button"
-              class="sticky top-0 z-10 flex w-full items-center gap-2 bg-zinc-900 px-4 py-2 text-left text-sm hover:bg-zinc-800/70"
-              :aria-expanded="!collapsed.has(f.name)"
-              @click="toggleFolder(f.name)"
-            >
-              <span class="text-zinc-500" aria-hidden="true">{{ collapsed.has(f.name) ? '▸' : '▾' }}</span>
-              <span aria-hidden="true">📁</span>
-              <span class="flex-1 truncate font-medium text-zinc-200">{{ f.name }}</span>
-              <span v-if="f.live" class="badge bg-red-600 text-white">● rec</span>
-              <span class="font-mono text-[11px] text-zinc-500">
-                {{ f.recs.length }}<template v-if="f.locked"> · 🔒{{ f.locked }}</template> · {{ fmtBytes(f.size) }}
-              </span>
-            </button>
+            <div class="sticky top-0 z-10 flex items-center gap-1 bg-zinc-900 pl-3 pr-2 hover:bg-zinc-800/70">
+              <button
+                type="button"
+                class="group relative shrink-0 rounded-md focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
+                :title="`Change the picture for ${f.name}`"
+                :aria-label="`Folder picture for ${f.name}: change it`"
+                @click="picFor = f.name"
+              >
+                <FolderArt :name="f.name" :category="folderInfo[f.name]?.category" :art="folderInfo[f.name]?.art" :size="40" />
+                <span class="absolute inset-0 hidden items-center justify-center rounded-md bg-black/50 text-[10px] font-semibold text-white group-hover:flex">Edit</span>
+              </button>
+              <button
+                type="button"
+                class="flex min-w-0 flex-1 items-center gap-2 py-2 pl-2 text-left text-sm"
+                :aria-expanded="!collapsed.has(f.name)"
+                @click="toggleFolder(f.name)"
+              >
+                <span class="min-w-0 flex-1">
+                  <span class="block truncate font-medium text-zinc-100">{{ f.name }}</span>
+                  <span class="block font-mono text-[11px] text-zinc-500">
+                    {{ f.recs.length }} recording{{ f.recs.length === 1 ? '' : 's' }}<template v-if="f.locked"> · 🔒{{ f.locked }}</template> · {{ fmtBytes(f.size) }}
+                  </span>
+                </span>
+                <span v-if="f.live" class="badge bg-red-600 text-white">● rec</span>
+                <span class="text-zinc-500" aria-hidden="true">{{ collapsed.has(f.name) ? '▸' : '▾' }}</span>
+              </button>
+            </div>
           <ul v-if="!collapsed.has(f.name)" class="divide-y divide-zinc-800/80">
             <li
               v-for="r in f.recs"
               :key="r.id"
               class="cursor-pointer px-4 py-3 transition"
-              :class="r.id === selectedId ? 'bg-amber-500/10' : 'hover:bg-zinc-800/40'"
+              :class="[r.id === selectedId ? 'bg-amber-500/10' : 'hover:bg-zinc-800/40', r.offline && 'opacity-60']"
               @click="r.status === 'ready' && (selectedId = r.id)"
             >
               <div class="flex items-center gap-2">
                 <span class="badge" :class="statusCls[r.status]">{{ r.status === 'recording' ? '● rec' : r.status }}</span>
                 <span class="flex-1 truncate font-medium text-zinc-100">{{ r.label }}</span>
                 <span v-if="r.locked" title="Locked: auto-clean and Delete leave it alone" aria-label="Locked">🔒</span>
+                <span v-if="r.onUsb" class="badge" :class="r.offline ? 'bg-zinc-800 text-zinc-500' : 'bg-sky-500/15 text-sky-300'" :title="r.offline ? 'On a USB drive that is not connected' : 'On the USB drive'">usb</span>
                 <span v-if="r.source === 'schedule'" class="badge bg-violet-500/15 text-violet-300">sched</span>
               </div>
               <div class="mt-1 flex gap-3 font-mono text-xs text-zinc-500">
@@ -176,7 +233,9 @@ const statusCls = {
                 <span>{{ r.talkers.length }} tx</span>
                 <span>{{ fmtBytes(r.sizeBytes) }}</span>
               </div>
-              <RecWave v-if="r.status === 'ready'" :rec="r" :p="p" class="mt-2" />
+              <RecWave v-if="r.status === 'ready' && !r.offline" :rec="r" :p="p" class="mt-2" />
+              <div v-if="r.offline" class="mt-1 text-xs text-zinc-500">On a USB drive that isn't connected.</div>
+              <div v-if="r.storageNote" class="mt-1 text-xs text-warn-400">{{ r.storageNote }}</div>
               <div v-if="r.spaceWarning" class="mt-1 text-xs text-warn-400">{{ r.spaceWarning }}</div>
               <div v-if="r.error" class="mt-1 text-xs text-red-400">{{ r.error }}</div>
               <div v-else-if="r.stopReason?.includes('dropped')" class="mt-1 text-xs text-warn-400">Stopped early: {{ r.stopReason }}</div>
@@ -186,6 +245,33 @@ const statusCls = {
           </div>
           </div>
         </section>
+        <Modal v-if="picFor" :title="`Folder · ${picFor}`" @close="picFor = null">
+          <div class="flex flex-col items-center gap-4 text-sm">
+            <FolderArt :name="picFor" :category="folderInfo[picFor]?.category" :art="folderInfo[picFor]?.art" :size="160" class="shadow-xl" />
+            <p class="text-center text-zinc-400">
+              <template v-if="folderInfo[picFor]?.art">Your own picture.</template>
+              <template v-else>Made from the folder's name and its net's category. Every net gets its own colours.</template>
+            </p>
+            <input ref="fileInput" type="file" accept="image/jpeg,image/png,image/webp,image/gif" class="hidden" @change="uploadPic" />
+            <div class="flex flex-wrap justify-center gap-2">
+              <button class="btn btn-primary" :disabled="picBusy" @click="fileInput.click()">{{ folderInfo[picFor]?.art ? 'Upload a different picture' : 'Upload a picture' }}</button>
+              <button v-if="folderInfo[picFor]?.art" class="btn" :disabled="picBusy" @click="resetPic">Use the generated picture</button>
+              <button class="btn btn-ghost" @click="picFor = null">Done</button>
+            </div>
+            <p class="text-center text-[11px] text-zinc-500">A club logo or a photo works well. It's cropped to a square and made small, so any size is fine.</p>
+            <div v-if="usbReady || folderOnUsb(picFor)" class="w-full border-t border-zinc-800 pt-3 text-center">
+              <div class="label">Where this folder's recordings are</div>
+              <div class="flex flex-wrap justify-center gap-2">
+                <button v-if="usbReady && folderOnNode(picFor)" class="btn btn-sky btn-xs" :disabled="Boolean(storage?.moveJob)" @click="moveRecs({ folder: picFor, to: 'usb' }, 'Moving the folder to the USB drive')">
+                  Move {{ folderOnNode(picFor) }} to the USB drive
+                </button>
+                <button v-if="folderOnUsb(picFor)" class="btn btn-xs" :disabled="Boolean(storage?.moveJob)" @click="moveRecs({ folder: picFor, to: 'node' }, 'Moving the folder to the node')">
+                  Move {{ folderOnUsb(picFor) }} to the node
+                </button>
+              </div>
+            </div>
+          </div>
+        </Modal>
       </div>
 
       <!-- player -->
@@ -229,7 +315,28 @@ const statusCls = {
               {{ confirmDel === selected.id ? 'Confirm delete' : 'Delete' }}
             </button>
           </div>
-          <label class="mt-2 flex flex-wrap items-center gap-2 text-xs text-zinc-500">
+          <div class="mt-2 flex flex-wrap items-center gap-x-4 gap-y-2">
+          <div class="flex items-center gap-2 text-xs text-zinc-500">
+            Stored on
+            <span class="text-zinc-300">{{ selected.onUsb ? 'the USB drive' : 'the node' }}</span>
+            <button
+              v-if="selected.onUsb && !selected.offline"
+              class="btn btn-xs"
+              :disabled="Boolean(storage?.moveJob)"
+              @click="moveRecs({ ids: [selected.id], to: 'node' }, 'Moved to the node')"
+            >
+              Move to the node
+            </button>
+            <button
+              v-else-if="!selected.onUsb && usbReady"
+              class="btn btn-xs"
+              :disabled="Boolean(storage?.moveJob)"
+              @click="moveRecs({ ids: [selected.id], to: 'usb' }, 'Moving to the USB drive')"
+            >
+              Move to the USB drive
+            </button>
+          </div>
+          <label class="flex flex-wrap items-center gap-2 text-xs text-zinc-500">
             Folder
             <select class="input w-auto py-1 text-xs" :value="selected.folder" @change="moveTo(selected, $event.target.value)">
               <option v-for="n in folderNames" :key="n" :value="n">{{ n }}</option>
@@ -237,6 +344,10 @@ const statusCls = {
               <option value="__new">New folder…</option>
             </select>
           </label>
+          </div>
+          <p v-if="selected.offline" class="mt-3 rounded-lg border border-zinc-700 bg-zinc-950/60 px-3 py-2 text-sm text-zinc-400">
+            This recording is on a USB drive that isn't connected. Plug the drive in and press Connect in the Storage panel to play it.
+          </p>
 
           <RecWave :rec="selected" :p="p" size="lg" class="mt-4" />
           <p v-if="p.error.value && p.playingId.value === selected.id" class="mt-1 text-xs text-red-400">{{ p.error.value }}</p>

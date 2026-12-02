@@ -55,7 +55,9 @@ class NodeManager {
   get info() {
     return {
       helperInstalled: this.helperInstalled,
-      busy: this.pending ? { action: this.pending.action, number: this.pending.number || '', ...(this.pending.mode ? { mode: this.pending.mode } : {}) } : null,
+      busy: this.pending
+        ? { action: this.pending.action, number: this.pending.number || '', ...(this.pending.mode ? { mode: this.pending.mode } : {}), ...(this.pending.uuid ? { uuid: this.pending.uuid } : {}) }
+        : null,
       restartNeeded: Boolean(this.saved.restartNeeded),
       idle: this.idleReason() === '',
       waitingFor: this.idleReason(),
@@ -177,6 +179,17 @@ class NodeManager {
   }
 
   /** Installs ASL3's text to speech (Piper) for announcements. */
+  /** Mounts a USB drive for recordings (bin/node-manage.sh usb-mount), by its filesystem UUID. */
+  usbMount(uuid) {
+    if (!/^[A-Za-z0-9-]{4,40}$/.test(String(uuid || ''))) throw Object.assign(new Error('Pick a USB drive.'), { status: 400 });
+    return this._request({ action: 'usb-mount', uuid: String(uuid) });
+  }
+
+  usbEject(uuid) {
+    if (!/^[A-Za-z0-9-]{4,40}$/.test(String(uuid || ''))) throw Object.assign(new Error('Pick a USB drive.'), { status: 400 });
+    return this._request({ action: 'usb-eject', uuid: String(uuid) });
+  }
+
   installTts() {
     return this._request({ action: 'install-tts' });
   }
@@ -228,6 +241,8 @@ class NodeManager {
         const joined = r.action === 'beta-join';
         fs.writeFileSync(path.join(this.cfg.dataDir, 'beta.json'), JSON.stringify({ joined, login: joined ? r.code.split('-')[0] : '', at: r.at }));
       }
+      if (r.action === 'usb-mount') require('./usb').mockMount(this.cfg, r.uuid);
+      if (r.action === 'usb-eject') require('./usb').mockEject(this.cfg, r.uuid);
       if (r.action === 'regmode') {
         fs.mkdirSync(this.cfg.dataDir, { recursive: true });
         fs.writeFileSync(path.join(this.cfg.dataDir, 'regmode.json'), JSON.stringify({ mode: r.mode, at: r.at }));
@@ -286,6 +301,7 @@ class NodeManager {
     const result = {
       action: r.action,
       number: r.number || '',
+      ...(r.uuid ? { uuid: r.uuid } : {}),
       ok: Boolean(res.ok),
       message: String(res.message || '').slice(0, 500),
       at: new Date().toISOString(),

@@ -145,7 +145,8 @@ class MockAMI extends EventEmitter {
       for (const [node, l] of links) {
         lines.push(`Conn: ${node} 44.0.0.${i++} 0 ${l.dir} ${hms((Date.now() - l.since) / 1000)} ESTABLISHED`);
       }
-      const linked = [...links].map(([n, l]) => `${l.mode}${n}`);
+      // Like app_rpt: local-monitor links aren't listed.
+      const linked = [...links].filter(([, l]) => l.mode !== 'L').map(([n, l]) => `${l.mode}${n}`);
       lines.push(`LinkedNodes: ${linked.join(', ')}`);
       lines.push(`Var: RPT_RXKEYED=${main && this.talker === 'local' ? 1 : 0}`);
       lines.push(`Var: RPT_TXKEYED=${(main && this.talker === 'local') || links.has(this.talker) ? 1 : 0}`);

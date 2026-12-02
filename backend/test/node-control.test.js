@@ -50,3 +50,23 @@ test('local monitor uses ilink 8', () => {
   nc.cfg = { localNode: '123456', commandMode: 'cmd' };
   assert.strictEqual(nc.linkCommand('localMonitor', '2000'), 'rpt cmd 123456 ilink 8 2000');
 });
+
+test('a local-monitor link (left out of LinkedNodes by app_rpt) shows as Local Monitor; -1 means never keyed', () => {
+  const nc = Object.create(NodeControl.prototype);
+  nc.cfg = { localNode: '123456' };
+  nc.nodedb = { lookup: () => null };
+  const x = [
+    'Conn: 50015      203.0.113.5         0           OUT        00:00:06            ESTABLISHED',
+    'Conn: 409180     203.0.113.6         0           OUT        18:24:45            ESTABLISHED',
+    'Conn: 2000       203.0.113.7         0           OUT        00:00:01            CONNECTING',
+    'LinkedNodes: T409180',
+  ];
+  const s = ['Conn: 50015 0 -1 -1', 'Conn: 409180 0 4976 4970'];
+  const by = Object.fromEntries(nc._build(x, s).connections.map((c) => [c.node, c]));
+  assert.strictEqual(by['50015'].modeCode, 'L');
+  assert.strictEqual(by['50015'].mode, 'Local Monitor');
+  assert.strictEqual(by['50015'].secsSinceKeyed, null);
+  assert.strictEqual(by['409180'].mode, 'Transceive');
+  assert.strictEqual(by['409180'].secsSinceKeyed, 4976);
+  assert.strictEqual(by['2000'].mode, 'Connecting', 'still connecting is not local monitor');
+});

@@ -19,7 +19,8 @@
 #    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818. install-tts: installs ASL3's
 #    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support.
 #    cron-import / cron-restore: moves the crontab's net links into the scheduler / puts them back,
-#    see bin/cron-import.sh)   (add without a password: reuse that node's password; AllStarLink gives every
+#    see bin/cron-import.sh. usb-mount / usb-eject: "uuid": a USB drive's filesystem UUID; mounts
+#    it at $USB_ROOT/<uuid> for recordings (and in /etc/fstab, so it's back after a reboot) / unmounts it)   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -47,6 +48,7 @@ mapfile -t f < <("$NODE_BIN" -e '
   try { r = JSON.parse(process.argv[1]); } catch {}
   for (const k of ["id", "action", "number", "password", "sameAs", "config64", "mode", "code"]) console.log(String(r[k] ?? "").replace(/[\r\n]/g, ""));
   console.log(JSON.stringify(r.radio ?? null));
+  console.log(String(r.uuid ?? "").replace(/[\r\n]/g, ""));
 ' "$req")
 id=${f[0]:-}
 action=${f[1]:-}
@@ -57,6 +59,7 @@ config64=${f[5]:-}
 mode=${f[6]:-}
 code=${f[7]:-}
 radio=${f[8]:-null}
+uuid=${f[9]:-}
 unset req f
 
 # result <ok:true|false> <message>
@@ -74,7 +77,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | install-tts | cron-import | cron-restore) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | install-tts | cron-import | cron-restore | usb-mount | usb-eject) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -180,6 +183,67 @@ if [[ "$action" == beta-leave ]]; then
     exit 0
   fi
   fail "Left beta testing, but going back to allstarVCR $rel failed (still on $inst). Run: sudo apt install --allow-downgrades allstarvcr=$rel"
+fi
+
+# ---------------------------------------------------------------- USB drive for recordings
+# Only a partition of a USB-attached disk, never the disk the system runs from, and only these
+# filesystems. Mounted at $USB_ROOT/<uuid>, owned (FAT/exFAT/NTFS) or writable (ext) by the dashboard's
+# user, with nofail in /etc/fstab: a missing drive never holds up booting. Nothing is ever formatted.
+USB_ROOT=${USB_ROOT:-/media/allstarvcr}
+FSTAB=${FSTAB:-/etc/fstab}
+FSTAB_TAG="# allstarVCR USB storage"
+if [[ "$action" == usb-mount || "$action" == usb-eject ]]; then
+  [[ "$uuid" =~ ^[A-Za-z0-9-]{4,40}$ ]] || fail "That isn't a drive ID."
+  mp="$USB_ROOT/$uuid"
+  if [[ "$action" == usb-eject ]]; then
+    sync
+    if mountpoint -q "$mp"; then
+      umount "$mp" 2>/dev/null || { sleep 2; umount "$mp" 2>/dev/null; } || fail "The drive is busy (a file on it is open). Wait a moment and try again."
+    fi
+    if grep -q "^UUID=$uuid " "$FSTAB" 2>/dev/null; then
+      tmp=$(mktemp)
+      grep -v -e "^UUID=$uuid " -e "^$FSTAB_TAG $uuid\$" "$FSTAB" >"$tmp" && cat "$tmp" >"$FSTAB" # same file: keeps its owner and mode
+      rm -f "$tmp"
+      systemctl daemon-reload 2>/dev/null || true
+    fi
+    rmdir "$mp" 2>/dev/null || true
+    result true "The drive can be unplugged now."
+    exit 0
+  fi
+  dev=$(blkid -U "$uuid" 2>/dev/null) || fail "That drive isn't plugged in."
+  disk=$(lsblk -no PKNAME "$dev" 2>/dev/null | head -n1)
+  [[ -n "$disk" ]] || disk=$(basename "$dev")
+  [[ "$(lsblk -dno TRAN "/dev/$disk" 2>/dev/null)" == usb ]] || fail "That isn't a USB drive."
+  if lsblk -no MOUNTPOINT "/dev/$disk" 2>/dev/null | grep -qxE '/|/boot|/boot/firmware'; then fail "That's the drive the system runs from."; fi
+  fstype=$(blkid -s TYPE -o value "$dev" 2>/dev/null)
+  run_uid=$(id -u "$RUN_USER") && run_gid=$(id -g "$RUN_USER") || fail "No user $RUN_USER."
+  case "$fstype" in
+    vfat) opts="uid=$run_uid,gid=$run_gid,umask=0022,flush,noatime" ;;
+    exfat) opts="uid=$run_uid,gid=$run_gid,umask=0022,noatime" ;;
+    ntfs | ntfs3) fstype=ntfs3; opts="uid=$run_uid,gid=$run_gid,umask=0022,noatime" ;;
+    ext2 | ext3 | ext4) opts="noatime" ;;
+    *) fail "The drive's format (${fstype:-unknown}) can't be used. FAT32, exFAT, NTFS and ext4 work." ;;
+  esac
+  cur=$(findmnt -nro TARGET --source "$dev" 2>/dev/null | head -n1)
+  if [[ -n "$cur" && "$cur" != "$mp" ]]; then
+    umount "$dev" 2>/dev/null || fail "The drive is in use at $cur. Unmount it there first."
+  fi
+  install -d -m 755 "$mp"
+  if ! mountpoint -q "$mp"; then
+    out=$(mount -t "$fstype" -o "$opts" "$dev" "$mp" 2>&1) || {
+      [[ "$fstype" == ntfs3 ]] && out=$(mount -t ntfs-3g -o "$opts" "$dev" "$mp" 2>&1)
+    } || { rmdir "$mp" 2>/dev/null; fail "The drive couldn't be mounted: $(tail -n1 <<<"$out" | cut -c1-200)"; }
+  fi
+  install -d "$mp/allstarVCR" 2>/dev/null || mkdir -p "$mp/allstarVCR"
+  [[ "$fstype" == ext* ]] && chown "$RUN_USER:$RUN_USER" "$mp/allstarVCR"
+  touch "$mp/allstarVCR/.write-test" 2>/dev/null && rm -f "$mp/allstarVCR/.write-test" || fail "The drive is mounted but can't be written to (is it write-protected?)."
+  # Back after a reboot; nofail and a short timeout so a missing drive never holds up booting.
+  if ! grep -q "^UUID=$uuid " "$FSTAB" 2>/dev/null; then
+    printf '%s %s\nUUID=%s %s %s %s,nofail,x-systemd.device-timeout=10s 0 0\n' "$FSTAB_TAG" "$uuid" "$uuid" "$mp" "$fstype" "$opts" >>"$FSTAB"
+    systemctl daemon-reload 2>/dev/null || true
+  fi
+  result true "The USB drive is ready."
+  exit 0
 fi
 
 # ---------------------------------------------------------------- ffmpeg (video live streams)
