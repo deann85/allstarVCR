@@ -493,6 +493,22 @@ Then:
 This needs the root helper `allstarvcr-node.path` → `bin/node-manage.sh`, which `install.sh` sets up on ASL3 systems.
 Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_NODES=612345`.
 
+### Network map
+
+**Map** in the menu shows this node and everything linked to it. **Map** places nodes on the world by their
+AllStarLink location, with links drawn as arcs: green for transceive, blue for monitor, and red with moving
+dashes while a link is transmitting. **Web** shows the same network as rings around this node, which also
+works for nodes that have no location (private nodes, EchoLink). Click a node for its details and a
+Connect, Monitor or Disconnect button. Scroll, drag and pinch to zoom; **Fit** shows everything again.
+Colours and corners come from the theme, so every theme restyles it.
+
+- Where nodes are, and which nodes a hub links to, come from the public AllStarLink stats service, one node
+  at a time (about one a second), and are kept in `data/nodepos.json`. Nothing is requested while the map
+  isn't open, and a node is looked up once, not every visit. With `STATS_ENABLED=false` nothing is looked up.
+- If AllStarLink has no location for your node, the map asks for a grid square (`EM85`, `EM85ab`) or
+  `lat, lon`. It is saved on this node only.
+- `MOCK_NETWORK=1` (with `AMI_MOCK`) adds a few nodes behind some links so there is a network to draw.
+
 ### Restart Asterisk and reboot the node
 
 **Settings → General → Station → Power** has **Restart Asterisk** (links drop for about 20 seconds; the
@@ -722,6 +738,7 @@ For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01
 | POST | `/api/node/disconnect` `{node, localNode}` · `/api/node/disconnect-all` `{localNode}` | |
 | GET | `/api/nodes` · POST `/api/nodes/add` `{number, password}` · DELETE `/api/nodes/:number` | recording nodes (Settings → Nodes) |
 | PUT | `/api/nodes/:number` `{label}` · POST `/api/nodes/restart` | rename · restart Asterisk now |
+| GET | `/api/map` · PUT `/api/map/location` `{value}` | network map data · set this node's grid square or `lat, lon` (empty clears) |
 | POST | `/api/system/restart-asterisk` · `/api/system/reboot` `{force}` | restart Asterisk / reboot; 409 with `busyReason` while busy unless `force` |
 | POST | `/api/listen/tune` `{node}` | link a net for listening; returns `{localNode, autoLinked, hold}` |
 | POST | `/api/listen/release` `{hold}` | stop listening: drops the link Play made, unless a listener, recording or schedule still uses it |

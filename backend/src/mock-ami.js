@@ -147,6 +147,13 @@ class MockAMI extends EventEmitter {
       }
       // Like app_rpt: local-monitor links aren't listed.
       const linked = [...links].filter(([, l]) => l.mode !== 'L').map(([n, l]) => `${l.mode}${n}`);
+      // MOCK_NETWORK=1: a few nodes sit behind some of the links, so the network map has a network to draw
+      // (hubs 29332, 40894 and 44444 get 24, 14 and 3 nodes numbered 110001.., 120001.., 130001..).
+      if (process.env.MOCK_NETWORK === '1') {
+        for (const [i, [hub, n]] of [['29332', 24], ['40894', 14], ['44444', 3]].entries()) {
+          if (links.has(hub) && links.get(hub).mode !== 'L') for (let k = 1; k <= n; k++) linked.push(`T${110000 + i * 10000 + k}`);
+        }
+      }
       lines.push(`LinkedNodes: ${linked.join(', ')}`);
       lines.push(`Var: RPT_RXKEYED=${main && this.talker === 'local' ? 1 : 0}`);
       lines.push(`Var: RPT_TXKEYED=${(main && this.talker === 'local') || links.has(this.talker) ? 1 : 0}`);

@@ -104,7 +104,15 @@ function parseStats(node, json) {
   const updated = Date.parse(json?.stats?.updated_at || '');
   const online = Number.isFinite(updated) ? Date.now() - updated < 15 * 60e3 : n.Status ? n.Status === 'Active' : null;
   const links = Array.isArray(d.linkedNodes) ? d.linkedNodes.length : Array.isArray(d.links) ? d.links.length : 0;
-  return {
+  // Where the node is (the service spells it "Logitude"), for the network map.
+  const coord = (v, max) => {
+    const n = Number.parseFloat(v);
+    return Number.isFinite(n) && Math.abs(n) <= max ? n : null;
+  };
+  let lat = coord(server.Latitude, 90);
+  let lon = coord(server.Logitude ?? server.Longitude ?? server.Longtitude, 180);
+  if (lat === null || lon === null || (lat === 0 && lon === 0)) lat = lon = null; // unset nodes sit at 0,0
+  const out = {
     node,
     online,
     keyed: Boolean(d.keyed),
@@ -113,7 +121,16 @@ function parseStats(node, json) {
     location: server.Location || '',
     links,
     updatedAt: Number.isFinite(updated) ? new Date(updated).toISOString() : null,
+    lat,
+    lon,
   };
+  // Who this node is linked to. Not enumerable: a busy hub lists hundreds, and the favorites grid
+  // (which sends these values to every browser) has no use for them. The map reads it directly.
+  const to = (Array.isArray(d.links) ? d.links : Array.isArray(d.linkedNodes) ? d.linkedNodes.map((x) => x?.name) : [])
+    .map((x) => String(x ?? '').replace(/^[A-Za-z]/, ''))
+    .filter((x) => /^\d{3,7}$/.test(x));
+  Object.defineProperty(out, 'linkedTo', { value: [...new Set(to)], enumerable: false });
+  return out;
 }
 
 module.exports = { NodeDB, parseStats };

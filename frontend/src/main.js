@@ -3,6 +3,7 @@ import { createRouter, createWebHistory } from 'vue-router';
 import App from './App.vue';
 import Dashboard from './views/Dashboard.vue';
 import Scheduler from './views/Scheduler.vue';
+import NetMap from './views/NetMap.vue';
 import NetGuide from './views/NetGuide.vue';
 import Recordings from './views/Recordings.vue';
 import Calendar from './views/Calendar.vue';
@@ -25,6 +26,7 @@ const router = createRouter({
   history: createWebHistory(),
   routes: [
     { path: '/', component: Dashboard, meta: { title: 'Dashboard' } },
+    { path: '/map', component: NetMap, meta: { title: 'Map' } },
     { path: '/scheduler', component: Scheduler, meta: { title: 'Scheduler' } },
     { path: '/guide', component: NetGuide, meta: { title: 'Net Guide' } },
     { path: '/calendar', component: Calendar, meta: { title: 'Calendar' } },

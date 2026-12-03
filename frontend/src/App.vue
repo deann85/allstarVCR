@@ -12,6 +12,7 @@ import { talk } from './lib/talk';
 
 const links = [
   { to: '/', label: 'Dashboard' },
+  { to: '/map', label: 'Map' },
   { to: '/scheduler', label: 'Scheduler' },
   { to: '/guide', label: 'Net Guide' },
   { to: '/calendar', label: 'Calendar' },

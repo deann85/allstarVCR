@@ -26,6 +26,7 @@ const { Store } = require('./src/store');
 const { AMIClient } = require('./src/ami');
 const { MockAMI } = require('./src/mock-ami');
 const { NodeDB } = require('./src/nodedb');
+const { NetMap } = require('./src/netmap');
 const { NodeControl } = require('./src/node-control');
 const { Scheduler } = require('./src/scheduler');
 const qso1 = require('./src/qso1');
@@ -467,6 +468,13 @@ const nodesChanged = () => {
   broadcast('config', publicConfig());
   broadcast('changed', 'nodes');
 };
+// The network map: this station's nodes and what is linked to them, placed on the globe.
+const netmap = new NetMap({ cfg, nodedb, control, nodes, store });
+api.get('/map', wrap(() => netmap.snapshot()));
+api.put('/map/location', wrap((req) => {
+  netmap.setLocation(req.body?.value);
+  return netmap.snapshot();
+}));
 api.get('/nodes', wrap(() => nodesView()));
 api.post('/nodes/add', wrap((req) => {
   nodeManager.add({ number: req.body.number, password: req.body.password, sameAs: req.body.sameAs });
@@ -1845,6 +1853,7 @@ control.start();
 listeners.listen();
 nodeManager.start();
 backups.start();
+netmap.start();
 streamer.start().catch((e) => console.warn('[stream] start:', e.message));
 releases.start();
 // A new install may have moved the node's cron jobs into the scheduler (install.sh).
@@ -1912,6 +1921,7 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     streamer.close();
     listeners.close();
     nodeManager.stop();
+    netmap.stop();
     publicServer?.close();
     listener.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 2000).unref();
