@@ -209,8 +209,11 @@ export function setLatch(v) {
   localStorage.setItem('talkLatch', talk.latch ? '1' : '0');
 }
 
-// ---- space bar (computers): hold to talk while armed, unless typing in a box
-const typing = (t) => t && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
+// ---- space bar (computers): hold to talk while armed, unless typing in a text box. Checkboxes and
+// buttons don't count: Space would toggle or click them, so it's taken for talking instead.
+const NOT_TEXT = /^(checkbox|radio|button|submit|reset|range|color|file|image)$/i;
+const typing = (t) =>
+  t && (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && !NOT_TEXT.test(t.type)));
 window.addEventListener('keydown', (e) => {
   if (!talk.armed || e.code !== 'Space' || typing(e.target)) return;
   e.preventDefault(); // no page scroll, no button "click" while talking
