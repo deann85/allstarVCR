@@ -493,6 +493,14 @@ Then:
 This needs the root helper `allstarvcr-node.path` → `bin/node-manage.sh`, which `install.sh` sets up on ASL3 systems.
 Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_NODES=612345`.
 
+### Restart Asterisk and reboot the node
+
+**Settings → General → Station → Power** has **Restart Asterisk** (links drop for about 20 seconds; the
+dashboard stays up) and **Reboot node**. The same buttons appear in the **Updates** box when an update
+needs a reboot or an Asterisk restart. Both run through the node helper. If anything would be cut off
+(a recording, listeners, links, a net starting within 15 minutes), the confirm box says what, and you can
+go ahead anyway. After a reboot the page waits for the node and reloads by itself.
+
 ### Backup and restore
 
 **Settings → Backup** keeps a copy of everything needed to bring the node back after a dead SD card or a bad edit:
@@ -714,6 +722,7 @@ For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01
 | POST | `/api/node/disconnect` `{node, localNode}` · `/api/node/disconnect-all` `{localNode}` | |
 | GET | `/api/nodes` · POST `/api/nodes/add` `{number, password}` · DELETE `/api/nodes/:number` | recording nodes (Settings → Nodes) |
 | PUT | `/api/nodes/:number` `{label}` · POST `/api/nodes/restart` | rename · restart Asterisk now |
+| POST | `/api/system/restart-asterisk` · `/api/system/reboot` `{force}` | restart Asterisk / reboot; 409 with `busyReason` while busy unless `force` |
 | POST | `/api/listen/tune` `{node}` | link a net for listening; returns `{localNode, autoLinked, hold}` |
 | POST | `/api/listen/release` `{hold}` | stop listening: drops the link Play made, unless a listener, recording or schedule still uses it |
 | GET | `/api/lookup/:node` | astdb + stats.allstarlink.org |

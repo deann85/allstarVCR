@@ -5,6 +5,7 @@ import { attempt } from '../lib/toast';
 import { fmtStamp, prefs, tz } from '../lib/ct';
 import Modal from './Modal.vue';
 import BetaPanel from './BetaPanel.vue';
+import NodePower from './NodePower.vue';
 
 const props = defineProps({ variant: { type: String, default: 'footer' } }); // 'footer' | 'chip'
 const sys = ref(null);
@@ -112,15 +113,16 @@ const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped
       <div v-if="sys.reboot" class="rounded-md border border-warn-600 bg-warn-950/40 p-3 text-warn-200">
         <div class="font-semibold">A reboot is needed to finish installing updates</div>
         <div v-if="sys.reboot.packages.length" class="mt-1 font-mono text-xs">{{ sys.reboot.packages.join(', ') }}</div>
-        <div class="mt-2 text-xs">Nothing reboots automatically. When no net is running: <code class="font-mono">sudo reboot</code></div>
+        <div class="mt-2 text-xs">Nothing reboots automatically. Reboot when no net is running:</div>
+        <div class="mt-2"><NodePower compact suggest="reboot" /></div>
       </div>
       <div v-else-if="staleLibs.length" class="rounded-md border border-warn-600 bg-warn-950/40 p-3 text-warn-200">
         <div class="font-semibold">Asterisk is still running pre-update libraries</div>
         <div class="mt-1 font-mono text-xs">{{ staleLibs.join(', ') }}</div>
         <div class="mt-2 text-xs">
-          The fixes take effect when Asterisk restarts. Links drop briefly, so do it between nets:
-          <code class="font-mono">sudo systemctl restart asterisk</code>
+          The fixes take effect when Asterisk restarts. Links drop briefly, so do it between nets.
         </div>
+        <div class="mt-2"><NodePower compact suggest="restart" /></div>
       </div>
 
       <section>

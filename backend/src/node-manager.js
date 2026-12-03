@@ -205,6 +205,16 @@ class NodeManager {
     return this._request({ action: 'restore', file });
   }
 
+  /** Restarts Asterisk now (also when no node change asked for it): links drop for ~20 s. */
+  restartAsterisk() {
+    return this._request({ action: 'restart' });
+  }
+
+  /** Reboots the whole node. */
+  reboot() {
+    return this._request({ action: 'reboot' });
+  }
+
   installTts() {
     return this._request({ action: 'install-tts' });
   }

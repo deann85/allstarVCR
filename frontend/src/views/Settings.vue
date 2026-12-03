@@ -5,6 +5,7 @@ import { live } from '../lib/live';
 import { attempt } from '../lib/toast';
 import { tz } from '../lib/ct';
 import NodesPanel from '../components/NodesPanel.vue';
+import NodePower from '../components/NodePower.vue';
 import Net44Panel from '../components/Net44Panel.vue';
 import RegistrationPanel from '../components/RegistrationPanel.vue';
 
@@ -234,6 +235,8 @@ async function forgetBrowser() {
           <dd class="text-zinc-200">{{ tz.name }} ({{ live.config?.timezone }})</dd>
           <dt class="text-zinc-500">Version</dt>
           <dd class="font-mono text-zinc-200">allstarVCR {{ live.config?.version }}</dd>
+          <dt class="text-zinc-500">Power</dt>
+          <dd><NodePower compact /></dd>
           <template v-if="live.config?.authEnabled">
             <dt class="text-zinc-500">This browser</dt>
             <dd class="flex flex-wrap items-center gap-2 text-zinc-200">

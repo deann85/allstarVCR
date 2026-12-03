@@ -472,6 +472,21 @@ api.post('/nodes/add', wrap((req) => {
   nodeManager.add({ number: req.body.number, password: req.body.password, sameAs: req.body.sameAs });
   return nodesView();
 }));
+// Restart Asterisk / reboot the node from the page. Refused while something would be cut off (a
+// recording, listeners, links, a net about to start) unless the operator says "anyway" (force).
+api.get('/system/power', wrap(() => ({ busy: nodeManager.info.busy, idle: nodeManager.idleReason(), helperInstalled: nodeManager.helperInstalled })));
+for (const [route, what, fn] of [
+  ['/system/restart-asterisk', 'Restart Asterisk', () => nodeManager.restartAsterisk()],
+  ['/system/reboot', 'Reboot', () => nodeManager.reboot()],
+]) {
+  api.post(route, wrap((req) => {
+    const why = nodeManager.idleReason();
+    if (why && req.body?.force !== true) throw new HttpError(409, `Not now: ${why}.`, { busyReason: why });
+    console.warn(`[system] ${what} requested from the dashboard${why ? ` (while ${why})` : ''}`);
+    fn();
+    return { ok: true };
+  }));
+}
 api.post('/nodes/restart', wrap(() => {
   nodeManager.restart();
   return nodesView();

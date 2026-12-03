@@ -83,7 +83,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -527,6 +527,16 @@ if [[ "$action" == restart ]]; then
     fail "Asterisk was restarted but is not answering yet. Give it a minute, then reload the page."
   fi
   fail "Asterisk could not be restarted (see: journalctl -u asterisk)"
+fi
+
+# ---------------------------------------------------------------- reboot (Settings / Updates: "Reboot node")
+# The answer is written first: once the reboot starts, the dashboard can't read it any more.
+if [[ "$action" == reboot ]]; then
+  if [[ "${NO_RESTART:-}" == 1 ]]; then result true "Reboot skipped (test)"; exit 0; fi
+  sync
+  result true "The node is rebooting. The dashboard is back in a minute or two."
+  systemctl reboot --no-block 2>/dev/null || { result false "The node could not be rebooted (systemctl reboot failed)."; exit 1; }
+  exit 0
 fi
 
 # ---------------------------------------------------------------- load node-setup's functions
