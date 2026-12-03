@@ -67,6 +67,11 @@ function up() {
       <div class="h-1 w-32 overflow-hidden rounded bg-zinc-800" aria-hidden="true">
         <div class="h-full transition-[width] duration-100" :class="talk.keyed ? 'bg-red-400' : 'bg-zinc-500'" :style="{ width: `${Math.min(100, Math.round(talk.level * 140))}%` }"></div>
       </div>
+      <p v-if="talk.keyed && talk.audio" class="text-center text-[11px]" :class="talk.audio.peakDb == null || talk.audio.peakDb < -45 ? 'text-warn-300' : 'text-emerald-300'">
+        <template v-if="!talk.audio.received">No microphone audio is reaching the node.</template>
+        <template v-else-if="talk.audio.peakDb == null || talk.audio.peakDb < -45">The node gets your audio, but it's silent: check the microphone.</template>
+        <template v-else>Node is getting your audio ({{ talk.audio.peakDb }} dBFS)</template>
+      </p>
       <p v-if="talk.error" class="max-w-xs text-center text-[11px] text-red-300">{{ talk.error }}</p>
       <p v-else-if="talk.warning" class="max-w-xs text-center text-[11px] text-warn-300">{{ talk.warning }}</p>
       <label class="flex items-center gap-1.5 text-[11px] text-zinc-500">

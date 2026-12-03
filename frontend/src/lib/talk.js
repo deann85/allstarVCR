@@ -27,7 +27,11 @@ export const talk = reactive({
   level: 0,
   latch: localStorage.getItem('talkLatch') === '1', // phones: tap on / tap off instead of hold
   localNode: '',
+  audio: null, // while transmitting, from the server: { received, sent, peakDb }
 });
+
+/** For the pad: is the microphone engine running (browsers may pause it)? */
+export const micRunning = () => ctx?.state === 'running';
 
 export const talkSecure = () => typeof window !== 'undefined' && window.isSecureContext && Boolean(navigator.mediaDevices?.getUserMedia);
 
@@ -73,6 +77,8 @@ function open() {
       setPressing(false);
     } else if (talk.keyed) talk.error = null;
     if (d.warning) talk.warning = d.warning;
+    if (d.audio) talk.audio = d.audio;
+    if (!talk.keyed && !d.audio) talk.audio = null;
     duck(talk.keyed || talk.pressing);
   };
   sock.onclose = () => {
@@ -126,14 +132,19 @@ export async function armTalk(localNode = '') {
     talk.error = live.config?.talk?.needsLogin ? 'Talking needs a dashboard login (it keys your transmitter).' : 'Talk is turned off in Settings.';
     return false;
   }
+  // The audio engine is made here, inside the click: made after the microphone prompt, browsers may
+  // keep it paused (no user gesture any more) and nothing would be captured.
+  const AC = window.AudioContext || window.webkitAudioContext;
+  ctx = new AC();
+  ctx.resume().catch(() => {});
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
   } catch (e) {
     talk.error = e.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in the browser (the icon in the address bar) and try again.' : `No microphone: ${e.message}`;
+    ctx.close().catch(() => {});
+    ctx = null;
     return false;
   }
-  const AC = window.AudioContext || window.webkitAudioContext;
-  ctx = new AC();
   await ctx.resume().catch(() => {});
   src = ctx.createMediaStreamSource(stream);
   const lowpass = ctx.createBiquadFilter();
@@ -184,7 +195,11 @@ export function setPressing(on) {
     return;
   }
   talk.pressing = on;
-  if (on) talk.error = null;
+  if (on) {
+    talk.error = null;
+    talk.audio = null;
+    if (ctx?.state !== 'running') ctx?.resume().catch(() => {}); // a key press is a user gesture
+  }
   send({ type: 'ptt', on });
   duck(on || talk.keyed);
 }

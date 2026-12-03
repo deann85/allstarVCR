@@ -247,6 +247,8 @@ class LiveListener extends EventEmitter {
     this.tx = { chunks: [], bytes: 0, priming: true, releasing: false, since: Date.now(), keyed: false };
     clearTimeout(this.totTimer);
     this.totTimer = setTimeout(() => this.pttOff(ws, 'timeout', true), this.maxTalkSec() * 1000);
+    clearInterval(this.reportTimer);
+    this.reportTimer = setInterval(() => this._reportTx(), 500);
     console.log(`[talk] node ${this.node} keyed from the browser${ws.who ? ` (${ws.who})` : ''}`);
     this._broadcastTalk();
     try {
@@ -281,10 +283,12 @@ class LiveListener extends EventEmitter {
     if (!ws) return;
     const keyed = this.tx.keyed;
     const heard = ((this.tx.got || 0) / (SAMPLE_RATE * 2)).toFixed(1);
+    const sent = ((this.tx.sent || 0) / (SAMPLE_RATE * 2)).toFixed(1);
+    clearInterval(this.reportTimer);
     this.talker = null;
     this.tx = { chunks: [], bytes: 0, priming: true, releasing: false, since: 0, keyed: false };
     clearTimeout(this.totTimer);
-    console.log(`[talk] node ${this.node} unkeyed (${reason}; ${heard} s of microphone audio)`);
+    console.log(`[talk] node ${this.node} unkeyed (${reason}; ${heard} s of microphone audio received, ${sent} s sent to the node)`);
     if (keyed || !this.mock) this._dtmf('#').catch((e) => console.warn(`[talk] unkey: ${e.message}`));
     const msg = reason === 'timeout' ? { error: `Transmit time limit reached (${this.maxTalkSec()} s). Release and press again to keep talking.` } : {};
     this._broadcastTalk();
@@ -299,6 +303,10 @@ class LiveListener extends EventEmitter {
     this.tx.chunks.push(b);
     this.tx.bytes += b.length;
     this.tx.got = (this.tx.got || 0) + b.length;
+    for (let i = 0; i + 1 < b.length; i += 2) {
+      const v = Math.abs(b.readInt16LE(i));
+      if (v > (this.tx.peak || 0)) this.tx.peak = v;
+    }
     while (this.tx.bytes > SAMPLE_RATE * 2 && this.tx.chunks.length > 1) this.tx.bytes -= this.tx.chunks.shift().length;
   }
 
@@ -333,7 +341,24 @@ class LiveListener extends EventEmitter {
       else t.chunks[0] = c.subarray(n);
     }
     t.bytes -= len;
+    t.sent = (t.sent || 0) + len;
     return out;
+  }
+
+  /** While keyed: tell the talker how much of their audio reached the node, and how loud (every 0.5 s). */
+  _reportTx() {
+    const ws = this.talker;
+    if (!ws) return;
+    const t = this.tx;
+    const peak = t.peak || 0;
+    t.peak = 0;
+    this._sendTalk(ws, {
+      audio: {
+        received: +((t.got || 0) / (SAMPLE_RATE * 2)).toFixed(1),
+        sent: +((t.sent || 0) / (SAMPLE_RATE * 2)).toFixed(1),
+        peakDb: peak ? Math.round(20 * Math.log10(peak / 32768)) : null,
+      },
+    });
   }
 
   /** Sends DTMF digits into the Rpt side of our call (as if the "phone" pressed them). */
