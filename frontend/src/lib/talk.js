@@ -1,7 +1,7 @@
 import { micOpened, micClosed } from './audio-session';
-import { reactive } from 'vue';
+import { reactive, watch } from 'vue';
 import { live } from './live';
-import { listen, duck } from './listen';
+import { listen, duck, startListening, stopListening } from './listen';
 
 /**
  * Talk: transmit on the node from this browser's microphone (backend/src/listener.js, /ws/talk).
@@ -43,6 +43,7 @@ let proc = null;
 let src = null;
 let retry = null;
 let levelTimer = null;
+let listenedForTalk = false; // Talk turned Listen on (and turns it off again)
 let peak = 0;
 let pos = 0; // resampler position (input samples)
 let carry = new Float32Array(0);
@@ -133,6 +134,12 @@ export async function armTalk(localNode = '') {
     talk.error = live.config?.talk?.needsLogin ? 'Talking needs a dashboard login (it keys your transmitter).' : 'Talk is turned off in Settings.';
     return false;
   }
+  // Talking without hearing the node makes no sense: Listen comes on with Talk. Started here, inside
+  // the click, for the same reason as the audio engine below.
+  if (!listen.on) {
+    listenedForTalk = true;
+    startListening(localNode || listen.localNode || '');
+  }
   // The audio engine is made here, inside the click: made after the microphone prompt, browsers may
   // keep it paused (no user gesture any more) and nothing would be captured.
   const AC = window.AudioContext || window.webkitAudioContext;
@@ -143,6 +150,7 @@ export async function armTalk(localNode = '') {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
   } catch (e) {
     micClosed();
+    stopListeningForTalk();
     talk.error = e.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in the browser (the icon in the address bar) and try again.' : `No microphone: ${e.message}`;
     ctx.close().catch(() => {});
     ctx = null;
@@ -191,6 +199,22 @@ export function disarmTalk() {
   ctx?.close().catch(() => {});
   ctx = stream = proc = src = null;
   duck(false);
+  stopListeningForTalk();
+}
+
+// Listen stopped by hand while talking: it's the user's choice from then on.
+watch(
+  () => listen.on,
+  (on) => {
+    if (!on) listenedForTalk = false;
+  }
+);
+
+/** Listen goes off with Talk only if Talk turned it on (someone listening before keeps listening). */
+function stopListeningForTalk() {
+  if (!listenedForTalk) return;
+  listenedForTalk = false;
+  if (listen.on) stopListening();
 }
 
 export function setPressing(on) {
