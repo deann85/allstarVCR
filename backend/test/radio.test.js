@@ -87,8 +87,8 @@ test('the HotSpotRadio-USB preset leaves emphasis to the radio module', () => {
   assert.strictEqual(p.settings.rxsdtype, 0);
 });
 
-test('every preset: ground-to-transmit PTT, active-low COS, no CTCSS line, PL filter on', () => {
-  for (const [k, p] of Object.entries(PRESETS)) {
+test('every radio preset: ground-to-transmit PTT, active-low COS, no CTCSS line, PL filter on', () => {
+  for (const [k, p] of Object.entries(PRESETS).filter(([, p]) => !p.radioless)) {
     assert.strictEqual(p.settings.invertptt, 0, `${k} invertptt`);
     assert.strictEqual(p.settings.rxcdtype, 4, `${k} carrierfrom usbinvert`);
     assert.strictEqual(p.settings.rxsdtype, 0, `${k} ctcssfrom no`);
@@ -115,4 +115,19 @@ test('check radio: interface answers, settings compared with the preset, COS stu
   assert.strictEqual(none.steps[0].status, 'fail');
   const noPreset = await fakeRadio().check('409181', '');
   assert.ok(noPreset.steps.some((s) => s.id === 'preset' && s.status === 'info'));
+});
+
+test('no-radio preset: carrier detect off; a node "receiving" without a radio fails the check', async () => {
+  const p = PRESETS.none;
+  assert.strictEqual(p.radioless, true);
+  assert.deepStrictEqual(p.settings, { rxcdtype: 0, rxsdtype: 0, invertptt: 0, preemphasis: 0, deemphasis: 0, plfilter: 0, rxboost: 0 });
+  const r = fakeRadio(); // the fake driver has carrierfrom usb
+  r.statusOf = () => ({ rxKeyed: true });
+  const c = await r.check('409181', 'none');
+  const by = Object.fromEntries(c.steps.map((s) => [s.id, s]));
+  assert.strictEqual(by['set:rxcdtype'].status, 'fail');
+  assert.match(by['set:rxcdtype'].detail, /floats/);
+  assert.strictEqual(by.cos.status, 'fail');
+  assert.strictEqual(by.ptt.label, 'Transmitter');
+  assert.ok(!c.moduleCheck);
 });

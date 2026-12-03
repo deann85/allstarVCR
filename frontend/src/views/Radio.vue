@@ -118,6 +118,7 @@ const checkSummary = computed(() => {
   if (st.some((x) => x.status === 'pending')) return { cls: 'text-sky-300', text: 'Still checking the radio module…' };
   if (st.some((x) => x.status === 'fail')) return { cls: 'text-red-300', text: 'Something needs fixing (see below).' };
   if (st.some((x) => x.status === 'warn')) return { cls: 'text-warn-300', text: 'Working, with something to look at.' };
+  if (preset.value?.radioless) return { cls: 'text-emerald-300', text: 'Settings are safe for a node without a radio.' };
   return { cls: 'text-emerald-300', text: 'The radio is answering and its settings look right.' };
 });
 const settingsWrong = computed(() => (check.value?.steps || []).some((x) => x.id.startsWith('set:') && x.status !== 'ok'));
@@ -276,7 +277,7 @@ const BOOLS = [
         <div class="panel-title">Your interface</div>
         <div class="flex flex-wrap items-end gap-2">
           <select v-model="presetKey" class="input w-auto min-w-[18rem] py-1.5 text-sm">
-            <option value="">Choose your radio interface…</option>
+            <option value="">Choose your radio interface (or No radio)…</option>
             <option v-for="(p, k) in v.presets" :key="k" :value="k">{{ p.label }}</option>
           </select>
           <button class="btn btn-xs py-2" :disabled="!preset" @click="applyPreset">Fill in its settings</button>
@@ -349,7 +350,8 @@ const BOOLS = [
           Transmit level <span class="font-mono text-zinc-200">{{ form.txmixaset }}</span>
           <input v-model.number="form.txmixaset" type="range" min="0" max="999" class="w-full accent-amber-500" @input="liveApply(['txmixaset'])" />
         </label>
-        <div class="mt-2 flex flex-wrap items-center gap-2">
+        <p v-if="preset?.radioless" class="mt-2 text-xs text-zinc-500">No radio is connected, so there's no transmitter to test. Talk from the browser still reaches linked nodes.</p>
+        <div v-else class="mt-2 flex flex-wrap items-center gap-2">
           <button v-if="!toneConfirm" class="btn btn-xs" :disabled="!v.canTestTone || toneBusy || !v.hasUsb" @click="toneConfirm = true">
             {{ toneBusy ? 'Transmitting…' : 'Send a test tone' }}
           </button>

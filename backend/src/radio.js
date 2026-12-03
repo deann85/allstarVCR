@@ -85,6 +85,20 @@ const PRESETS = {
     settings: { rxcdtype: 4, rxsdtype: 0, invertptt: 0, preemphasis: 1, deemphasis: 1, plfilter: 1, rxboost: 0 },
     source: "AllStarLink's simpleusb.conf defaults for a URI (COS active low, ground to transmit)",
   },
+  // A node with no radio on its USB sound device (nothing plugged in, or just a speaker/headset):
+  // carrier detect must be off, or a floating COS input can make the node "receive" forever and
+  // keep it keyed. Nothing to filter or emphasize. Talk from the browser still works without a radio.
+  none: {
+    label: 'No radio (radioless node: nothing connected, or just a speaker/headset)',
+    radioless: true,
+    note: 'Carrier detect off, so nothing on the USB jack can key the node. Put a node back to this if its radio settings were changed by mistake. You can still talk from a browser (Talk) and listen (Listen).',
+    settings: { rxcdtype: 0, rxsdtype: 0, invertptt: 0, preemphasis: 0, deemphasis: 0, plfilter: 0, rxboost: 0 },
+    wrong: {
+      rxcdtype: 'with no radio connected the COS input floats, so the node can think it is receiving all the time and stay keyed',
+      rxsdtype: 'there is no radio to send a tone signal',
+    },
+    source: 'the safe settings for a USB sound device without a radio',
+  },
 };
 
 // Names and what a wrong value does, for comparing a node's settings with its preset.
@@ -107,7 +121,7 @@ function compareToPreset(settings, preset) {
     const i = SETTING_INFO[k];
     const have = Number(settings[k]);
     const want = Number(preset.settings[k]);
-    return { key: k, name: i.name, ok: have === want, have: i.show(have), want: i.show(want), wrong: i.wrong };
+    return { key: k, name: i.name, ok: have === want, have: i.show(have), want: i.show(want), wrong: preset.wrong?.[k] || i.wrong };
   });
 }
 
@@ -404,12 +418,22 @@ class RadioSetup {
         if (this.statusOf(node)?.rxKeyed) on++;
         if (i < samples - 1) await new Promise((r) => setTimeout(r, 400));
       }
-      if (on === samples) {
+      if (preset?.radioless) {
+        add(
+          'cos',
+          on ? 'fail' : 'ok',
+          'Receiving now',
+          on
+            ? 'The node says it is receiving, but it has no radio: set Carrier detect to "No" (Fill in its settings, then Save).'
+            : 'Not receiving, as it should be without a radio.'
+        );
+      } else if (on === samples) {
         add('cos', 'warn', 'Receiving now', 'The node says it is receiving. If nobody is transmitting on its frequency, Carrier detect is backwards: switch it between "usb" and "usbinvert".');
       } else {
         add('cos', 'ok', 'Receiving now', 'Not receiving while idle. Key up a handheld on the node\'s frequency: the Receive light below should turn green.');
       }
-      add('ptt', 'info', 'PTT on the air', 'The settings can be checked, the transmitter itself can\'t be seen from here: use "Send a test tone" below and watch for the radio\'s transmit light (red on a HotSpotRadio-USB) and listen on another radio.');
+      if (preset?.radioless) add('ptt', 'info', 'Transmitter', 'No radio, so nothing transmits on the air from this node. Linked nodes still hear Talk from the browser.');
+      else add('ptt', 'info', 'PTT on the air', 'The settings can be checked, the transmitter itself can\'t be seen from here: use "Send a test tone" below and watch for the radio\'s transmit light (red on a HotSpotRadio-USB) and listen on another radio.');
     }
 
     if (preset?.module === 'sa818' && !ports.length && info.hasUsb) {
