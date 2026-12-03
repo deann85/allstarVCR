@@ -23,7 +23,9 @@ function setup({ stats = {}, astdb = {}, typed } = {}) {
     ],
     linkedNodes: ['T29332', 'R44444', 'T55555', 'T1999'],
   };
+  const statsCache = new Map();
   const nodedb = {
+    statsCache,
     astdbInfo: (n) => astdb[n] || null,
     stats: async (n) => {
       calls.push(n);
@@ -36,7 +38,7 @@ function setup({ stats = {}, astdb = {}, typed } = {}) {
   if (typed) store.data.settings.mapLocation = typed;
   const cfg = { dataDir: tmp(), statsEnabled: true, callsign: 'W1AW' };
   const map = new NetMap({ cfg, nodedb, control, nodes, store });
-  return { map, calls, status, store, cfg };
+  return { map, calls, status, store, cfg, statsCache };
 }
 
 const withLinks = (v, linkedTo) => {
@@ -138,4 +140,111 @@ test('answers are kept between runs and failures are retried later', async () =>
   const saved = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, 'nodepos.json'), 'utf8'));
   assert.strictEqual(saved['100001'].lat, 36);
   map.stop();
+});
+
+const ALL = {
+  100001: withLinks({ node: '100001', lat: 36.1, lon: -86.7 }, ['29332', '44444']),
+  29332: withLinks({ node: '29332', lat: 64.8, lon: -147.5 }, ['55555']),
+  44444: withLinks({ node: '44444', lat: 51.5, lon: -0.1 }, []),
+  55555: withLinks({ node: '55555', lat: 35, lon: 139 }, ['29332']),
+};
+
+test('a place, once known, is not asked for again, and only direct links are refreshed', async () => {
+  const { map, calls } = setup({ stats: ALL });
+  map.snapshot();
+  for (let i = 0; i < 8; i++) await map._work();
+  assert.deepStrictEqual(calls.slice().sort(), ['100001', '29332', '44444', '55555']);
+  assert.strictEqual(map.snapshot().pending, 0);
+
+  // 20 minutes later: only the two direct neighbours' link lists are due (every 3 minutes), nothing else.
+  for (const r of map.rec.values()) r.at -= 20 * 60e3;
+  calls.length = 0;
+  for (let i = 0; i < 8; i++) await map._work();
+  assert.deepStrictEqual(calls.slice().sort(), ['29332', '44444']);
+  assert.strictEqual(map.snapshot().pending, 0, 'a refresh never shows as "finding"');
+
+  // Two weeks and a bit: the far node and ours are re-checked too, quietly.
+  for (const r of map.rec.values()) r.at -= 15 * 86400e3;
+  assert.strictEqual(map.snapshot().pending, 0);
+  assert.ok(map.snapshot().located === 3, 'places stay on the map meanwhile');
+});
+
+test('a first lookup comes before any refresh', async () => {
+  const { map, calls } = setup({ stats: ALL });
+  map.snapshot();
+  await map._work(); // 100001
+  await map._work(); // 29332
+  map.rec.get('29332').at -= 10 * 60e3; // due for a refresh, but 44444 and 55555 were never placed
+  calls.length = 0;
+  await map._work();
+  assert.strictEqual(calls[0], '44444');
+});
+
+test('someone who uses the map gets nodes placed slowly in the background', async () => {
+  const { map, calls } = setup({ stats: ALL });
+  await map._work();
+  assert.deepStrictEqual(calls, [], 'never opened the map: no background lookups');
+  map.usedAt = Date.now() - 86400e3 * 3; // opened it a few days ago
+  map.watchedAt = 0;
+  await map._work();
+  assert.strictEqual(calls.length, 1);
+  await map._work();
+  assert.strictEqual(calls.length, 1, 'one every 8 seconds, not a burst');
+  map.lastBackground -= 9e3;
+  await map._work();
+  assert.strictEqual(calls.length, 2);
+  map.usedAt = Date.now() - 40 * 86400e3; // not for a month: stop
+  map.lastBackground = 0;
+  await map._work();
+  assert.strictEqual(calls.length, 2);
+});
+
+test('opening the map records that it is used', () => {
+  const { map, store } = setup();
+  assert.ok(!store.data.settings.mapUsedAt);
+  map.snapshot();
+  assert.ok(store.data.settings.mapUsedAt > Date.now() - 5000);
+});
+
+test('what the dashboard already looked up (favorites) is taken without asking again', async () => {
+  const { map, calls, statsCache } = setup({ stats: ALL });
+  statsCache.set('29332', { at: Date.now(), value: withLinks({ node: '29332', lat: 64.8, lon: -147.5, callsign: 'WL7LP' }, ['55555']) });
+  statsCache.set('44444', { at: Date.now(), value: { node: '44444', error: 'HTTP 500' } });
+  const snap = map.snapshot();
+  assert.ok(snap.nodes.find((n) => n.node === '29332').located, 'placed at once');
+  assert.strictEqual(snap.nodes.find((n) => n.node === '29332').callsign, 'WL7LP');
+  for (let i = 0; i < 6; i++) await map._work();
+  assert.ok(!calls.includes('29332'), 'not requested again');
+  assert.ok(calls.includes('44444'), 'an error answer is not a place');
+});
+
+test('misses are retried less and less often', async () => {
+  const { map, calls } = setup({ stats: {} });
+  map.snapshot();
+  await map._work();
+  await map._work();
+  await map._work();
+  assert.strictEqual(map.rec.get('29332').misses, 1);
+  const retry = async (agoMs) => {
+    map.rec.get('29332').at = Date.now() - agoMs;
+    calls.length = 0;
+    for (let i = 0; i < 4; i++) await map._work();
+    return calls.includes('29332');
+  };
+  assert.strictEqual(await retry(5 * 60e3), false, 'too soon after the first miss');
+  assert.strictEqual(await retry(11 * 60e3), true, 'ten minutes after the first');
+  assert.strictEqual(map.rec.get('29332').misses, 2);
+  assert.strictEqual(await retry(30 * 60e3), false, 'the second miss waits an hour');
+  assert.strictEqual(await retry(61 * 60e3), true);
+  assert.strictEqual(map.rec.get('29332').misses, 3);
+  assert.strictEqual(await retry(5 * 3600e3), false, 'then a day');
+});
+
+test('shutdown writes the places at once', () => {
+  const { map, cfg } = setup({ stats: ALL });
+  map.rec.set('1', { lat: 1, lon: 2, ok: true, at: Date.now() });
+  map._save();
+  map.stop();
+  const saved = JSON.parse(fs.readFileSync(path.join(cfg.dataDir, 'nodepos.json'), 'utf8'));
+  assert.strictEqual(saved['1'].lat, 1);
 });

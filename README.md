@@ -503,8 +503,13 @@ Connect, Monitor or Disconnect button. Scroll, drag and pinch to zoom; **Fit** s
 Colours and corners come from the theme, so every theme restyles it.
 
 - Where nodes are, and which nodes a hub links to, come from the public AllStarLink stats service, one node
-  at a time (about one a second), and are kept in `data/nodepos.json`. Nothing is requested while the map
-  isn't open, and a node is looked up once, not every visit. With `STATS_ENABLED=false` nothing is looked up.
+  at a time (about one a second), and are kept in `data/nodepos.json`. A node is looked up once and its place
+  is kept (re-checked every two weeks, quietly); only the links of your direct neighbours are refreshed, every
+  few minutes. Nodes the dashboard already looked up for your favorites cost no extra request. While the map
+  is open nodes are placed as fast as that allows; if you have opened the map in the last 30 days, a big
+  network keeps being placed slowly (one node every 8 seconds) in the background, so it is mostly ready by
+  the time you open it. Nodes the service doesn't know are retried after 10 minutes, then an hour, then a day.
+  With `STATS_ENABLED=false` nothing is looked up.
 - If AllStarLink has no location for your node, the map asks for a grid square (`EM85`, `EM85ab`) or
   `lat, lon`. It is saved on this node only.
 - `MOCK_NETWORK=1` (with `AMI_MOCK`) adds a few nodes behind some links so there is a network to draw.

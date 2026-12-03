@@ -18,10 +18,12 @@ const path = require('path');
 const { HttpError } = require('./validate');
 const { NodeDB } = require('./nodedb');
 
-const WATCH_MS = 2 * 60e3; // fetch only while someone looked at the map in the last 2 minutes
+const WATCH_MS = 2 * 60e3; // look nodes up quickly while someone has the map open
+const BACKGROUND_MS = 8e3; // otherwise one every 8 s, so a big network is placed before anyone opens the map
+const BACKGROUND_FOR = 30 * 86400e3; // ...but only for a node whose owner has opened the map in the last 30 days
 const DIRECT_REFRESH = 3 * 60e3; // direct neighbours: who they link to changes often
-const OTHER_REFRESH = 45 * 60e3;
-const RETRY_FAILED = 10 * 60e3;
+const PLACE_REFRESH = 14 * 86400e3; // where a node is hardly ever changes; re-check every two weeks, unhurried
+const RETRY_FAILED = [10 * 60e3, 3600e3, 24 * 3600e3]; // after each miss, wait longer (private/unregistered nodes)
 const MAX_RECORDS = 3000;
 
 /** "EM85", "EM85ab" or "36.1, -86.8" -> { lat, lon, label } or null. */
@@ -69,6 +71,8 @@ class NetMap {
     this.file = path.join(cfg.dataDir, 'nodepos.json');
     this.rec = new Map(); // node -> { lat, lon, callsign, description, location, linkedTo, at, ok }
     this.watchedAt = 0;
+    this.lastBackground = 0;
+    this.usedAt = Number(store.data.settings.mapUsedAt) || 0;
     this.busy = false;
     this.timer = null;
     this.saveTimer = null;
@@ -87,21 +91,26 @@ class NetMap {
   _save() {
     clearTimeout(this.saveTimer);
     this.saveTimer = setTimeout(() => {
-      try {
-        // Keep the newest records if it ever grows large.
-        let entries = [...this.rec.entries()];
-        if (entries.length > MAX_RECORDS) {
-          entries = entries.sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, MAX_RECORDS);
-          this.rec = new Map(entries);
-        }
-        fs.mkdirSync(this.cfg.dataDir, { recursive: true });
-        const tmp = `${this.file}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)));
-        fs.renameSync(tmp, this.file);
-      } catch (e) {
-        console.warn(`[map] could not save ${this.file}: ${e.message}`);
-      }
+      this.saveTimer = null;
+      this._write();
     }, 2000);
+  }
+
+  _write() {
+    try {
+      // Keep the newest records if it ever grows large.
+      let entries = [...this.rec.entries()];
+      if (entries.length > MAX_RECORDS) {
+        entries = entries.sort((a, b) => (b[1].at || 0) - (a[1].at || 0)).slice(0, MAX_RECORDS);
+        this.rec = new Map(entries);
+      }
+      fs.mkdirSync(this.cfg.dataDir, { recursive: true });
+      const tmp = `${this.file}.tmp`;
+      fs.writeFileSync(tmp, JSON.stringify(Object.fromEntries(entries)));
+      fs.renameSync(tmp, this.file);
+    } catch (e) {
+      console.warn(`[map] could not save ${this.file}: ${e.message}`);
+    }
   }
 
   start() {
@@ -111,7 +120,16 @@ class NetMap {
 
   stop() {
     clearInterval(this.timer);
+    this._save();
+    this.flush();
+  }
+
+  /** Writes the saved places now (shutdown), instead of after the short delay. */
+  flush() {
+    if (!this.saveTimer) return;
     clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this._write();
   }
 
   // ------------------------------------------------------------ what the station reports now
@@ -139,30 +157,75 @@ class NetMap {
 
   // ------------------------------------------------------------ looking nodes up
 
+  /** Nodes already answered by the dashboard's own lookups (favorites) cost nothing: take them. */
+  _adopt(n) {
+    const c = this.nodedb.statsCache?.get?.(n);
+    const v = c?.value;
+    if (!v || v.error || v.private || v.statsDisabled || !c.at) return false;
+    const old = this.rec.get(n);
+    if (old?.ok && (old.at || 0) >= c.at) return false;
+    this.rec.set(n, {
+      ...(old || {}),
+      lat: v.lat ?? null,
+      lon: v.lon ?? null,
+      callsign: v.callsign || old?.callsign || '',
+      description: v.description || old?.description || '',
+      location: v.location || old?.location || '',
+      linkedTo: [...(v.linkedTo || old?.linkedTo || [])].slice(0, 500),
+      at: c.at,
+      ok: true,
+      misses: 0,
+    });
+    this._save();
+    return true;
+  }
+
+  /**
+   * What to look up, most urgent first: { place: [nodes with no answer yet], refresh: [...] }.
+   * `place` is what the page counts as "finding"; `refresh` (links of direct neighbours, and the
+   * odd re-check of a place) never shows up there and never delays a first lookup.
+   */
   _wanted(live, now = Date.now()) {
-    const need = (n, every) => {
+    const eligible = (n) => {
       if (!NodeDB.isPublic(n)) return false; // private and EchoLink nodes are not in the service
       const r = this.rec.get(n);
       if (!r) return true;
-      if (r.ok === false) return now - (r.at || 0) > RETRY_FAILED;
-      return now - (r.at || 0) > every;
+      if (r.ok !== false) return false;
+      return now - (r.at || 0) > RETRY_FAILED[Math.min((r.misses || 1) - 1, RETRY_FAILED.length - 1)];
     };
-    const out = [];
-    for (const l of live.locals) if (need(l.node, OTHER_REFRESH)) out.push(l.node);
-    for (const n of live.direct.keys()) if (need(n, DIRECT_REFRESH)) out.push(n);
-    // Others: never looked up first, then the oldest.
-    const rest = [...live.network].filter((n) => !live.direct.has(n) && need(n, OTHER_REFRESH));
-    rest.sort((a, b) => (this.rec.get(a)?.at || 0) - (this.rec.get(b)?.at || 0));
-    return [...out, ...rest];
+    const place = [];
+    for (const l of live.locals) if (eligible(l.node)) place.push(l.node);
+    for (const n of live.direct.keys()) if (eligible(n)) place.push(n);
+    const rest = [...live.network].filter((n) => !live.direct.has(n) && !live.localSet.has(n) && eligible(n));
+    rest.sort((a, b) => Number(a) - Number(b));
+    place.push(...rest);
+
+    const refresh = [];
+    for (const n of live.direct.keys()) {
+      const r = this.rec.get(n);
+      if (r?.ok !== false && r && now - (r.at || 0) > DIRECT_REFRESH) refresh.push(n);
+    }
+    for (const n of [...live.localSet, ...live.network]) {
+      const r = this.rec.get(n);
+      if (r?.ok && !live.direct.has(n) && now - (r.at || 0) > PLACE_REFRESH) refresh.push(n);
+    }
+    return { place: [...new Set(place)], refresh: [...new Set(refresh)] };
   }
 
   async _work() {
-    if (this.busy || Date.now() - this.watchedAt > WATCH_MS || !this.cfg.statsEnabled) return;
+    if (this.busy || !this.cfg.statsEnabled) return;
+    const now = Date.now();
+    const watched = now - this.watchedAt < WATCH_MS;
+    // Not being looked at: keep placing nodes slowly, but only for someone who uses the map.
+    if (!watched && (now - this.lastBackground < BACKGROUND_MS || now - this.usedAt > BACKGROUND_FOR)) return;
     this.busy = true;
     try {
       const live = this._live();
-      const next = this._wanted(live)[0];
+      for (const n of live.network) this._adopt(n);
+      const w = this._wanted(live, now);
+      const next = w.place[0] || (watched ? w.refresh[0] : undefined);
       if (!next) return;
+      if (!watched) this.lastBackground = now;
       let v;
       try {
         v = await this.nodedb.stats(next);
@@ -181,6 +244,7 @@ class NetMap {
         linkedTo: ok ? [...(v.linkedTo || [])].slice(0, 500) : old.linkedTo || [],
         at: Date.now(),
         ok,
+        misses: ok ? 0 : (old.misses || 0) + 1,
       });
       this._save();
     } finally {
@@ -212,7 +276,13 @@ class NetMap {
 
   snapshot(now = Date.now()) {
     this.watchedAt = now;
+    if (now - this.usedAt > 86400e3) {
+      this.usedAt = now;
+      this.store.data.settings.mapUsedAt = now; // turns on slow background placing for this node's owner
+      this.store.save();
+    }
     const live = this._live();
+    for (const n of live.network) this._adopt(n);
     const typed = this.typed;
     const info = (n) => {
       const r = this.rec.get(n) || {};
@@ -288,7 +358,7 @@ class NetMap {
       }
     }
 
-    const wanted = this._wanted(live, now).filter((n) => !live.localSet.has(n));
+    const wanted = this._wanted(live, now).place.filter((n) => !live.localSet.has(n));
     const located = out.filter((n) => n.located).length;
     return {
       homes,
