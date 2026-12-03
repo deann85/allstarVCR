@@ -8,6 +8,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
 const crypto = require('crypto');
 const express = require('express');
 const { WebSocketServer } = require('ws');
@@ -1516,6 +1517,10 @@ app.use((err, req, res, next) => {
 
 // HTTPS when TLS_CERT_FILE/TLS_KEY_FILE are set. One port serves both: a TLS handshake goes to the
 // HTTPS server, anything else gets a redirect to https://, so old http:// bookmarks keep working.
+// Without a certificate the dashboard is plain http, but someone typing https:// would get a TLS
+// error. So the port still answers TLS, with a self-signed certificate made once with openssl
+// (DATA_DIR/tls), and sends that visitor to http:// (the browser warns once about the certificate;
+// the dashboard itself, its WebSockets and Listen keep using plain http as before).
 function loadTls() {
   if (!cfg.tls.cert || !cfg.tls.key) return null;
   try {
@@ -1525,25 +1530,69 @@ function loadTls() {
     return null;
   }
 }
+function selfSignedTls() {
+  const dir = path.join(cfg.dataDir, 'tls');
+  const cert = path.join(dir, 'self-signed.crt');
+  const key = path.join(dir, 'self-signed.key');
+  try {
+    if (!fs.existsSync(cert) || !fs.existsSync(key)) {
+      fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const host = os.hostname().replace(/[^\w.-]/g, '') || 'allstarvcr';
+      const ips = Object.values(os.networkInterfaces())
+        .flat()
+        .filter((i) => i && i.family === 'IPv4')
+        .map((i) => `IP:${i.address}`);
+      const san = [...new Set(['DNS:localhost', `DNS:${host}`, `DNS:${host}.local`, 'IP:127.0.0.1', ...ips])].join(',');
+      require('child_process').execFileSync(
+        'openssl',
+        ['req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:prime256v1', '-nodes', '-days', '3650', '-subj', `/CN=allstarVCR ${host}`, '-addext', `subjectAltName=${san}`, '-keyout', key, '-out', cert],
+        { stdio: 'ignore', timeout: 20000 }
+      );
+      fs.chmodSync(key, 0o600);
+      console.log(`[http] made a self-signed certificate (${cert}) so https:// addresses are sent to http://`);
+    }
+    return { cert: fs.readFileSync(cert), key: fs.readFileSync(key) };
+  } catch (e) {
+    console.error(`[http] no self-signed certificate (${e.message}); https:// addresses won't answer`);
+    return null;
+  }
+}
 const tlsOpts = loadTls();
 const server = tlsOpts ? require('https').createServer(tlsOpts, app) : http.createServer(app);
 let listener = server;
-if (tlsOpts) {
-  const redirect = http.createServer((req, res) => {
-    const host = String(req.headers.host || `localhost:${cfg.port}`).replace(/[^\w.:\[\]-]/g, '');
-    res.writeHead(301, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain' });
-    res.end(`This dashboard uses https: https://${host}${req.url}\n`);
-  });
-  listener = require('net').createServer((sock) => {
+/** One port, both protocols: a TLS handshake (first byte 0x16) goes to `tlsServer`, anything else to `plain`. */
+function sniffing(tlsServer, plain) {
+  tlsServer.on('tlsClientError', () => {}); // e.g. a browser that doesn't trust the certificate yet
+  return require('net').createServer((sock) => {
     sock.once('data', (buf) => {
       sock.pause();
       sock.unshift(buf);
-      (buf[0] === 0x16 ? server : redirect).emit('connection', sock); // 0x16: TLS handshake record
+      (buf[0] === 0x16 ? tlsServer : plain).emit('connection', sock);
       process.nextTick(() => sock.resume());
     });
     sock.on('error', () => {});
   });
-  server.on('tlsClientError', () => {}); // e.g. a browser that doesn't trust the certificate yet
+}
+const cleanHost = (req) => String(req.headers.host || `localhost:${cfg.port}`).replace(/[^\w.:\[\]-]/g, '');
+if (tlsOpts) {
+  const redirect = http.createServer((req, res) => {
+    const host = cleanHost(req);
+    res.writeHead(301, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain' });
+    res.end(`This dashboard uses https: https://${host}${req.url}\n`);
+  });
+  listener = sniffing(server, redirect);
+} else {
+  const selfSigned = selfSignedTls();
+  if (selfSigned) {
+    // 302, not 301: if a real certificate is set up later, https:// must not stay cached as "go to http".
+    const toHttp = require('https').createServer(selfSigned, (req, res) => {
+      const host = cleanHost(req);
+      res.writeHead(302, { Location: `http://${host}${req.url}`, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+      res.end(`This dashboard uses http: http://${host}${req.url}\n`);
+    });
+    toHttp.on('upgrade', (req, sock) => sock.destroy());
+    listener = sniffing(toHttp, server);
+  }
 }
 const wss = new WebSocketServer({ noServer: true });
 // Live node audio for the browser's Listen button: binary messages of 16-bit 8 kHz mono PCM.
