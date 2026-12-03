@@ -81,6 +81,21 @@ const SECTIONS = [
     ],
   },
   {
+    key: 'talk',
+    title: 'Talk from the browser',
+    fields: [
+      { key: 'enabled', label: 'Allow transmitting from a browser\'s microphone', help: 'The Talk button in the top bar: arm it, then hold Space (or the on-screen button) to transmit. Only works with a dashboard login, and over https.', type: 'toggle' },
+      { key: 'maxSeconds', label: 'Cut a transmission off after', help: 'Time-out timer for talking from the browser.', type: 'select', options: [30, 60, 120, 180, 300, 600], fmt: (n) => (n < 60 ? secs(n) : mins(n / 60)), needs: 'enabled' },
+    ],
+  },
+  {
+    key: 'dashboard',
+    title: 'Secure address (https)',
+    fields: [
+      { key: 'https', label: 'Use https', help: 'Needed for the microphone (Talk). Uses the node\'s own certificate: each computer or phone warns once ("not private"), choose Advanced → Proceed. http:// addresses are sent to https://.', type: 'toggle' },
+    ],
+  },
+  {
     key: 'announce',
     title: 'Scheduled announcements',
     fields: [
@@ -103,6 +118,11 @@ async function set(sec, key, value) {
   const r = await attempt(() => api.put('/settings', { [sec]: { [key]: value } }), 'Saved');
   saving.value = false;
   if (r) s.value = r;
+  // https switched: open this page on the other address (the old one now redirects anyway).
+  if (r && sec === 'dashboard' && key === 'https' && live.config?.https !== 'certificate') {
+    const proto = value ? 'https:' : 'http:';
+    if (location.protocol !== proto && !/^(localhost|127\.)/.test(location.hostname)) setTimeout(() => (location.href = `${proto}//${location.host}${location.pathname}`), 600);
+  }
 }
 async function resetAll() {
   const patch = {};
@@ -141,7 +161,7 @@ async function forgetBrowser() {
     <div v-if="!s" class="panel p-6 text-sm text-zinc-500">Loading…</div>
 
     <template v-else>
-      <section v-for="sec in SECTIONS" :key="sec.key" class="panel p-4">
+      <section v-for="sec in SECTIONS.filter((x) => !(x.key === 'dashboard' && live.config?.https === 'certificate'))" :key="sec.key" class="panel p-4">
         <div class="panel-title">{{ sec.title }}</div>
         <div class="divide-y divide-zinc-800/80">
           <div

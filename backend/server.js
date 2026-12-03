@@ -120,7 +120,7 @@ if (!store.data.settings.app) {
   store.save();
 }
 const prefs = () => appSettings.current(store.data.settings.app);
-const listeners = new ListenerPool({ ami, cfg, settings: prefs });
+const listeners = new ListenerPool({ ami, cfg, settings: prefs, statusOf: (n) => control.statusOf(n) });
 const releases = new ReleaseCheck(cfg);
 // Live streaming (Broadcastify, Icecast, YouTube, ...): taps the same per-node audio as live listening.
 const streamer = new Streamer({
@@ -343,6 +343,11 @@ const publicConfig = () => ({
   amiMock: cfg.ami.mock,
   authEnabled,
   categories: v.CATEGORIES,
+  // Talk from the browser's microphone: needs a login (it keys the transmitter) and is on in Settings.
+  talk: { enabled: authEnabled && prefs().talk.enabled, needsLogin: !authEnabled, maxSeconds: prefs().talk.maxSeconds },
+  // https: 'certificate' (TLS_CERT_FILE, trusted), 'self-signed' (Settings), or '' (plain http).
+  https: tlsOpts ? 'certificate' : selfSignedOk && prefs().dashboard.https ? 'self-signed' : '',
+  httpsAvailable: Boolean(tlsOpts || selfSignedOk),
 });
 
 api.get('/config', wrap(() => publicConfig()));
@@ -1192,6 +1197,7 @@ api.put('/settings', wrap(async (req) => {
   // The drop-before-connect timers are armed per schedule; re-arm them if their timing changed.
   if (before.dropBeforeConnect !== next.scheduler.dropBeforeConnect || before.dropLeadMinutes !== next.scheduler.dropLeadMinutes) await scheduler.apply();
   broadcast('changed', 'settings');
+  broadcast('config', publicConfig()); // Talk and https show in the config
   return settingsView();
 }));
 
@@ -1558,6 +1564,8 @@ function selfSignedTls() {
   }
 }
 const tlsOpts = loadTls();
+let selfSignedOk = false; // a self-signed certificate is ready (plain-http nodes)
+let appHttps = null; // the dashboard over https with it (Settings -> Use https)
 const server = tlsOpts ? require('https').createServer(tlsOpts, app) : http.createServer(app);
 let listener = server;
 /** One port, both protocols: a TLS handshake (first byte 0x16) goes to `tlsServer`, anything else to `plain`. */
@@ -1584,14 +1592,31 @@ if (tlsOpts) {
 } else {
   const selfSigned = selfSignedTls();
   if (selfSigned) {
-    // 302, not 301: if a real certificate is set up later, https:// must not stay cached as "go to http".
+    selfSignedOk = true;
+    // Settings -> "Use https" on: the whole dashboard over https (the microphone needs it), and
+    // http:// is sent there. Off: https:// is sent to http://. Decided per connection, so the
+    // switch takes effect without a restart. 302s, not 301s: browsers must not cache either way.
+    appHttps = require('https').createServer(selfSigned, app);
     const toHttp = require('https').createServer(selfSigned, (req, res) => {
       const host = cleanHost(req);
       res.writeHead(302, { Location: `http://${host}${req.url}`, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       res.end(`This dashboard uses http: http://${host}${req.url}\n`);
     });
     toHttp.on('upgrade', (req, sock) => sock.destroy());
-    listener = sniffing(toHttp, server);
+    const toHttps = http.createServer((req, res) => {
+      const host = cleanHost(req);
+      res.writeHead(302, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
+      res.end(`This dashboard uses https: https://${host}${req.url}\n`);
+    });
+    const httpsOn = () => prefs().dashboard.https;
+    // Programs on the node itself (scripts, health checks) keep plain http.
+    const loopback = (sock) => /^(127\.|::1$|::ffff:127\.)/.test(sock.remoteAddress || '');
+    listener = sniffing(
+      { emit: (ev, sock) => (httpsOn() ? appHttps : toHttp).emit(ev, sock), on: () => {} },
+      { emit: (ev, sock) => (httpsOn() && !loopback(sock) ? toHttps : server).emit(ev, sock) }
+    );
+    appHttps.on('tlsClientError', () => {});
+    toHttp.on('tlsClientError', () => {});
   }
 }
 const wss = new WebSocketServer({ noServer: true });
@@ -1631,7 +1656,7 @@ function originOk(req) {
   return (u.protocol === 'http:' || u.protocol === 'https:') && u.host.toLowerCase() === String(req.headers.host || '').toLowerCase();
 }
 
-server.on('upgrade', (req, socket, head) => {
+function onUpgrade(req, socket, head) {
   const p = req.url.split('?')[0];
   if (!originOk(req)) {
     console.warn(`[guard] refused WebSocket ${p} from origin ${req.headers.origin} (host ${req.headers.host})`);
@@ -1639,7 +1664,7 @@ server.on('upgrade', (req, socket, head) => {
     socket.destroy();
     return;
   }
-  if (onPublicAddress(req) || (p !== '/ws' && p !== '/ws/listen') || !authOk(req)) {
+  if (onPublicAddress(req) || (p !== '/ws' && p !== '/ws/listen' && p !== '/ws/talk') || !authOk(req)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
     return;
@@ -1654,8 +1679,21 @@ server.on('upgrade', (req, socket, head) => {
     }
     return listenWss.handleUpgrade(req, socket, head, (ws) => listeners.get(want).addClient(ws));
   }
+  if (p === '/ws/talk') {
+    // Transmitting: only with a dashboard login (authOk above then means a real login) and Talk on.
+    const want = new URLSearchParams(req.url.split('?')[1] || '').get('node') || cfg.localNode;
+    const refuse = !authEnabled ? '403 Forbidden' : !prefs().talk.enabled ? '403 Forbidden' : !nodes.isLocal(want) ? '404 Not Found' : '';
+    if (refuse) {
+      socket.write(`HTTP/1.1 ${refuse}\r\n\r\n`);
+      socket.destroy();
+      return;
+    }
+    return listenWss.handleUpgrade(req, socket, head, (ws) => listeners.get(want).addTalker(ws, cfg.web.user || ''));
+  }
   wss.handleUpgrade(req, socket, head, (ws) => wss.emit('connection', ws, req));
-});
+}
+server.on('upgrade', onUpgrade);
+appHttps?.on('upgrade', onUpgrade);
 
 let favStats = {};
 

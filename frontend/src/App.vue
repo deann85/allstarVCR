@@ -6,6 +6,9 @@ import Toasts from './components/Toasts.vue';
 import BridgeGuard from './components/BridgeGuard.vue';
 import UpdatesStatus from './components/UpdatesStatus.vue';
 import HeaderListen from './components/HeaderListen.vue';
+import HeaderTalk from './components/HeaderTalk.vue';
+import TalkPad from './components/TalkPad.vue';
+import { talk } from './lib/talk';
 
 const links = [
   { to: '/', label: 'Dashboard' },
@@ -45,6 +48,7 @@ const reload = () => window.location.reload();
         </nav>
         <div class="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
           <HeaderListen />
+          <HeaderTalk v-if="live.config?.talk" />
           <UpdatesStatus variant="chip" />
           <span v-if="live.config?.amiMock" class="badge bg-violet-500/20 text-violet-300" title="AMI_MOCK=true: commands are simulated">Simulated AMI</span>
           <button class="btn btn-ghost btn-xs font-mono" title="Toggle 12/24-hour time" @click="prefs.h24 = !prefs.h24">
@@ -77,6 +81,8 @@ const reload = () => window.location.reload();
       <div class="mt-1"><UpdatesStatus variant="footer" /></div>
     </footer>
     <Toasts />
+    <TalkPad />
+    <div v-if="talk.armed" class="h-40" aria-hidden="true"></div>
     <BridgeGuard />
   </div>
 </template>

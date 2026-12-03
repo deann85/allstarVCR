@@ -40,6 +40,17 @@ const RECOMMENDED = {
     // The shared listening call to the node hangs up this long after the last listener stops.
     idleHangupSec: 10,
   },
+  talk: {
+    // Talk from a browser's microphone (needs a dashboard login, and https for the microphone).
+    enabled: true,
+    // A transmission from the browser is cut off after this long (time-out timer).
+    maxSeconds: 180,
+  },
+  dashboard: {
+    // Serve the dashboard over https with the node's own (self-signed) certificate: browsers then
+    // allow the microphone. Each device warns once about the certificate. Off: plain http.
+    https: false,
+  },
   announce: {
     // A scheduled announcement plays once the channel (receiver, transmitter and every link) has
     // been quiet this long, so it never cuts into a conversation...
@@ -62,6 +73,9 @@ const LIMITS = {
   },
   listen: {
     idleHangupSec: [0, 300],
+  },
+  talk: {
+    maxSeconds: [30, 600],
   },
   announce: {
     quietSec: [1, 30],

@@ -384,10 +384,18 @@ export function stopListening() {
   proc = null;
 }
 
+/** Talk: silence the node audio here while this browser transmits (no feedback, no echo). */
+let ducked = false;
+export function duck(on) {
+  ducked = Boolean(on);
+  if (gain) gain.gain.value = ducked ? 0 : listen.volume;
+  if (el) el.muted = ducked || (listen.state !== 'live' && el.muted);
+}
+
 export function setVolume(v) {
   listen.volume = Math.min(Math.max(Number(v) || 0, 0), MAX_VOLUME);
   localStorage.setItem('listenVolume2', String(listen.volume));
-  if (gain) gain.gain.value = listen.volume;
+  if (gain) gain.gain.value = ducked ? 0 : listen.volume;
   if (el && listen.on && listen.stream) {
     el.volume = Math.min(1, listen.volume / elGain);
     // Louder than this stream's boost allows: ask for a new stream with more (once the slider settles).

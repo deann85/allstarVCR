@@ -13,6 +13,12 @@
  *  4. In-process consumers ("taps", e.g. live streaming to Broadcastify or YouTube, see streamer.js)
  *     get the same frames and keep the call up just like a browser does.
  *
+ * Talk (transmit from a browser's microphone) uses the same call: phone mode keys the node when the
+ * call sends DTMF *99 (app_rpt's phone function 99 = cop,6, "PTT, phone mode only", in ASL3's default
+ * rpt.conf) and unkeys on #. The DTMF is queued into the Rpt side of the call over AMI (PlayDTMF,
+ * Receive), and while keyed the call's audio back to Asterisk is the talker's microphone instead of
+ * silence. One talker at a time per node, with a time-out timer; any disconnect unkeys.
+ *
  * AudioSocket framing: 1 byte kind, 2 bytes payload length (big-endian), payload.
  *   0x00 hangup, 0x01 UUID (16 bytes), 0x10 audio (slin16 8 kHz), 0xff error.
  */
@@ -33,6 +39,7 @@ const LINK_PREFIX = '099';
 const callDigits = () => `${Date.now() % 1e9}${Math.floor(Math.random() * 90 + 10)}`;
 const KIND = { HANGUP: 0x00, UUID: 0x01, AUDIO: 0x10, ERROR: 0xff };
 const SAMPLE_RATE = 8000;
+const TX_CUSHION = SAMPLE_RATE * 2 * 0.12; // 120 ms of microphone audio before sending starts
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 /** Incremental AudioSocket frame parser: push() chunks, get { kind, payload } frames back. */
@@ -92,6 +99,13 @@ class LiveListener extends EventEmitter {
     this.idleTimer = null;
     this.retryTimer = null;
     this.server = null;
+    // Talk
+    this.talkers = new Set(); // browsers with Talk armed (they keep the call up, like listeners)
+    this.talker = null; // the one transmitting now
+    this.tx = { chunks: [], bytes: 0, priming: true, releasing: false, since: 0, keyed: false };
+    this.totTimer = null;
+    this.maxTalkSec = () => (this.settings ? this.settings().talk.maxSeconds : 180);
+    this.statusOf = () => null; // set by the server: node status (txKeyed), to see whether keying worked
   }
 
   /** Starts the local AudioSocket server (127.0.0.1 only). */
@@ -103,6 +117,7 @@ class LiveListener extends EventEmitter {
   }
 
   close() {
+    if (this.talker) this._unkey('shutting down');
     clearTimeout(this.idleTimer);
     clearTimeout(this.retryTimer);
     this.server?.close();
@@ -119,7 +134,7 @@ class LiveListener extends EventEmitter {
 
   /** Browsers plus taps: while anything wants audio, the call stays up (and is retried if it drops). */
   get wanted() {
-    return this.clients.size + this.taps.size;
+    return this.clients.size + this.taps.size + this.talkers.size;
   }
 
   // ------------------------------------------------------------ taps (in-process consumers)
@@ -171,6 +186,179 @@ class LiveListener extends EventEmitter {
     this.error = error;
     if (error) console.warn(`[listen] ${error}`);
     this._broadcastInfo();
+    this._broadcastTalk();
+  }
+
+  // ------------------------------------------------------------ talk (browser microphone)
+
+  get talkInfo() {
+    return {
+      node: this.node,
+      state: this.state, // the call: idle | starting | live | error
+      keyed: Boolean(this.talker),
+      since: this.talker ? this.tx.since : null,
+      maxSeconds: this.maxTalkSec(),
+      talkers: this.talkers.size,
+    };
+  }
+  _sendTalk(ws, extra = {}) {
+    if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'talk', data: { ...this.talkInfo, mine: this.talker === ws, ...extra } }));
+  }
+  _broadcastTalk(extra = {}) {
+    for (const ws of this.talkers) this._sendTalk(ws, extra);
+  }
+
+  /** ws: a WebSocket from /ws/talk. Binary messages = microphone audio (slin16 8 kHz); JSON {type:'ptt', on}. */
+  addTalker(ws, who = '') {
+    this.talkers.add(ws);
+    ws.who = who;
+    clearTimeout(this.idleTimer);
+    if (this.state === 'idle' || this.state === 'error') this._start();
+    ws.on('message', (data, isBinary) => {
+      if (isBinary) return this._micAudio(ws, data);
+      let m = null;
+      try {
+        m = JSON.parse(String(data));
+      } catch {
+        return;
+      }
+      if (m?.type === 'ptt') (m.on ? this.pttOn(ws) : this.pttOff(ws, 'released'));
+    });
+    const gone = () => {
+      if (!this.talkers.delete(ws)) return;
+      if (this.talker === ws) this.pttOff(ws, 'disconnected', true);
+      this._broadcastTalk();
+      if (!this.wanted) {
+        clearTimeout(this.idleTimer);
+        this.idleTimer = setTimeout(() => this._stop('no listeners'), this.idleHangupMs);
+      }
+    };
+    ws.on('close', gone);
+    ws.on('error', gone);
+    this._broadcastTalk();
+  }
+
+  async pttOn(ws) {
+    if (this.talker === ws) return;
+    if (this.settings && !this.settings().talk.enabled) return this._sendTalk(ws, { error: 'Talk is turned off in Settings.' });
+    if (this.talker) return this._sendTalk(ws, { error: 'Someone else is talking from the dashboard right now.' });
+    if (this.state !== 'live' || !this.sock) return this._sendTalk(ws, { error: 'Not connected to the node yet. Try again in a moment.' });
+    this.talker = ws;
+    this.tx = { chunks: [], bytes: 0, priming: true, releasing: false, since: Date.now(), keyed: false };
+    clearTimeout(this.totTimer);
+    this.totTimer = setTimeout(() => this.pttOff(ws, 'timeout', true), this.maxTalkSec() * 1000);
+    console.log(`[talk] node ${this.node} keyed from the browser${ws.who ? ` (${ws.who})` : ''}`);
+    this._broadcastTalk();
+    try {
+      await this._dtmf('*99');
+      this.tx.keyed = true;
+    } catch (e) {
+      this.pttOff(ws, 'error', true);
+      return this._sendTalk(ws, { error: `Could not key the node: ${e.message}` });
+    }
+    // Did the node key up? (app_rpt reports its transmitter state.) Only a hint: a node without a radio may not.
+    setTimeout(() => {
+      if (this.talker !== ws || this.mock) return;
+      const st = this.statusOf(this.node);
+      if (st && st.txKeyed === false) {
+        this._sendTalk(ws, { warning: "The node doesn't show as transmitting. Its rpt.conf may be missing \"99 = cop,6\" (phone-mode PTT) in its phone functions." });
+      }
+    }, 2500);
+  }
+
+  /** Stops talking. Audio still queued is sent first unless `now`. */
+  pttOff(ws, reason = 'released', now = false) {
+    if (this.talker !== ws) return;
+    clearTimeout(this.totTimer);
+    if (now || !this.tx.bytes) return this._unkey(reason);
+    this.tx.releasing = reason;
+    // Never wait long for the queue to drain.
+    setTimeout(() => this.talker === ws && this.tx.releasing && this._unkey(reason), 1500);
+  }
+
+  _unkey(reason) {
+    const ws = this.talker;
+    if (!ws) return;
+    const keyed = this.tx.keyed;
+    const heard = ((this.tx.got || 0) / (SAMPLE_RATE * 2)).toFixed(1);
+    this.talker = null;
+    this.tx = { chunks: [], bytes: 0, priming: true, releasing: false, since: 0, keyed: false };
+    clearTimeout(this.totTimer);
+    console.log(`[talk] node ${this.node} unkeyed (${reason}; ${heard} s of microphone audio)`);
+    if (keyed || !this.mock) this._dtmf('#').catch((e) => console.warn(`[talk] unkey: ${e.message}`));
+    const msg = reason === 'timeout' ? { error: `Transmit time limit reached (${this.maxTalkSec()} s). Release and press again to keep talking.` } : {};
+    this._broadcastTalk();
+    if (msg.error) this._sendTalk(ws, msg);
+  }
+
+  /** Queues microphone audio from the talker (anything else is ignored). Keeps at most ~1 s. */
+  _micAudio(ws, data) {
+    if (this.talker !== ws || this.tx.releasing) return;
+    const b = Buffer.isBuffer(data) ? data : Buffer.from(data);
+    if (!b.length || b.length % 2) return;
+    this.tx.chunks.push(b);
+    this.tx.bytes += b.length;
+    this.tx.got = (this.tx.got || 0) + b.length;
+    while (this.tx.bytes > SAMPLE_RATE * 2 && this.tx.chunks.length > 1) this.tx.bytes -= this.tx.chunks.shift().length;
+  }
+
+  /** The next `len` bytes of microphone audio for Asterisk, or silence. */
+  _txFrame(len) {
+    const t = this.tx;
+    if (!this.talker || !t.keyed) return Buffer.alloc(len);
+    // A short cushion first (browser chunks arrive in bursts), then steady 20 ms frames.
+    if (t.priming) {
+      if (t.bytes < TX_CUSHION && !t.releasing) return Buffer.alloc(len);
+      t.priming = false;
+    }
+    if (t.bytes < len) {
+      if (t.releasing) {
+        const reason = t.releasing;
+        setImmediate(() => this._unkey(reason));
+      } else t.priming = true; // ran dry: wait for a fresh cushion
+      const out = Buffer.alloc(len);
+      let o = 0;
+      while (t.chunks.length) o += t.chunks.shift().copy(out, o);
+      t.bytes = 0;
+      return out;
+    }
+    const out = Buffer.alloc(len);
+    let o = 0;
+    while (o < len) {
+      const c = t.chunks[0];
+      const n = Math.min(c.length, len - o);
+      c.copy(out, o, 0, n);
+      o += n;
+      if (n === c.length) t.chunks.shift();
+      else t.chunks[0] = c.subarray(n);
+    }
+    t.bytes -= len;
+    return out;
+  }
+
+  /** Sends DTMF digits into the Rpt side of our call (as if the "phone" pressed them). */
+  async _dtmf(digits) {
+    if (this.mock) return;
+    if (!this.callId) throw new Error('no call');
+    const out = await this.ami.command('core show channels concise');
+    const mine = String(out)
+      .split('\n')
+      .map((l) => l.trim().split('!'))
+      .filter((c) => c[0]?.startsWith(`Local/L${this.callId}@${CONTEXT}-`));
+    const rpt = mine.find((c) => /^rpt$/i.test(c[5] || ''));
+    const audio = mine.find((c) => /^audiosocket$/i.test(c[5] || ''));
+    if (!rpt && !audio) throw new Error('the call to the node is not up');
+    for (const d of digits) {
+      // Preferred: queue the digit as received on the Rpt leg. Fallback: send it out of the AudioSocket
+      // leg, which the Local channel hands to the Rpt leg.
+      let r = rpt ? await this.ami.send({ Action: 'PlayDTMF', Channel: rpt[0], Digit: d, Duration: '100', Receive: 'true' }) : null;
+      if (!r || !/success/i.test(r.headers.Response || '')) {
+        if (!audio) throw new Error(r?.headers?.Message || 'PlayDTMF failed');
+        r = await this.ami.send({ Action: 'PlayDTMF', Channel: audio[0], Digit: d, Duration: '100' });
+        if (!/success/i.test(r.headers.Response || '')) throw new Error(r.headers.Message || 'PlayDTMF failed');
+      }
+      await sleep(120);
+    }
   }
 
   // ------------------------------------------------------------ Asterisk call
@@ -278,9 +466,9 @@ class LiveListener extends EventEmitter {
           continue;
         }
         if (f.kind === KIND.AUDIO) {
-          // Answer each frame with the same length of silence: keeps the call's two directions in step.
-          // Phone mode ignores this audio unless keyed by DTMF, which we never send.
-          s.write(frame(KIND.AUDIO, Buffer.alloc(f.payload.length)));
+          // Answer each frame with the same length of audio: keeps the call's two directions in step.
+          // Silence, unless someone is talking from the browser (phone mode only passes it on while keyed).
+          s.write(frame(KIND.AUDIO, this._txFrame(f.payload.length)));
           for (const ws of this.clients) {
             if (ws.readyState === 1 && ws.bufferedAmount < 64 * 1024) ws.send(f.payload, { binary: true });
           }
@@ -300,6 +488,7 @@ class LiveListener extends EventEmitter {
     s.on('close', () => {
       if (this.sock !== s) return;
       this.sock = null;
+      if (this.talker) this._unkey('call dropped');
       if (this.wanted) {
         // Asterisk restarted or the call dropped while people were listening: reconnect.
         this.callId = null;
@@ -317,8 +506,8 @@ class LiveListener extends EventEmitter {
  * uses LISTEN_AUDIO_PORT; each other node the next free port above it (all on 127.0.0.1).
  */
 class ListenerPool {
-  constructor({ ami, cfg, settings = null }) {
-    Object.assign(this, { ami, cfg, settings });
+  constructor({ ami, cfg, settings = null, statusOf = null }) {
+    Object.assign(this, { ami, cfg, settings, statusOf });
     this.byNode = new Map();
     this.nextPort = cfg.listen.port + 1;
   }
@@ -329,6 +518,7 @@ class ListenerPool {
     if (!l) {
       const port = node === String(this.cfg.localNode) ? this.cfg.listen.port : this.nextPort++;
       l = new LiveListener({ ami: this.ami, cfg: this.cfg, settings: this.settings, node, port }).listen();
+      if (this.statusOf) l.statusOf = this.statusOf;
       this.byNode.set(node, l);
     }
     return l;

@@ -493,6 +493,24 @@ Then:
 This needs the root helper `allstarvcr-node.path` → `bin/node-manage.sh`, which `install.sh` sets up on ASL3 systems.
 Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_NODES=612345`.
 
+### Talk from a computer or phone (beta)
+
+**🎙 Talk** in the top bar transmits on the node from the browser's microphone. Arm it once (the
+browser asks for the microphone), then push to talk: hold the **space bar** on a computer, or hold the
+big **TX** button on screen (phones: "Tap on / tap off" is an option). Releasing, switching tabs or
+losing the connection unkeys at once. One person talks at a time; a time-out timer (Settings → Talk,
+3 minutes by default) cuts long transmissions. Listen is muted in that browser while it transmits.
+
+- It needs a dashboard login (`DASHBOARD_ADMIN_USER` / `DASHBOARD_ADMIN_PASSWORD`), because it keys your transmitter.
+- Browsers only allow the microphone over **https**. Turn on **Settings → Secure address (https) → Use https**:
+  the dashboard then uses the node's own certificate (made once with openssl in `DATA_DIR/tls`), each device
+  warns once ("not private": Advanced → Proceed), and `http://` addresses are sent to `https://`. Programs on
+  the node itself (localhost) keep plain http. Nodes with a Node Builder certificate already use https.
+- How it keys: the Listen call's phone-mode link gets DTMF `*99` to key and `#` to unkey (AMI `PlayDTMF`),
+  which uses `99 = cop,6` (phone-mode PTT) in ASL3's default `rpt.conf` phone functions. If your
+  `rpt.conf` has no such line, Talk says the node didn't key.
+- Expect about half a second to a second of delay. You are the control operator: identify as usual.
+
 ### Live streaming (Broadcastify, YouTube, Facebook, Twitch, Icecast, any RTMP server)
 
 **Settings → Streaming** sends a node's audio live to the internet. Add a stream, pick where it goes,
