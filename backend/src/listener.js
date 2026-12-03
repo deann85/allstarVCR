@@ -17,7 +17,8 @@
  * call sends DTMF *99 (app_rpt's phone function 99 = cop,6, "PTT, phone mode only", in ASL3's default
  * rpt.conf) and unkeys on #. The DTMF is queued into the Rpt side of the call over AMI (PlayDTMF,
  * Receive), and while keyed the call's audio back to Asterisk is the talker's microphone instead of
- * silence. One talker at a time per node, with a time-out timer; any disconnect unkeys.
+ * silence. Before keying, rpt.conf is read over AMI (GetConfig) to find the node's phone_functions
+ * stanza and its cop,6 digits, so a node that isn't set up for it gets a clear message instead. One talker at a time per node, with a time-out timer; any disconnect unkeys.
  *
  * AudioSocket framing: 1 byte kind, 2 bytes payload length (big-endian), payload.
  *   0x00 hangup, 0x01 UUID (16 bytes), 0x10 audio (slin16 8 kHz), 0xff error.
@@ -41,6 +42,57 @@ const KIND = { HANGUP: 0x00, UUID: 0x01, AUDIO: 0x10, ERROR: 0xff };
 const SAMPLE_RATE = 8000;
 const TX_CUSHION = SAMPLE_RATE * 2 * 0.12; // 120 ms of microphone audio before sending starts
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+/**
+ * Reads the raw lines of an AMI GetConfig (rpt.conf) answer into { stanza: { key: value } }.
+ * Asterisk includes variables a stanza inherits from its template, so `[12345](node-main)` has them.
+ */
+function parseGetConfig(lines) {
+  const cats = new Map(); // index -> name
+  const out = {};
+  for (const l of lines || []) {
+    let m = /^Category-(\d+):\s*(.*)$/.exec(l);
+    if (m) {
+      cats.set(m[1], m[2].trim());
+      out[m[2].trim()] ||= {};
+      continue;
+    }
+    m = /^Line-(\d+)-\d+:\s*([^=]*)=(.*)$/.exec(l);
+    if (m && cats.has(m[1])) out[cats.get(m[1])][m[2].trim()] = m[3].trim();
+  }
+  return out;
+}
+
+/**
+ * How the node's rpt.conf lets a phone-mode call key the transmitter (app_rpt's cop,6):
+ *  { digits: '99' }                        set up; the call keys with *<digits>
+ *  { problem: '...', fix: '...' }          not set up: keying from the dashboard can't work
+ *  null                                    the node's stanza wasn't found: unknown
+ * app_rpt looks the digits up in the stanza named by the node's phone_functions; with no
+ * phone_functions at all, phone-mode DTMF does nothing.
+ */
+function phonePtt(conf, node) {
+  const st = conf[node];
+  if (!st) return null; // not found (unusual layout): don't guess
+  const name = st.phone_functions;
+  if (!name) {
+    const fn = st.functions || 'functions';
+    return {
+      problem: `Node ${node} has no "phone_functions" setting in rpt.conf, so it ignores keying from phone-mode calls (the dashboard's Talk is one).`,
+      fix: `Add "phone_functions = ${fn}" under [${node}] in /etc/asterisk/rpt.conf${conf[fn] && !Object.values(conf[fn]).some(isPtt) ? ` and "99 = cop,6" under [${fn}]` : ''}, then run: sudo asterisk -rx "rpt reload"`,
+    };
+  }
+  const fns = conf[name];
+  if (!fns) return { problem: `Node ${node}'s phone_functions points to [${name}], which isn't in rpt.conf.`, fix: `Add a [${name}] stanza with "99 = cop,6", or set phone_functions to an existing functions stanza, then run: sudo asterisk -rx "rpt reload"` };
+  if (isPtt(fns['99'])) return { digits: '99' };
+  const other = Object.keys(fns).find((k) => /^[0-9A-D]+$/.test(k) && isPtt(fns[k]));
+  if (other) return { digits: other };
+  return {
+    problem: `Node ${node}'s phone functions ([${name}] in rpt.conf) have no PTT command (cop,6), so the node can't be keyed from a phone-mode call (the dashboard's Talk is one).`,
+    fix: `Add "99 = cop,6" under [${name}] in /etc/asterisk/rpt.conf, then run: sudo asterisk -rx "rpt reload"`,
+  };
+}
+const isPtt = (v) => /^cop\s*,\s*6\b/.test(String(v || ''));
 
 /** Incremental AudioSocket frame parser: push() chunks, get { kind, payload } frames back. */
 class FrameParser {
@@ -251,21 +303,46 @@ class LiveListener extends EventEmitter {
     this.reportTimer = setInterval(() => this._reportTx(), 500);
     console.log(`[talk] node ${this.node} keyed from the browser${ws.who ? ` (${ws.who})` : ''}`);
     this._broadcastTalk();
+    // Is the node set up to be keyed by a phone-mode call? (Read from rpt.conf; null if it can't be.)
+    const ptt = await this._phonePtt();
+    if (this.talker !== ws) return;
+    if (ptt?.problem) {
+      console.warn(`[talk] node ${this.node}: ${ptt.problem}`);
+      this.pttOff(ws, 'error', true);
+      return this._sendTalk(ws, { error: `${ptt.problem} ${ptt.fix}`.trim() });
+    }
     try {
-      await this._dtmf('*99');
+      await this._dtmf(`*${ptt?.digits || '99'}`);
       this.tx.keyed = true;
     } catch (e) {
       this.pttOff(ws, 'error', true);
       return this._sendTalk(ws, { error: `Could not key the node: ${e.message}` });
     }
-    // Did the node key up? (app_rpt reports its transmitter state.) Only a hint: a node without a radio may not.
+    if (ptt) return; // rpt.conf is right; the transmitter state isn't a reliable check (hubs and radioless nodes)
+    // rpt.conf couldn't be read: a hint only, from the transmitter state app_rpt reports.
     setTimeout(() => {
       if (this.talker !== ws || this.mock) return;
       const st = this.statusOf(this.node);
       if (st && st.txKeyed === false) {
-        this._sendTalk(ws, { warning: "The node doesn't show as transmitting. Its rpt.conf may be missing \"99 = cop,6\" (phone-mode PTT) in its phone functions." });
+        this._sendTalk(ws, { warning: "The node doesn't show as transmitting. If nothing goes out, check that rpt.conf has \"phone_functions = functions\" under the node and \"99 = cop,6\" under [functions]." });
       }
     }, 2500);
+  }
+
+  /** phonePtt() for this node from rpt.conf (AMI GetConfig); null if unknown. A good answer is remembered for a minute (a problem isn't, so a fix shows at once). */
+  async _phonePtt() {
+    if (this.mock) return null;
+    if (this.pttConf && Date.now() - this.pttConf.at < 60000) return this.pttConf.r;
+    let r = null;
+    try {
+      const res = await this.ami.send({ Action: 'GetConfig', Filename: 'rpt.conf' });
+      if (/success/i.test(res.headers?.Response || '')) r = phonePtt(parseGetConfig(res.lines), String(this.node));
+      else console.warn(`[talk] GetConfig rpt.conf: ${res.headers?.Message || 'failed'}`);
+    } catch (e) {
+      console.warn(`[talk] GetConfig rpt.conf: ${e.message}`);
+    }
+    this.pttConf = r && !r.problem ? { at: Date.now(), r } : null;
+    return r;
   }
 
   /** Stops talking. Audio still queued is sent first unless `now`. */
@@ -619,4 +696,4 @@ function fakeAsterisk(host, port, uuid) {
   return s;
 }
 
-module.exports = { LiveListener, ListenerPool, FrameParser, frame, uuidFromBytes, fakeAsterisk, KIND, CONTEXT, SAMPLE_RATE, callDigits };
+module.exports = { LiveListener, ListenerPool, FrameParser, frame, uuidFromBytes, fakeAsterisk, KIND, CONTEXT, SAMPLE_RATE, callDigits, parseGetConfig, phonePtt };

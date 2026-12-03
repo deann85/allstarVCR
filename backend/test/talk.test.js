@@ -30,6 +30,7 @@ function liveListener({ settings } = {}) {
       return '';
     },
     send: async (a) => {
+      if (a.Action === 'GetConfig') return { headers: { Response: 'Success' }, lines: ['Category-000000: 123456', 'Line-000000-000000: phone_functions=functions', 'Category-000001: functions', 'Line-000001-000000: 99=cop,6'] };
       actions.push(a);
       return { headers: { Response: 'Success' } };
     },
@@ -129,4 +130,51 @@ test('PlayDTMF unknown (ASL3 does not load app_senddtmf): the module is loaded, 
     ['ModuleLoadapp_senddtmf.so', 'PlayDTMF*', 'PlayDTMF9', 'PlayDTMF9']
   );
   l.close();
+});
+
+// --- rpt.conf check (phone_functions / cop,6)
+const { parseGetConfig, phonePtt } = require('../src/listener');
+const getConfig = (cats) => {
+  const lines = ['Response: Success'];
+  cats.forEach(([name, vars], i) => {
+    const c = String(i).padStart(6, '0');
+    lines.push(`Category-${c}: ${name}`);
+    Object.entries(vars).forEach(([k, v], j) => lines.push(`Line-${c}-${String(j).padStart(6, '0')}: ${k}=${v}`));
+  });
+  return lines;
+};
+
+test('rpt.conf: default ASL3 layout keys with *99', () => {
+  const conf = parseGetConfig(getConfig([['general', {}], ['123456', { functions: 'functions', phone_functions: 'functions' }], ['functions', { 1: 'ilink,1', 99: 'cop,6' }]]));
+  assert.deepStrictEqual(phonePtt(conf, '123456'), { digits: '99' });
+});
+
+test('rpt.conf: missing phone_functions is reported with the fix', () => {
+  const conf = parseGetConfig(getConfig([['123456', { functions: 'functions' }], ['functions', { 1: 'ilink,1' }]]));
+  const r = phonePtt(conf, '123456');
+  assert.match(r.problem, /phone_functions/);
+  assert.match(r.fix, /phone_functions = functions/);
+  assert.match(r.fix, /99 = cop,6/);
+});
+
+test('rpt.conf: missing cop,6 is reported; cop,6 on other digits is used', () => {
+  const base = [['123456', { phone_functions: 'pfn' }]];
+  assert.match(phonePtt(parseGetConfig(getConfig([...base, ['pfn', { 1: 'ilink,1' }]])), '123456').fix, /"99 = cop,6" under \[pfn\]/);
+  assert.deepStrictEqual(phonePtt(parseGetConfig(getConfig([...base, ['pfn', { 77: 'cop,6' }]])), '123456'), { digits: '77' });
+  assert.match(phonePtt(parseGetConfig(getConfig(base)), '123456').problem, /isn't in rpt.conf/);
+});
+
+test('rpt.conf problem: Talk refuses to key and says why', async () => {
+  const { l, actions } = liveListener();
+  l.ami.send = async (a) => {
+    actions.push(a);
+    if (a.Action === 'GetConfig') return { headers: { Response: 'Success' }, lines: getConfig([['123456', {}]]) };
+    return { headers: { Response: 'Success' } };
+  };
+  const ws = fakeWs();
+  l.addTalker(ws, 'me');
+  await l.pttOn(ws);
+  assert.ok(!actions.some((a) => a.Action === 'PlayDTMF' && a.Digit === '*'));
+  assert.ok(ws.sent.some((m) => /phone_functions/.test(m.data?.error || '')));
+  assert.strictEqual(l.talker, null);
 });
