@@ -31,6 +31,7 @@ const { Scheduler } = require('./src/scheduler');
 const qso1 = require('./src/qso1');
 const { Recorder } = require('./src/recorder');
 const usb = require('./src/usb');
+const { Backups, takeRestoreResult } = require('./src/backup');
 const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
@@ -99,6 +100,8 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
   if (dirty) store.save();
 }
 favs.normalize(store.data);
+// Just restored from a backup (bin/node-manage.sh restore): record it, keep the recordings list right.
+takeRestoreResult(cfg, store);
 
 const ami = cfg.ami.mock ? new MockAMI(cfg) : new AMIClient(cfg.ami);
 const nodedb = new NodeDB(cfg);
@@ -157,6 +160,7 @@ const nodeManager = new NodeManager({
       setRecordingLocation(usbLast.uuid);
     }
     if (usbLast?.action?.startsWith('usb-')) broadcast('changed', 'recordings');
+    if (usbLast?.action === 'backup' || usbLast?.action === 'restore' || nodeManager?.info?.busy) broadcast('changed', 'backups');
     // Cron jobs moved into the scheduler, or put back.
     const last = nodeManager?.saved?.lastResult;
     try {
@@ -172,6 +176,8 @@ const nodeManager = new NodeManager({
     scheduler.apply();
   },
 });
+// Backup and restore (backup.js; the root helper makes and restores the files).
+const backups = new Backups({ cfg, store, nodeManager, recorder });
 // ------------------------------------------------------------------ automatic links
 // Links the dashboard made on its own (Net Guide Play, "Record now") rather than the operator or a
 // schedule: { "local>target": { local, target, holds: Set<holdId>, at } }. Such a link is dropped
@@ -1328,6 +1334,39 @@ api.post('/usb/eject', wrap((req) => {
   nodeManager.usbEject(uuid);
   return { ok: true };
 }));
+// --- backup and restore (backup.js). Backups hold the node's passwords: they're only ever read or
+// written here, behind the dashboard's login like everything else.
+api.get('/backups', wrap(async () => ({ ...backups.info(), ...(await backups.list()) })));
+api.put('/backups/settings', wrap((req) => backups.setSettings(req.body || {})));
+api.post('/backups/now', wrap((req) => {
+  backups.backupNow(String(req.body?.dest || ''));
+  broadcast('changed', 'backups');
+  return backups.info();
+}));
+api.post('/backups/restore', wrap((req) => {
+  if (req.body?.confirm !== true) throw new HttpError(400, 'Confirm the restore first');
+  if (recorder.list.some((r) => r.status === 'recording')) throw new HttpError(409, 'A recording is in progress. Stop it first (a restore restarts the node).');
+  backups.restore(String(req.body?.id || ''));
+  console.warn('[backup] restore requested from the dashboard');
+  broadcast('changed', 'backups');
+  return backups.info();
+}));
+api.post('/backups/upload', wrap(async (req) => {
+  const r = await backups.upload(req, decodeURIComponent(String(req.get('X-File-Name') || '')).slice(0, 200));
+  broadcast('changed', 'backups');
+  return r;
+}));
+api.get('/backups/:id/download', wrap((req, res) => {
+  const f = backups.file(req.params.id);
+  res.set('Cache-Control', 'no-store');
+  res.download(f, path.basename(f));
+}));
+api.delete('/backups/:id', wrap((req) => {
+  const r = backups.remove(req.params.id);
+  broadcast('changed', 'backups');
+  return r;
+}));
+
 // Move recordings between the node and the USB drive: ids, a folder, or all.
 api.post('/recordings/move', wrap((req) => {
   let to = req.body.to === 'node' ? 'node' : null;
@@ -1790,6 +1829,7 @@ ami.start();
 control.start();
 listeners.listen();
 nodeManager.start();
+backups.start();
 streamer.start().catch((e) => console.warn('[stream] start:', e.message));
 releases.start();
 // A new install may have moved the node's cron jobs into the scheduler (install.sh).

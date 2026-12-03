@@ -25,7 +25,8 @@
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
 # Testing overrides: PREFIX, NODE_SETUP, CONFIG_DIR, NO_RESTART=1 (skip systemctl), SA818_BIN,
-# SA818_TEST_PORT=1 (accept a serial port that isn't there).
+# SA818_TEST_PORT=1 (accept a serial port that isn't there), USB_TEST=1 (backups: a folder
+# under USB_ROOT counts as a connected drive).
 set -uo pipefail
 
 PREFIX=${PREFIX:-/opt/allstarvcr}
@@ -49,6 +50,7 @@ mapfile -t f < <("$NODE_BIN" -e '
   for (const k of ["id", "action", "number", "password", "sameAs", "config64", "mode", "code"]) console.log(String(r[k] ?? "").replace(/[\r\n]/g, ""));
   console.log(JSON.stringify(r.radio ?? null));
   console.log(String(r.uuid ?? "").replace(/[\r\n]/g, ""));
+  for (const k of ["dest", "file", "reason", "keep"]) console.log(String(r[k] ?? "").replace(/[\r\n]/g, ""));
 ' "$req")
 id=${f[0]:-}
 action=${f[1]:-}
@@ -60,6 +62,10 @@ mode=${f[6]:-}
 code=${f[7]:-}
 radio=${f[8]:-null}
 uuid=${f[9]:-}
+dest=${f[10]:-}
+file=${f[11]:-}
+reason=${f[12]:-}
+keep=${f[13]:-}
 unset req f
 
 # result <ok:true|false> <message>
@@ -77,7 +83,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -262,6 +268,178 @@ if [[ "$action" == usb-mount || "$action" == usb-eject ]]; then
     systemctl daemon-reload 2>/dev/null || true
   fi
   result true "The USB drive is ready."
+  exit 0
+fi
+
+# ---------------------------------------------------------------- backup and restore
+# One .tar.gz holds everything needed to bring the node back on a fresh SD card:
+#   manifest.json                 what's inside (for the dashboard's list and the checks below)
+#   etc/asterisk/                 node number, password, radio tuning: all of Asterisk's settings
+#   etc/allmon3/                  (if present)
+#   etc/wireguard/wg44.conf, wg44-firewall.nft   44Net Connect (if set up)
+#   allstarvcr/.env               station, AMI and dashboard login
+#   allstarvcr/data/              settings, favorites, schedules, announcements, folder pictures...
+# Not included: recordings (big, and on the USB drive already if that's where they're kept), downloaded
+# voices, caches. Backups go to <drive>/allstarVCR/Backups/ or, for "download", $PREFIX/data/backups/.
+# They hold the node's passwords, so files in data/backups are readable by the dashboard's user only.
+SERVICE=${SERVICE:-allstarvcr}
+CONFIG_DIR=${CONFIG_DIR:-/etc/asterisk} # node-setup sets the same default later on
+DATA="$PREFIX/data"
+LOCAL_BACKUPS="$DATA/backups"
+# (paths as tar sees them under $PREFIX)
+BACKUP_EXCLUDES=(--anchored
+  --exclude=data/recordings --exclude=data/waveforms --exclude=data/voices --exclude=data/streams
+  --exclude=data/backups --exclude='data/node-request.json*' --exclude=data/node-result.json --exclude='data/update-*'
+  --exclude='data/*.tmp' --exclude='data/*.corrupt-*' --exclude=data/restore-result.json)
+WG_FILES=(wg44.conf wg44-firewall.nft)
+
+# backup_make <file> <reason>: writes the archive (atomically: .part, then renamed).
+backup_make() {
+  local out=$1 why=$2 stage parts=() w
+  stage=$(mktemp -d) || return 1
+  install -d -m 700 "$stage/allstarvcr"
+  [[ -f "$PREFIX/.env" ]] && install -m 600 "$PREFIX/.env" "$stage/allstarvcr/.env"
+  local wg=false
+  [[ -f /etc/wireguard/wg44.conf ]] && wg=true
+  "$NODE_BIN" -e '
+    const [file, rpt, why, version, wg, env] = process.argv.slice(1);
+    const fs = require("fs");
+    let nodes = [], port = "";
+    try { nodes = [...fs.readFileSync(rpt, "utf8").matchAll(/^\[(\d{3,7})\]/gm)].map((m) => m[1]); } catch {}
+    try { port = (/^(?:APP_PORT|PORT)=["\x27]?(\d{2,5})/m.exec(fs.readFileSync(env, "utf8")) || [])[1] || ""; } catch {}
+    fs.writeFileSync(file, JSON.stringify({ format: 1, app: "allstarVCR", version, created: new Date().toISOString(),
+      host: require("os").hostname(), nodes, reason: why, wg44: wg === "true", appPort: port }, null, 2));
+  ' "$stage/manifest.json" "$CONFIG_DIR/rpt.conf" "$why" "$(cd "$PREFIX/app" 2>/dev/null && "$NODE_BIN" -p 'require("./package.json").version' 2>/dev/null)" "$wg" "$PREFIX/.env" || { rm -rf "$stage"; return 1; }
+  parts=(-C "$stage" manifest.json -C "$(dirname "$CONFIG_DIR")" --transform "s,^$(basename "$CONFIG_DIR")\\(/\\|\$\\),etc/asterisk\\1," "$(basename "$CONFIG_DIR")" -C /)
+  [[ -d /etc/allmon3 ]] && parts+=(etc/allmon3)
+  for w in "${WG_FILES[@]}"; do [[ -f "/etc/wireguard/$w" ]] && parts+=("etc/wireguard/$w"); done
+  [[ -f "$stage/allstarvcr/.env" ]] && parts+=(-C "$stage" allstarvcr/.env)
+  [[ -d "$DATA" ]] && parts+=(-C "$PREFIX" "${BACKUP_EXCLUDES[@]}" data)
+  # data/... is stored as allstarvcr/data/... (nothing else starts with "data")
+  if ! tar -czf "$out.part" --transform 's,^data\(/\|$\),allstarvcr/data\1,' "${parts[@]}" 2>"$stage/err"; then
+    log "backup failed: $(tail -n 3 "$stage/err")"
+    rm -f "$out.part"; rm -rf "$stage"; return 1
+  fi
+  rm -rf "$stage"
+  mv -f "$out.part" "$out"
+}
+
+backup_name() { # <reason>
+  local n
+  n=$(grep -o '^\[[0-9]\{3,7\}\]' "$CONFIG_DIR/rpt.conf" 2>/dev/null | tr -d '[]' | head -n 3 | paste -sd+ -)
+  printf 'allstarVCR backup %s %s%s.tar.gz' "${n:-node}" "$(date '+%Y-%m-%d %H%M')" "$([[ $1 == auto ]] && echo ' auto')"
+}
+
+human() { numfmt --to=iec --suffix=B "$1" 2>/dev/null || echo "$1 bytes"; }
+
+if [[ "$action" == backup ]]; then
+  if [[ "$dest" == download ]]; then
+    dir="$LOCAL_BACKUPS"
+    install -d -o "$RUN_USER" -g "$RUN_USER" -m 700 "$dir"
+  elif [[ "$dest" =~ ^usb:([A-Za-z0-9-]{4,40})$ ]]; then
+    mp="${USB_ROOT:-/media/allstarvcr}/${BASH_REMATCH[1]}"
+    [[ "${USB_TEST:-}" == 1 ]] || mountpoint -q "$mp" || fail "The USB drive isn't connected."
+    dir="$mp/allstarVCR/Backups"
+    mkdir -p "$dir" || fail "Can't make the Backups folder on the drive."
+    chown "$RUN_USER:$RUN_USER" "$mp/allstarVCR" "$dir" 2>/dev/null || true
+  else
+    fail "Where should the backup go?"
+  fi
+  [[ "$reason" == auto ]] || reason=manual
+  name=$(backup_name "$reason")
+  backup_make "$dir/$name" "$reason" || fail "The backup could not be written (is the drive full?)."
+  chown "$RUN_USER:$RUN_USER" "$dir/$name" 2>/dev/null || true
+  chmod 600 "$dir/$name" 2>/dev/null || true
+  size=$(stat -c %s "$dir/$name")
+  # Automatic backups: keep the newest <keep> (backups made by hand are never removed).
+  pruned=0
+  if [[ "$reason" == auto && "$keep" =~ ^[0-9]+$ && "$keep" -ge 1 ]]; then
+    while IFS= read -r old; do rm -f -- "$old" && pruned=$((pruned + 1)); done < <(ls -1t "$dir"/allstarVCR\ backup\ *\ auto.tar.gz 2>/dev/null | tail -n +"$((keep + 1))")
+  fi
+  sync
+  result true "Backup saved: $name ($(human "$size"))${pruned:+$([[ $pruned -gt 0 ]] && echo ", $pruned older automatic backup(s) removed")}"
+  exit 0
+fi
+
+if [[ "$action" == restore ]]; then
+  src=$(realpath -e -- "$file" 2>/dev/null) || fail "That backup file isn't there any more."
+  case "$src" in
+    "$LOCAL_BACKUPS"/*.tar.gz | "${USB_ROOT:-/media/allstarvcr}"/*/allstarVCR/Backups/*.tar.gz) ;;
+    *) fail "That isn't one of the node's backups." ;;
+  esac
+  [[ -f "$src" && ! -L "$file" ]] || fail "That isn't a backup file."
+  [[ $(stat -c %s "$src") -lt $((1024 * 1024 * 1024)) ]] || fail "That file is too big to be an allstarVCR backup."
+  # Every entry: a plain file or folder at an expected place. Nothing else is ever unpacked.
+  listing=$(tar -tvzf "$src" 2>/dev/null) || fail "That file isn't a backup (it can't be read as .tar.gz)."
+  bad=$(awk '{ t = substr($1, 1, 1); if (t != "-" && t != "d") print "type " t; }' <<<"$listing" | head -n 1)
+  [[ -z "$bad" ]] || fail "The backup has an entry that isn't a plain file or folder; it was not used."
+  bad=$(tar -tzf "$src" | grep -Ev '^(manifest\.json|etc/|etc/wireguard/|allstarvcr/|etc/asterisk(/.*)?|etc/allmon3(/.*)?|etc/wireguard/(wg44\.conf|wg44-firewall\.nft)|allstarvcr/\.env|allstarvcr/data(/.*)?)$' | head -n 1)
+  [[ -z "$bad" ]] || fail "The backup has a file it shouldn't ($(cut -c1-80 <<<"$bad")); it was not used."
+  tar -tzf "$src" | grep -q '/\.\./\|^\.\./\|/\.\.$' && fail "The backup has an unsafe path; it was not used."
+  summary=$(tar -xzOf "$src" manifest.json 2>/dev/null | "$NODE_BIN" -e '
+    let s = ""; process.stdin.on("data", (d) => (s += d)).on("end", () => {
+      try { const m = JSON.parse(s); if (m.app !== "allstarVCR" || m.format !== 1) throw 0;
+        console.log(`${(m.nodes || []).join(", ") || "no nodes"} from ${String(m.created).slice(0, 16).replace("T", " ")} UTC`);
+      } catch { console.log(""); }
+    });')
+  [[ -n "$summary" ]] || fail "That file isn't an allstarVCR backup."
+  tar -tzf "$src" | grep -q '^etc/asterisk/rpt.conf$' || fail "The backup has no Asterisk settings (rpt.conf); it was not used."
+
+  # The node as it is now, in case the restore isn't what was wanted (listed as "Before restore").
+  install -d -o "$RUN_USER" -g "$RUN_USER" -m 700 "$LOCAL_BACKUPS"
+  before="$LOCAL_BACKUPS/allstarVCR backup before restore $(date '+%Y-%m-%d %H%M%S').tar.gz"
+  backup_make "$before" pre-restore || fail "Could not save the node's current settings first, so nothing was changed."
+  chown "$RUN_USER:$RUN_USER" "$before"; chmod 600 "$before"
+
+  work=$(mktemp -d /var/tmp/allstarvcr-restore.XXXXXX) || fail "No room to unpack the backup."
+  tar -xzpf "$src" -C "$work" || { rm -rf "$work"; fail "The backup could not be unpacked; nothing was changed."; }
+  log "restoring $src ($summary)"
+  # From here on the dashboard is stopped, so it can't write its data while it's replaced.
+  [[ "${NO_RESTART:-}" == 1 ]] || systemctl stop "$SERVICE" 2>/dev/null || true
+  undo_asterisk=""
+  if [[ -d "$work/etc/asterisk" ]]; then
+    old="$CONFIG_DIR.before-restore"
+    rm -rf "$old"; mv "$CONFIG_DIR" "$old" && undo_asterisk=$old
+    if ! cp -a "$work/etc/asterisk" "$CONFIG_DIR"; then
+      rm -rf "$CONFIG_DIR"; mv "$old" "$CONFIG_DIR"
+      [[ "${NO_RESTART:-}" == 1 ]] || systemctl start "$SERVICE"; rm -rf "$work"
+      fail "Asterisk's settings could not be copied; the node is unchanged."
+    fi
+  fi
+  if [[ -d "$work/etc/allmon3" ]]; then rm -rf /etc/allmon3; cp -a "$work/etc/allmon3" /etc/allmon3; fi
+  wg_back=false
+  for w in "${WG_FILES[@]}"; do
+    if [[ -f "$work/etc/wireguard/$w" ]]; then install -d -m 700 /etc/wireguard; install -m 600 "$work/etc/wireguard/$w" "/etc/wireguard/$w"; wg_back=true; fi
+  done
+  if [[ -f "$work/allstarvcr/.env" ]]; then install -o "$RUN_USER" -g "$RUN_USER" -m 600 "$work/allstarvcr/.env" "$PREFIX/.env"; fi
+  if [[ -d "$work/allstarvcr/data" ]]; then
+    for e in "$work/allstarvcr/data"/* "$work/allstarvcr/data"/.[!.]*; do
+      [[ -e "$e" ]] || continue
+      b=$(basename "$e")
+      case "$b" in recordings | waveforms | voices | streams | backups) continue ;; esac
+      rm -rf -- "${DATA:?}/$b"; cp -a -- "$e" "$DATA/$b"; chown -R "$RUN_USER:$RUN_USER" "$DATA/$b"
+    done
+  fi
+  rm -rf "$work"
+  "$NODE_BIN" -e '
+    const [file, name, summary, before] = process.argv.slice(1);
+    require("fs").writeFileSync(file, JSON.stringify({ at: new Date().toISOString(), file: name, summary, before }, null, 2));
+  ' "$DATA/restore-result.json" "$(basename "$src")" "$summary" "$(basename "$before")"
+  chown "$RUN_USER:$RUN_USER" "$DATA/restore-result.json"
+  note=""
+  if [[ "${NO_RESTART:-}" != 1 ]]; then
+    if ! systemctl restart asterisk; then
+      note=" Asterisk did not start with these settings: check \"sudo journalctl -u asterisk\", or restore the \"before restore\" backup."
+    fi
+    if $wg_back && command -v wg-quick >/dev/null 2>&1; then
+      systemctl enable --now wg-quick@wg44 >/dev/null 2>&1 || note+=" 44Net Connect did not start; turn it on again in Settings."
+    elif $wg_back; then
+      note+=" 44Net Connect needs WireGuard: turn it on again in Settings."
+    fi
+  fi
+  [[ -n "$undo_asterisk" ]] && rm -rf "$undo_asterisk"
+  [[ "${NO_RESTART:-}" == 1 ]] || systemctl start "$SERVICE" 2>/dev/null || true
+  result true "Restored $summary.$note"
   exit 0
 fi
 

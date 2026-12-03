@@ -10,6 +10,7 @@ import Settings from './views/Settings.vue';
 import Themes from './views/Themes.vue';
 import Streaming from './views/Streaming.vue';
 import Radio from './views/Radio.vue';
+import Backup from './views/Backup.vue';
 import Announcements from './views/Announcements.vue';
 import SettingsLayout from './views/SettingsLayout.vue';
 import { watch } from 'vue';
@@ -37,11 +38,13 @@ const router = createRouter({
         { path: 'announcements', component: Announcements, meta: { title: 'Announcements' } },
         { path: 'streaming', component: Streaming, meta: { title: 'Streaming' } },
         { path: 'radio', component: Radio, meta: { title: 'Radio' } },
+        { path: 'backup', component: Backup, meta: { title: 'Backup' } },
       ],
     },
     // Their old addresses (bookmarks, links in older messages).
     { path: '/streaming', redirect: '/settings/streaming' },
     { path: '/radio', redirect: '/settings/radio' },
+    { path: '/backup', redirect: '/settings/backup' },
     { path: '/announcements', redirect: '/settings/announcements' },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

@@ -284,12 +284,13 @@ install -m 755 "$SRC/bin/cron-import.sh" "$PREFIX/bin/cron-import.sh"
 if [[ -x /usr/bin/node-setup && -f "$SRC/deploy/allstarvcr-node.path.example" ]]; then
   cat >"/etc/systemd/system/$SERVICE-node.service" <<EOF
 [Unit]
-Description=allstarVCR node setup (add/remove a recording node, restart Asterisk)
+Description=allstarVCR node setup (add/remove a recording node, restart Asterisk, backup and restore)
 
 [Service]
 Type=oneshot
 Environment=PREFIX=$PREFIX
 Environment=RUN_USER=$RUN_USER
+Environment=SERVICE=$SERVICE
 ExecStart=$PREFIX/bin/node-manage.sh
 EOF
   sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@SERVICE@|$SERVICE|g" "$SRC/deploy/allstarvcr-node.path.example" | grep -v '^#' \

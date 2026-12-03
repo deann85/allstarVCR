@@ -11,7 +11,7 @@ export const live = reactive({
   status: null,
   favStats: {},
   history: [],
-  rev: { favorites: 0, schedules: 0, nets: 0, recordings: 0, settings: 0, nodes: 0, streams: 0, announcements: 0, announceSchedules: 0, tts: 0 },
+  rev: { favorites: 0, schedules: 0, nets: 0, recordings: 0, settings: 0, nodes: 0, streams: 0, announcements: 0, announceSchedules: 0, tts: 0, backups: 0 },
   updateAvailable: false,
 });
 

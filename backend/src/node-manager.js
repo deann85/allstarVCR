@@ -195,6 +195,16 @@ class NodeManager {
     return this._request({ action: 'usb-eject', uuid: String(uuid) });
   }
 
+  /** A backup (bin/node-manage.sh backup). dest: 'download' or 'usb:<uuid>'; keep: automatic ones kept. */
+  backup({ dest, reason = 'manual', keep = 8 }) {
+    return this._request({ action: 'backup', dest, reason: reason === 'auto' ? 'auto' : 'manual', keep: String(keep) });
+  }
+
+  /** Restores a backup file (bin/node-manage.sh restore). Asterisk and the dashboard restart. */
+  restoreBackup(file) {
+    return this._request({ action: 'restore', file });
+  }
+
   installTts() {
     return this._request({ action: 'install-tts' });
   }
@@ -246,13 +256,14 @@ class NodeManager {
         const joined = r.action === 'beta-join';
         fs.writeFileSync(path.join(this.cfg.dataDir, 'beta.json'), JSON.stringify({ joined, login: joined ? r.code.split('-')[0] : '', at: r.at }));
       }
+      if (r.action === 'backup') r.mockMessage = this._mockBackup(r);
       if (r.action === 'usb-mount') require('./usb').mockMount(this.cfg, r.uuid);
       if (r.action === 'usb-eject') require('./usb').mockEject(this.cfg, r.uuid);
       if (r.action === 'regmode') {
         fs.mkdirSync(this.cfg.dataDir, { recursive: true });
         fs.writeFileSync(path.join(this.cfg.dataDir, 'regmode.json'), JSON.stringify({ mode: r.mode, at: r.at }));
       }
-      setTimeout(() => this._finish({ id: r.id, action: r.action, number: r.number, ok: true, message: 'Simulated (AMI_MOCK)' }), 1500);
+      setTimeout(() => this._finish({ id: r.id, action: r.action, number: r.number, ok: true, message: r.mockMessage || 'Simulated (AMI_MOCK)' }), 1500);
     } else {
       fs.mkdirSync(this.cfg.dataDir, { recursive: true });
       try {
@@ -276,7 +287,7 @@ class NodeManager {
     // install WireGuard first, then waits up to ~1 minute for the server and the address check.
     // Leaving beta may install the current release; installing ffmpeg downloads ~50-100 MB of packages.
     const limit =
-      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' ? 900 : 120) * 1000;
+      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' ? 900 : r.action === 'backup' || r.action === 'restore' ? 600 : 120) * 1000;
     this.timer = setInterval(() => {
       let res = null;
       try {
@@ -335,6 +346,25 @@ class NodeManager {
     this.store.save();
     console.log(`[nodes] ${r.action}${r.number ? ` ${r.number}` : ''}: ${result.ok ? 'ok' : 'FAILED'} ${result.message}`);
     this.onChange?.();
+  }
+
+  /** Development: a real (small) backup file with a manifest and db.json, so the page can be tried out. */
+  _mockBackup(r) {
+    const { execFileSync } = require('child_process');
+    const usb = require('./usb');
+    const dir = r.dest === 'download' ? path.join(this.cfg.dataDir, 'backups') : path.join(usb.appDir(this.cfg, r.dest.slice(4)), 'Backups');
+    fs.mkdirSync(dir, { recursive: true });
+    const stamp = new Date().toISOString().slice(0, 16).replace('T', ' ').replace(':', '');
+    const name = `allstarVCR backup ${this.cfg.localNode || 'node'} ${stamp}${r.reason === 'auto' ? ' auto' : ''}.tar.gz`;
+    const stage = fs.mkdtempSync(path.join(require('os').tmpdir(), 'avcr-mock-backup-'));
+    fs.mkdirSync(path.join(stage, 'allstarvcr', 'data'), { recursive: true });
+    fs.mkdirSync(path.join(stage, 'etc', 'asterisk'), { recursive: true });
+    fs.writeFileSync(path.join(stage, 'etc', 'asterisk', 'rpt.conf'), `[${this.cfg.localNode}]\n`);
+    fs.copyFileSync(this.store.file, path.join(stage, 'allstarvcr', 'data', 'db.json'));
+    fs.writeFileSync(path.join(stage, 'manifest.json'), JSON.stringify({ format: 1, app: 'allstarVCR', version: require('../package.json').version, created: new Date().toISOString(), host: require('os').hostname(), nodes: [String(this.cfg.localNode)], reason: r.reason, wg44: false }));
+    execFileSync('tar', ['-czf', path.join(dir, name), '-C', stage, 'manifest.json', 'etc', 'allstarvcr']);
+    fs.rmSync(stage, { recursive: true, force: true });
+    return `Backup saved: ${name} (simulated)`;
   }
 
   _mockWg(r) {

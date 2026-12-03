@@ -493,6 +493,26 @@ Then:
 This needs the root helper `allstarvcr-node.path` → `bin/node-manage.sh`, which `install.sh` sets up on ASL3 systems.
 Without it, add a hub node with `sudo asl-menu` and list it in `.env` as `EXTRA_NODES=612345`.
 
+### Backup and restore
+
+**Settings → Backup** keeps a copy of everything needed to bring the node back after a dead SD card or a bad edit:
+the node's Asterisk settings (`/etc/asterisk`: node number and password, radio tuning), 44Net Connect, the
+dashboard's `.env` and its data (settings, favorites, schedules, nets, announcements). Recordings, downloaded
+voices and caches are not included. Recordings stay where they're saved.
+
+- **Back up now** to a USB drive (`allstarVCR/Backups/` on the drive) or **Download a backup** to your computer.
+- **Automatic backups** (weekly by default; daily or off) go to the USB drive used for recordings, or the one you
+  pick. They run between 2 and 5 am when nothing is going on, and keep the last 8 (adjustable). Backups made by
+  hand are never removed.
+- **Restore** a backup from the list, or **Restore from a file…** to upload one. The node helper checks every
+  path in the file and saves the node as it is now as a "before restore" backup. It then puts the settings back
+  and restarts Asterisk and the dashboard (about a minute). Recordings are kept.
+- **On a new SD card:** install allstarVCR (Node Builder or `curl -fsSL https://apt.allstarvcr.com/setup.sh | sudo bash`).
+  Plug in the USB drive and open the dashboard. The first-run setup page has **Bringing a node back?**: connect the
+  drive (or pick the file) and press **Restore**. You don't need to fill in the form or run `asl-menu`.
+
+Backups contain the node's passwords. Keep the drive or file somewhere safe.
+
 ### Talk from a computer or phone (beta)
 
 **🎙 Talk** in the top bar transmits on the node from the browser's microphone. Arm it once (the

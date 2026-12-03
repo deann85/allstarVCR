@@ -14,6 +14,8 @@ const http = require('http');
 const express = require('express');
 const settings = require('./settings');
 const { isPrivateAddress } = require('./netguard');
+const usb = require('./usb');
+const { Backups, helperRequest, helperResult } = require('./backup');
 
 const esc = (s) =>
   String(s ?? '').replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
@@ -100,6 +102,9 @@ function formPage({ values, errors = {}, reasons = [], file }) {
 <p>Welcome! Enter your station details once. They're saved to <code>${esc(file)}</code> on this node, then the dashboard starts.</p>
 ${reasons.length ? `<ul class="reasons">${reasons.map((r) => `<li>${esc(r)}</li>`).join('')}</ul>` : ''}
 ${anyErr ? '<p class="no">Please fix the highlighted fields.</p>' : ''}
+<div class="box" id="rb"><b>Bringing a node back?</b> <span class="note">If you have an allstarVCR backup, restore it instead of filling in this form. It brings back the node's AllStarLink settings (node number, password, radio) and the dashboard's settings, favorites and schedules. Plug in the USB drive with the backup, or pick the backup file from this computer.</span>
+<div id="rbl" class="note" style="margin-top:10px">Looking for backups…</div>
+<div class="row" style="margin-top:10px"><label class="ghost" style="display:inline-block;padding:10px 18px;border-radius:8px;cursor:pointer;font-weight:600;font-size:15px;color:#e4e4e7">Restore from a file…<input type="file" id="rbf" accept=".gz,.tgz,application/gzip" style="display:none"></label><button type="button" class="ghost" id="rbr">Look again</button><span id="rbs" class="note"></span></div></div>
 <form method="post" action="/setup" id="f">
 <h2>Station</h2>${group(['CALLSIGN', 'NODE_NUMBER', 'NODE_DESCRIPTION', 'NODE_LOCATION', 'TIMEZONE'])}
 <h2>Asterisk Manager Interface (AMI)</h2>${group(['AMI_HOST', 'AMI_PORT', 'AMI_USERNAME', 'AMI_PASSWORD'])}
@@ -121,6 +126,55 @@ ${anyErr ? '<p class="no">Please fix the highlighted fields.</p>' : ''}
       .then(function(r){return r.json()}).then(function(r){tres.className='note '+(r.ok?'ok':'no');tres.textContent=r.message})
       .catch(function(e){tres.className='note no';tres.textContent=e.message});
   };
+})();
+(function(){
+  var list=document.getElementById('rbl'),st=document.getElementById('rbs'),busy=false;
+  function say(t,c){st.className='note '+(c||'');st.textContent=t}
+  function el(t,a,txt){var e=document.createElement(t);for(var k in a)e.setAttribute(k,a[k]);if(txt!=null)e.textContent=txt;return e}
+  function size(b){return b>1048576?(b/1048576).toFixed(1)+' MB':Math.max(1,Math.round(b/1024))+' KB'}
+  function waitHelper(rid,done){var n=0;(function p(){fetch('/setup/helper/'+rid).then(function(r){return r.json()}).then(function(r){if(r.done)return done(r);if(++n>200)return done({ok:false,message:'The node helper did not answer.'});setTimeout(p,1500)}).catch(function(){setTimeout(p,1500)})})()}
+  function post(url,body){return fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(body)}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.message||j.error||r.statusText);return j})})}
+  function load(){
+    fetch('/setup/backups').then(function(r){return r.json()}).then(function(d){
+      list.innerHTML='';
+      (d.drives||[]).filter(function(x){return !x.ready}).forEach(function(x){
+        var row=el('div',{class:'row',style:'margin-top:6px'});row.appendChild(el('span',{},'USB drive '+(x.label||x.model||x.device)+' ('+size(x.sizeBytes)+')'));
+        var b=el('button',{type:'button',class:'ghost'},'Connect it');b.onclick=function(){if(busy)return;busy=true;say('Connecting the drive…');post('/setup/usb-mount',{uuid:x.uuid}).then(function(r){waitHelper(r.rid,function(res){busy=false;say(res.message,res.ok?'ok':'no');load()})}).catch(function(e){busy=false;say(e.message,'no')})};
+        row.appendChild(b);list.appendChild(row)});
+      var bs=(d.backups||[]).filter(function(x){return x.valid});
+      if(!bs.length)list.appendChild(el('div',{},(d.drives||[]).some(function(x){return x.ready})?'No backups found on the connected drive(s).':'No USB drive with backups found yet.'));
+      bs.forEach(function(x){
+        var row=el('div',{class:'row',style:'margin-top:6px'});
+        row.appendChild(el('span',{},'Node '+(x.nodes.join(', ')||'?')+', '+new Date(x.created).toLocaleString()+' ('+x.place+', '+size(x.sizeBytes)+(x.version?', allstarVCR '+x.version:'')+')'));
+        var b=el('button',{type:'button',class:'primary'},'Restore');b.onclick=function(){restore(x)};row.appendChild(b);list.appendChild(row)});
+    }).catch(function(e){list.textContent='Could not look for backups: '+e.message});
+  }
+  function restore(x){
+    if(busy)return;
+    if(!confirm('Restore node '+(x.nodes.join(', ')||'')+' from '+new Date(x.created).toLocaleString()+'?\\n\\nThis replaces the AllStarLink settings on this node with the ones in the backup, then restarts Asterisk and the dashboard (about a minute).'))return;
+    busy=true;say('Restoring… this takes about a minute.');
+    var port=x.appPort||location.port;
+    post('/setup/restore',{id:x.id,confirm:true}).then(function(r){
+      var t0=Date.now(),gone=false;
+      waitHelper(r.rid,function(res){if(!res.ok&&!gone){busy=false;say(res.message,'no')}});
+      (function poll(){
+        var url=location.protocol+'//'+location.hostname+(port?':'+port:'')+'/api/health';
+        var same=String(port)===String(location.port);
+        fetch(url,same?{cache:'no-store'}:{mode:'no-cors',cache:'no-store'}).then(function(r){return same?r.json():{ok:true}}).then(function(h){
+          if(h&&h.ok&&!h.setup&&Date.now()-t0>8000){gone=true;say('Restored. Opening the dashboard…','ok');location.href=location.protocol+'//'+location.hostname+(port?':'+port:'')+'/';}
+          else setTimeout(poll,3000)
+        }).catch(function(){gone=true;setTimeout(poll,3000)});
+      })();
+    }).catch(function(e){busy=false;say(e.message,'no')});
+  }
+  document.getElementById('rbr').onclick=load;
+  document.getElementById('rbf').onchange=function(){
+    var f=this.files[0];if(!f||busy)return;busy=true;say('Uploading '+f.name+'…');
+    fetch('/setup/upload',{method:'POST',headers:{'Content-Type':'application/octet-stream','X-File-Name':encodeURIComponent(f.name)},body:f}).then(function(r){return r.json().then(function(j){if(!r.ok)throw new Error(j.message||r.statusText);return j})})
+      .then(function(){busy=false;say('Uploaded. Choose Restore next to it below.','ok');load()}).catch(function(e){busy=false;say(e.message,'no')});
+    this.value='';
+  };
+  load();
 })();
 </script>`);
 }
@@ -193,6 +247,47 @@ function start(cfg) {
     res.type('html').send(donePage({ values, port: values.APP_PORT, amiTest }));
     // Exit with a failure code so systemd (Restart=on-failure/always) and docker restart us.
     setTimeout(() => process.exit(75), 500);
+  });
+  // ---- restore a backup instead of setting up (backup.js; the root helper does the work)
+  const lite = new Backups({ cfg, store: { data: { settings: {} }, save() {} }, nodeManager: { info: { busy: null }, saved: {}, helperInstalled: true }, recorder: { list: [] } });
+  const fail = (res, e) => res.status(e.status || 500).json({ message: e.message });
+  app.get('/setup/backups', async (req, res) => {
+    try {
+      res.json(await lite.list());
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+  app.post('/setup/usb-mount', (req, res) => {
+    try {
+      const uuid = String(req.body?.uuid || '');
+      if (!usb.UUID_RE.test(uuid)) throw Object.assign(new Error('Pick a USB drive'), { status: 400 });
+      res.json({ rid: helperRequest(cfg, { action: 'usb-mount', uuid }) });
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+  app.post('/setup/restore', (req, res) => {
+    try {
+      if (locked) throw Object.assign(new Error('Setup was already completed.'), { status: 409 });
+      if (req.body?.confirm !== true) throw Object.assign(new Error('Confirm the restore first'), { status: 400 });
+      const file = lite.file(String(req.body?.id || ''));
+      console.warn(`[setup] restoring ${file}`);
+      res.json({ rid: helperRequest(cfg, { action: 'restore', file }) });
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+  app.post('/setup/upload', async (req, res) => {
+    try {
+      res.json(await lite.upload(req, decodeURIComponent(String(req.get('X-File-Name') || '')).slice(0, 200)));
+    } catch (e) {
+      fail(res, e);
+    }
+  });
+  app.get('/setup/helper/:rid', (req, res) => {
+    const r = helperResult(cfg, String(req.params.rid));
+    res.json(r ? { done: true, ok: Boolean(r.ok), message: String(r.message || '') } : { done: false });
   });
   app.use((req, res) => res.redirect('/setup'));
 
