@@ -5,6 +5,8 @@ import { live } from '../lib/live';
 import { attempt, toast } from '../lib/toast';
 import { fmtStamp, prefs } from '../lib/ct';
 import { toWav, uploadAnnouncement } from '../lib/wav';
+import { micOpened, micClosed, isPhone } from '../lib/audio-session';
+import { talk, disarmTalk } from '../lib/talk';
 
 /**
  * Announcement library: record from the microphone, import a file, or type text for the node to
@@ -179,10 +181,19 @@ const mic = reactive({ state: 'idle', secs: 0, url: '', blob: null, title: '' })
 let recorder = null;
 let stream = null;
 let micTimer = null;
+/** Closes the microphone (once), so a phone plays sound on the loudspeaker again. */
+function closeMic() {
+  if (!stream) return;
+  stream.getTracks().forEach((t) => t.stop());
+  stream = null;
+  micClosed();
+}
 async function startMic() {
+  micOpened();
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
   } catch (e) {
+    micClosed();
     toast(`The microphone could not be opened: ${e.message}`, 'error', 7000);
     return;
   }
@@ -194,8 +205,7 @@ async function startMic() {
     if (mic.url) URL.revokeObjectURL(mic.url);
     mic.url = URL.createObjectURL(mic.blob);
     mic.state = 'done';
-    stream?.getTracks().forEach((t) => t.stop());
-    stream = null;
+    closeMic();
   };
   recorder.start();
   mic.state = 'recording';
@@ -208,7 +218,7 @@ async function startMic() {
 function stopMic() {
   clearInterval(micTimer);
   if (recorder?.state === 'recording') recorder.stop();
-  else stream?.getTracks().forEach((t) => t.stop());
+  else closeMic();
 }
 function discardMic() {
   if (mic.url) URL.revokeObjectURL(mic.url);
@@ -459,6 +469,10 @@ function remove(a) {
             <span v-if="mic.state === 'recording'" class="font-mono text-red-400"><span class="animate-pulse">●</span> {{ fmtDur(mic.secs) }}</span>
             <audio v-if="mic.state === 'done'" :src="mic.url" controls class="h-9"></audio>
           </div>
+          <p v-if="talk.armed && isPhone()" class="text-xs text-warn-300">
+            Talk is on, so this phone plays sound through the earpiece (like a call) while the microphone is open.
+            <button class="underline" @click="disarmTalk()">Turn Talk off</button> to hear it on the speaker.
+          </p>
           <div v-if="mic.state === 'done'" class="flex flex-wrap items-end gap-3">
             <label class="block min-w-[14rem] flex-1">
               <span class="label">Title</span>

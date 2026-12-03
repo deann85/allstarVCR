@@ -1,3 +1,4 @@
+import { micOpened, micClosed } from './audio-session';
 import { reactive } from 'vue';
 import { live } from './live';
 import { listen, duck } from './listen';
@@ -137,9 +138,11 @@ export async function armTalk(localNode = '') {
   const AC = window.AudioContext || window.webkitAudioContext;
   ctx = new AC();
   ctx.resume().catch(() => {});
+  micOpened();
   try {
     stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
   } catch (e) {
+    micClosed();
     talk.error = e.name === 'NotAllowedError' ? 'Microphone access was refused. Allow it in the browser (the icon in the address bar) and try again.' : `No microphone: ${e.message}`;
     ctx.close().catch(() => {});
     ctx = null;
@@ -181,7 +184,10 @@ export function disarmTalk() {
   ws?.close();
   ws = null;
   if (proc) proc.onaudioprocess = null;
-  stream?.getTracks().forEach((t) => t.stop());
+  if (stream) {
+    stream.getTracks().forEach((t) => t.stop());
+    micClosed();
+  }
   ctx?.close().catch(() => {});
   ctx = stream = proc = src = null;
   duck(false);
