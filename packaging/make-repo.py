@@ -289,6 +289,7 @@ INDEX = """<!doctype html><meta charset=utf-8><title>allstarVCR apt repository</
 <p>That adds this repository and its signing key, then installs <code>allstarvcr</code>. Updates then arrive with
 <code>sudo apt upgrade</code>, nightly (if automatic updates are on), or the dashboard's <i>Update now</i> button.</p>
 <p>Signing key fingerprint: <code>{fpr}</code></p>
+<p style="margin-top:2.5rem;color:#666;font-size:13px">Website by <a href="https://soulstudiocreations.com" target="_blank" rel="noopener">Soul Studios Creations</a></p>
 """
 
 if __name__ == "__main__":
