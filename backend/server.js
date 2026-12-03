@@ -50,6 +50,7 @@ const cron = require('node-cron');
 const { HttpError } = v;
 const { isPrivateAddress, parseAllowList } = require('./src/netguard');
 const remember = require('./src/remember');
+const favs = require('./src/favorites');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
 // True when a request reached us on a public address and isn't from an allow-listed remote address.
 const onPublicAddress = (req) =>
@@ -67,6 +68,7 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
   folderArt: {}, // recording folder name -> { file, rev }: its uploaded picture
   streams: [],
   favorites: [],
+  favoriteFolders: [], // optional folders for favorites, in display order
   schedules: [],
   announcements: [],
   announceSchedules: [],
@@ -95,6 +97,7 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
   for (const k of ['schedulerMethod', 'rptConfManaged']) if (k in store.data.settings) dirty = delete store.data.settings[k];
   if (dirty) store.save();
 }
+favs.normalize(store.data);
 
 const ami = cfg.ami.mock ? new MockAMI(cfg) : new AMIClient(cfg.ami);
 const nodedb = new NodeDB(cfg);
@@ -747,6 +750,8 @@ const sanitizeFavorite = (b) => ({
   node: v.node(b.node),
   label: v.text(b.label, 40),
   note: v.text(b.note, 120),
+  color: favs.color(b.color),
+  folder: favs.folderName(b.folder),
 });
 /**
  * schedule.localNode: '' = main node, 'spare' = any free recording node, or a spare node's number.
@@ -845,7 +850,38 @@ async function afterNetsChange() {
   return scheduler.apply();
 }
 
-crud('favorites', sanitizeFavorite, () => refreshFavStats());
+// Favorites: order, folders (optional). Registered before the generic CRUD so /favorites/:id doesn't catch them.
+const favoritesChanged = () => {
+  store.save();
+  broadcast('changed', 'favorites');
+  return { favorites: store.data.favorites, folders: store.data.favoriteFolders };
+};
+api.get('/favorites/folders', wrap(() => store.data.favoriteFolders));
+api.get('/favorites/meta', wrap(() => ({ folders: store.data.favoriteFolders, colorNames: store.data.settings.favoriteColorNames || {} })));
+api.put('/favorites/colors', wrap((req) => {
+  store.data.settings.favoriteColorNames = favs.colorNames(req.body?.names);
+  store.save();
+  broadcast('changed', 'favorites');
+  return store.data.settings.favoriteColorNames;
+}));
+api.post('/favorites/order', wrap((req) => {
+  favs.reorder(store.data, req.body?.items, req.body?.folders);
+  return favoritesChanged();
+}));
+api.put('/favorites/folders', wrap((req) => {
+  favs.setFolders(store.data, req.body?.folders);
+  return favoritesChanged();
+}));
+api.post('/favorites/folders/rename', wrap((req) => {
+  favs.renameFolder(store.data, req.body?.from, req.body?.to);
+  return favoritesChanged();
+}));
+crud('favorites', sanitizeFavorite, () => {
+  favs.normalize(store.data);
+  store.save();
+  refreshFavStats(); // in the background: with many favorites it takes a while
+  return null;
+});
 crud('schedules', sanitizeSchedule, () => scheduler.apply());
 
 // --- the node's cron jobs that linked nets, moved into the scheduler (bin/cron-import.sh)
