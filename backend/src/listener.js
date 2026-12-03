@@ -351,14 +351,30 @@ class LiveListener extends EventEmitter {
     for (const d of digits) {
       // Preferred: queue the digit as received on the Rpt leg. Fallback: send it out of the AudioSocket
       // leg, which the Local channel hands to the Rpt leg.
-      let r = rpt ? await this.ami.send({ Action: 'PlayDTMF', Channel: rpt[0], Digit: d, Duration: '100', Receive: 'true' }) : null;
+      let r = rpt ? await this._playDtmf({ Channel: rpt[0], Digit: d, Duration: '100', Receive: 'true' }) : null;
       if (!r || !/success/i.test(r.headers.Response || '')) {
         if (!audio) throw new Error(r?.headers?.Message || 'PlayDTMF failed');
-        r = await this.ami.send({ Action: 'PlayDTMF', Channel: audio[0], Digit: d, Duration: '100' });
+        r = await this._playDtmf({ Channel: audio[0], Digit: d, Duration: '100' });
         if (!/success/i.test(r.headers.Response || '')) throw new Error(r.headers.Message || 'PlayDTMF failed');
       }
       await sleep(120);
     }
+  }
+
+  /**
+   * AMI PlayDTMF. The action comes from Asterisk's app_senddtmf module, which ASL3 doesn't load
+   * (modules.conf autoload=no): AMI then answers "Invalid/unknown command". Load it (runtime only,
+   * no config change, like AudioSocket for Listen) and try again.
+   */
+  async _playDtmf(fields) {
+    const r = await this.ami.send({ Action: 'PlayDTMF', ...fields });
+    if (!/invalid\/unknown command/i.test(r.headers.Message || '')) return r;
+    const m = await this.ami.send({ Action: 'ModuleLoad', Module: 'app_senddtmf.so', LoadType: 'load' });
+    if (!/success/i.test(m.headers.Response || '')) {
+      throw new Error(`Asterisk's DTMF module (app_senddtmf.so) could not be loaded: ${m.headers.Message || 'error'}`);
+    }
+    console.log('[talk] loaded app_senddtmf.so (AMI PlayDTMF) for keying from the browser');
+    return this.ami.send({ Action: 'PlayDTMF', ...fields });
   }
 
   // ------------------------------------------------------------ Asterisk call

@@ -106,3 +106,27 @@ test('nothing is sent while not keyed, Talk off in Settings refuses, audio from 
   assert.strictEqual(l.talker, null);
   l.close();
 });
+
+test('PlayDTMF unknown (ASL3 does not load app_senddtmf): the module is loaded, then it keys', async () => {
+  const { l, actions } = liveListener();
+  let loaded = false;
+  const send = l.ami.send;
+  l.ami.send = async (a) => {
+    if (a.Action === 'ModuleLoad') {
+      actions.push(a);
+      loaded = a.Module === 'app_senddtmf.so';
+      return { headers: { Response: 'Success' } };
+    }
+    if (a.Action === 'PlayDTMF' && !loaded) return { headers: { Response: 'Error', Message: 'Invalid/unknown command: PlayDTMF. Use Action: ListCommands to show available commands.' } };
+    return send(a);
+  };
+  const ws = fakeWs();
+  l.addTalker(ws);
+  await l.pttOn(ws);
+  assert.strictEqual(ws.last().keyed, true, JSON.stringify(ws.last()));
+  assert.deepStrictEqual(
+    actions.map((a) => a.Action + (a.Digit || a.Module)),
+    ['ModuleLoadapp_senddtmf.so', 'PlayDTMF*', 'PlayDTMF9', 'PlayDTMF9']
+  );
+  l.close();
+});
