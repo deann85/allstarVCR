@@ -560,12 +560,37 @@ const radioNode = (q) => {
 const radioHelper = () => {
   const busy = nodeManager.info.busy;
   const last = nodeManager.saved.lastResult;
-  return { helperInstalled: nodeManager.helperInstalled, busy: busy?.action === 'sa818' ? busy : null, otherBusy: Boolean(busy && busy.action !== 'sa818'), lastResult: last?.action === 'sa818' ? last : null };
+  const mine = (a) => a === 'sa818' || a === 'sa818-check';
+  return {
+    helperInstalled: nodeManager.helperInstalled,
+    busy: busy?.action === 'sa818' ? busy : null,
+    checking: busy?.action === 'sa818-check' ? busy : null,
+    otherBusy: Boolean(busy && !mine(busy.action)),
+    lastResult: last?.action === 'sa818' ? last : null,
+    lastCheck: last?.action === 'sa818-check' ? last : null,
+  };
 };
 api.get('/radio', wrap(async (req) => ({ ...(await radio.info(radioNode(req.query.node))), helper: radioHelper() })));
 api.put('/radio', wrap(async (req) => ({ ...(await radio.apply(radioNode(req.body?.node), req.body?.changes, { save: Boolean(req.body?.save) })), helper: radioHelper() })));
 api.get('/radio/rx', wrap((req) => radio.rx(radioNode(req.query.node))));
 api.post('/radio/test-tone', wrap((req) => radio.testTone(radioNode(req.body?.node), req.body?.level)));
+// Check radio: the interface and its settings now; with a serial port present on an SA818 board, also
+// starts the module handshake in the root helper (the page polls GET /radio for helper.lastCheck).
+api.post('/radio/check', wrap(async (req) => {
+  const r = await radio.check(radioNode(req.body?.node), String(req.body?.preset || ''));
+  let module = null;
+  if (r.moduleCheck) {
+    const port = r.serialPorts.includes(req.body?.port) ? req.body.port : r.serialPorts[0];
+    if (!nodeManager.helperInstalled) module = { status: 'fail', detail: 'This installation has no node helper, so the module cannot be checked from here.' };
+    else if (nodeManager.info.busy) module = { status: 'warn', detail: 'Another node change is running: check again in a moment.' };
+    else {
+      nodeManager.checkRadioModule(port);
+      module = { status: 'pending', detail: `Asking the radio module on ${port} to answer…`, port };
+    }
+    r.steps.push({ id: 'module', label: 'Radio module', ...module });
+  }
+  return { ...r, helper: radioHelper() };
+}));
 api.post('/radio/module', wrap((req) => {
   nodeManager.programRadio(moduleRequest(req.body || {}));
   return radioHelper();

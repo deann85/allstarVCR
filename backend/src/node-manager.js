@@ -170,6 +170,11 @@ class NodeManager {
     return this._request({ action: 'sa818', radio });
   }
 
+  /** Asks the SA818 module to answer (changes nothing). */
+  checkRadioModule(port) {
+    return this._request({ action: 'sa818-check', radio: { port } });
+  }
+
   /** Moves the crontab's net links into the scheduler (bin/cron-import.sh apply), or puts them back. */
   cronImport() {
     return this._request({ action: 'cron-import' });

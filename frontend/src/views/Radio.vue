@@ -93,6 +93,75 @@ function applyPreset() {
   localStorage.setItem(`radioPreset-${node.value}`, presetKey.value);
   toast('Preset filled in. Check it, then Save.', 'ok');
 }
+function useLevels() {
+  const l = preset.value?.levels;
+  if (!l) return;
+  Object.assign(form, l);
+  liveApply(Object.keys(l));
+  toast('Suggested levels filled in (live). Fine-tune with the meter and test tone, then Save.', 'ok');
+}
+
+// ------------------------------------------------------------------ check radio
+const check = ref(null); // POST /radio/check result
+const checking = ref(false);
+let checkTimer = null;
+const ICON = { ok: '✓', warn: '!', fail: '✕', info: 'i', pending: '…' };
+const ICON_CLS = {
+  ok: 'bg-emerald-500/20 text-emerald-300',
+  warn: 'bg-warn-500/20 text-warn-300',
+  fail: 'bg-red-500/25 text-red-300',
+  info: 'bg-zinc-700 text-zinc-300',
+  pending: 'bg-sky-500/20 text-sky-300 animate-pulse',
+};
+const checkSummary = computed(() => {
+  const st = check.value?.steps || [];
+  if (st.some((x) => x.status === 'pending')) return { cls: 'text-sky-300', text: 'Still checking the radio module…' };
+  if (st.some((x) => x.status === 'fail')) return { cls: 'text-red-300', text: 'Something needs fixing (see below).' };
+  if (st.some((x) => x.status === 'warn')) return { cls: 'text-warn-300', text: 'Working, with something to look at.' };
+  return { cls: 'text-emerald-300', text: 'The radio is answering and its settings look right.' };
+});
+const settingsWrong = computed(() => (check.value?.steps || []).some((x) => x.id.startsWith('set:') && x.status !== 'ok'));
+async function runCheck() {
+  checking.value = true;
+  clearInterval(checkTimer);
+  const started = Date.now();
+  try {
+    check.value = await api.post('/radio/check', { node: node.value, preset: presetKey.value, port: mod.port });
+    if (presetKey.value) localStorage.setItem(`radioPreset-${node.value}`, presetKey.value);
+    if (check.value.helper) v.value = { ...v.value, helper: check.value.helper };
+  } catch (e) {
+    toast(e.message, 'error');
+    checking.value = false;
+    return;
+  }
+  const pending = check.value.steps.find((x) => x.status === 'pending');
+  if (!pending) {
+    checking.value = false;
+    return;
+  }
+  // The module handshake runs in the node helper: wait for its answer (up to ~40 s).
+  checkTimer = setInterval(async () => {
+    const x = await api.get(`/radio?node=${encodeURIComponent(node.value)}`).catch(() => null);
+    const step = check.value?.steps.find((s) => s.id === 'module');
+    if (!x || !step) return;
+    v.value = { ...v.value, helper: x.helper, serialPorts: x.serialPorts };
+    const last = x.helper?.lastCheck;
+    const done = !x.helper?.checking && last && Date.parse(last.at) >= started - 1000;
+    if (done || Date.now() - started > 40000) {
+      clearInterval(checkTimer);
+      checking.value = false;
+      Object.assign(step, done ? { status: last.ok ? 'ok' : 'fail', detail: last.message } : { status: 'warn', detail: 'No answer from the node helper yet. Try again in a moment.' });
+    }
+  }, 1500);
+}
+watch(node, () => {
+  check.value = null;
+  clearInterval(checkTimer);
+  checking.value = false;
+});
+watch(presetKey, () => (check.value = null));
+onUnmounted(() => clearInterval(checkTimer));
+
 async function save() {
   const changes = {};
   for (const k of Object.keys(form)) if (form[k] !== saved.value[k] || ['rxmixerset', 'txmixaset'].includes(k)) changes[k] = form[k];
@@ -211,8 +280,32 @@ const BOOLS = [
             <option v-for="(p, k) in v.presets" :key="k" :value="k">{{ p.label }}</option>
           </select>
           <button class="btn btn-xs py-2" :disabled="!preset" @click="applyPreset">Fill in its settings</button>
+          <button class="btn btn-xs btn-sky py-2" :disabled="checking" title="Make sure the radio answers and its PTT/COS settings are right" @click="runCheck">
+            {{ checking ? 'Checking…' : 'Check radio' }}
+          </button>
         </div>
-        <p v-if="preset" class="mt-2 text-xs text-zinc-400">{{ preset.note }}</p>
+        <p v-if="preset" class="mt-2 text-xs text-zinc-400">
+          {{ preset.note }}
+          <span v-if="preset.source" class="text-zinc-500">Settings from {{ preset.source }}.</span>
+        </p>
+        <p v-if="preset?.levels" class="mt-1 flex flex-wrap items-center gap-2 text-xs text-zinc-400">
+          Suggested starting levels: receive {{ preset.levels.rxmixerset }}, transmit {{ preset.levels.txmixaset }}<template v-if="preset.levels.txmixbset != null">, transmit B {{ preset.levels.txmixbset }}</template>.
+          <button class="text-amber-400 hover:underline" @click="useLevels">Use these</button>
+        </p>
+
+        <div v-if="check" class="mt-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3" aria-live="polite">
+          <div class="mb-2 flex flex-wrap items-center gap-2 text-sm">
+            <span class="font-semibold text-zinc-200">Radio check</span>
+            <span :class="checkSummary.cls">{{ checkSummary.text }}</span>
+            <button v-if="settingsWrong && preset" class="btn btn-xs btn-primary ml-auto" @click="applyPreset">Fill in the right settings</button>
+          </div>
+          <ul class="space-y-1.5">
+            <li v-for="st in check.steps" :key="st.id" class="flex items-start gap-2 text-sm">
+              <span class="mt-0.5 flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-[11px] font-bold" :class="ICON_CLS[st.status]" :aria-label="st.status">{{ ICON[st.status] }}</span>
+              <span><span class="text-zinc-200">{{ st.label }}</span> <span class="text-xs text-zinc-400">{{ st.detail }}</span></span>
+            </li>
+          </ul>
+        </div>
       </section>
 
       <!-- receive -->
@@ -369,7 +462,7 @@ const BOOLS = [
           <label v-if="mod.toneType === 'ctcss'" class="flex items-center gap-2 text-sm text-zinc-300"><input v-model="mod.tail" type="checkbox" /> Reverse burst (no squelch tail)</label>
         </div>
         <div class="mt-3 flex flex-wrap items-center gap-3">
-          <button class="btn btn-primary" :disabled="programming || helper.otherBusy || !helper.helperInstalled || !mod.port || !mod.frequency" @click="programModule">
+          <button class="btn btn-primary" :disabled="programming || helper.otherBusy || helper.checking || !helper.helperInstalled || !mod.port || !mod.frequency" @click="programModule">
             {{ programming ? 'Programming…' : 'Program radio' }}
           </button>
           <span v-if="helper.lastResult && !programming" class="text-xs" :class="helper.lastResult.ok ? 'text-emerald-300' : 'text-red-400'">{{ helper.lastResult.message }}</span>

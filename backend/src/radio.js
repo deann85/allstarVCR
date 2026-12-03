@@ -44,34 +44,72 @@ const CTCSS_FROM = { 0: 'no', 1: 'usb', 2: 'usbinvert' };
 
 /**
  * Starting points. "module" = the board has an SA818 module that the Radio page can program.
- * Emphasis: the SA818 does pre/de-emphasis itself (HotSpotRadio: "always enable Pre/De-Emphasis"),
- * so SimpleUSB's is off there. COS polarity varies with the build: the page shows live whether the
- * node thinks it's receiving, and the operator flips "usb"/"usbinvert" if it's backwards.
+ *
+ * PTT: every preset is invertptt 0 ("ground to transmit"): the CM108/CM119 GPIO3 drives a transistor
+ * that pulls the radio's PTT line to ground, which is what an SA818 module (PTT active low) and a
+ * radio's mic PTT both want. invertptt 1 ("open to transmit") is only for unusual wiring.
+ * COS: these boards give an active-low carrier signal, so carrierfrom = usbinvert, and the SA818 has
+ * no separate CTCSS line (its squelch output already includes the tone), so ctcssfrom = no.
+ * HotSpotRadio-USB values are from its maker's "HotSpotRadio - USB Allstarlink Configuration" guide
+ * (v1.0, 7-6-23): RX voice 560, TX A 920, TX B 0, RX boost off, pre/de-emphasis off, COS usbinvert;
+ * the module itself does pre/de-emphasis with its high-pass (CTCSS) filter OFF, so the PL tone
+ * reaches SimpleUSB and SimpleUSB's PL filter must stay on (the guide leaves it at its default, on).
+ * `levels` are suggested starting levels (offered separately, so a tuned node isn't overwritten).
+ * `checks` say what each setting is for, for the Check radio report.
  */
 const PRESETS = {
   hotspotradio: {
     label: 'HotSpotRadio-USB (hotspotradios.com)',
     module: 'sa818',
     note: 'CM119B sound chip with an SA818S UHF radio module. Program its frequency and tone below (USB-C turned to "Program").',
-    settings: { rxcdtype: 4, rxsdtype: 0, invertptt: 0, preemphasis: 0, deemphasis: 0, plfilter: 0, rxboost: 0 },
+    settings: { rxcdtype: 4, rxsdtype: 0, invertptt: 0, preemphasis: 0, deemphasis: 0, plfilter: 1, rxboost: 0 },
+    levels: { rxmixerset: 560, txmixaset: 920, txmixbset: 0 },
+    source: "HotSpotRadios' AllStarLink configuration guide",
   },
   sa818board: {
     label: 'Other SA818 board (SHARI and similar)',
     module: 'sa818',
     note: 'CM108/CM119 sound chip with an SA818 module.',
-    settings: { rxcdtype: 4, rxsdtype: 0, invertptt: 0, preemphasis: 0, deemphasis: 0, plfilter: 0, rxboost: 0 },
+    settings: { rxcdtype: 4, rxsdtype: 0, invertptt: 0, preemphasis: 0, deemphasis: 0, plfilter: 1, rxboost: 0 },
+    source: 'the usual SHARI settings (carrierfrom usbinvert, ctcssfrom no, invertptt no)',
   },
   uriSpeaker: {
     label: 'USB interface (URI, RA-40, AllScan...) on a radio\'s speaker/mic',
     note: 'Audio from the speaker jack is already de-emphasized, so SimpleUSB\'s emphasis stays off.',
     settings: { rxcdtype: 4, rxsdtype: 0, invertptt: 0, preemphasis: 0, deemphasis: 0, plfilter: 1, rxboost: 0 },
+    source: "AllStarLink's simpleusb.conf defaults for a URI (COS active low, ground to transmit)",
   },
   uriFlat: {
     label: 'USB interface on a radio\'s flat/discriminator audio (data port)',
     note: 'Flat audio needs de-emphasis on receive and pre-emphasis on transmit.',
     settings: { rxcdtype: 4, rxsdtype: 0, invertptt: 0, preemphasis: 1, deemphasis: 1, plfilter: 1, rxboost: 0 },
+    source: "AllStarLink's simpleusb.conf defaults for a URI (COS active low, ground to transmit)",
   },
 };
+
+// Names and what a wrong value does, for comparing a node's settings with its preset.
+const SETTING_INFO = {
+  invertptt: { name: 'PTT', show: (v) => (v ? 'inverted (open to transmit)' : 'normal (ground to transmit)'), wrong: 'the radio would transmit all the time, or never' },
+  rxcdtype: { name: 'Carrier detect (COS)', show: (v) => CARRIER_FROM[v] ?? String(v), wrong: 'the node would think it is always receiving, or never' },
+  rxsdtype: { name: 'CTCSS detect', show: (v) => CTCSS_FROM[v] ?? String(v), wrong: 'receive could be blocked waiting for a tone signal the board does not have' },
+  preemphasis: { name: 'Pre-emphasis', show: (v) => (v ? 'on' : 'off'), wrong: 'transmit audio would sound tinny or muffled' },
+  deemphasis: { name: 'De-emphasis', show: (v) => (v ? 'on' : 'off'), wrong: 'receive audio would sound tinny or muffled' },
+  plfilter: { name: 'CTCSS (PL) filter', show: (v) => (v ? 'on' : 'off'), wrong: 'the PL tone could be heard as a hum on the network' },
+  rxboost: { name: 'Receive boost', show: (v) => (v ? 'on' : 'off'), wrong: 'receive audio could be distorted' },
+};
+const PTT_KEYS = ['invertptt', 'rxcdtype', 'rxsdtype'];
+
+/** Compares settings with a preset: [{ key, name, ok, have, want, wrong }], PTT and COS first. */
+function compareToPreset(settings, preset) {
+  if (!settings || !preset) return [];
+  const keys = [...PTT_KEYS, ...Object.keys(SETTING_INFO).filter((k) => !PTT_KEYS.includes(k))].filter((k) => k in preset.settings);
+  return keys.map((k) => {
+    const i = SETTING_INFO[k];
+    const have = Number(settings[k]);
+    const want = Number(preset.settings[k]);
+    return { key: k, name: i.name, ok: have === want, have: i.show(have), want: i.show(want), wrong: i.wrong };
+  });
+}
 
 // SA818 tones (code order), for the module form.
 const CTCSS = [67.0, 71.9, 74.4, 77.0, 79.7, 82.5, 85.4, 88.5, 91.5, 94.8, 97.4, 100.0, 103.5, 107.2, 110.9, 114.8, 118.8, 123.0, 127.3, 131.8, 136.5, 141.3, 146.2, 151.4, 156.7, 162.2, 167.9, 173.8, 179.9, 186.2, 192.8, 203.5, 210.7, 218.1, 225.7, 233.6, 241.8, 250.3];
@@ -310,6 +348,76 @@ class RadioSetup {
     });
   }
 
+  /**
+   * Check radio: is the interface answering, do its settings match the chosen preset (PTT and COS
+   * first), and is COS quiet while nobody transmits? The SA818 module handshake is a separate step
+   * (root helper, see server.js), because the serial port needs root and only exists in Program mode.
+   */
+  async check(node, presetKey) {
+    node = String(node || this.cfg.localNode);
+    const preset = PRESETS[presetKey] || null;
+    const steps = [];
+    const add = (id, status, label, detail = '') => steps.push({ id, status, label, detail });
+    let info;
+    try {
+      info = await this.info(node);
+    } catch (e) {
+      add('usb', 'fail', 'Radio interface', `Could not ask the radio driver: ${e.message}`);
+      return { node, preset: presetKey || '', steps, at: new Date().toISOString() };
+    }
+    const ports = info.serialPorts || [];
+    if (!info.driver) {
+      add('usb', 'fail', 'Radio interface', `Node ${node} has no USB radio interface (SimpleUSB) set up.`);
+    } else if (!info.hasUsb) {
+      const programMode = preset?.module && ports.length;
+      add(
+        'usb',
+        programMode ? 'warn' : 'fail',
+        'Radio interface',
+        programMode
+          ? `The USB sound chip isn't connected, but a serial port is (${ports.join(', ')}): the board is in Program mode. The module is checked below; turn the USB-C plug back to the normal side and check again for the rest.`
+          : 'The USB sound chip is not answering. Check the USB cable (on a HotSpotRadio-USB, the USB-C plug on its normal side, green light flashing).'
+      );
+    } else {
+      const s = info.settings || {};
+      add('usb', 'ok', 'Radio interface', `SimpleUSB device ${info.device} is answering (sound chip mixer: transmit max ${s.txMax ?? '?'}, microphone max ${s.rxMax ?? '?'}).`);
+    }
+
+    if (info.hasUsb && info.settings) {
+      if (!preset) {
+        add('preset', 'info', 'Settings', 'Choose your radio interface above to check its PTT and audio settings.');
+      } else {
+        const cmp = compareToPreset(info.settings, preset);
+        for (const c of cmp) {
+          add(
+            `set:${c.key}`,
+            c.ok ? 'ok' : PTT_KEYS.includes(c.key) ? 'fail' : 'warn',
+            c.name,
+            c.ok ? c.have : `Is ${c.have}, should be ${c.want} for this interface: ${c.wrong}. Click "Fill in its settings", then Save.`
+          );
+        }
+      }
+      // COS stuck on? Sample the node's receive state for ~2 s.
+      let on = 0;
+      const samples = this.mock ? 1 : 5;
+      for (let i = 0; i < samples; i++) {
+        if (this.statusOf(node)?.rxKeyed) on++;
+        if (i < samples - 1) await new Promise((r) => setTimeout(r, 400));
+      }
+      if (on === samples) {
+        add('cos', 'warn', 'Receiving now', 'The node says it is receiving. If nobody is transmitting on its frequency, Carrier detect is backwards: switch it between "usb" and "usbinvert".');
+      } else {
+        add('cos', 'ok', 'Receiving now', 'Not receiving while idle. Key up a handheld on the node\'s frequency: the Receive light below should turn green.');
+      }
+      add('ptt', 'info', 'PTT on the air', 'The settings can be checked, the transmitter itself can\'t be seen from here: use "Send a test tone" below and watch for the radio\'s transmit light (red on a HotSpotRadio-USB) and listen on another radio.');
+    }
+
+    if (preset?.module === 'sa818' && !ports.length && info.hasUsb) {
+      add('module', 'info', 'Radio module', 'To check that the SA818 module answers, turn the USB-C plug to the "Program" side (only the blue light on) and click Check radio again.');
+    }
+    return { node, preset: presetKey || '', steps, serialPorts: ports, moduleCheck: Boolean(preset?.module === 'sa818' && ports.length), at: new Date().toISOString() };
+  }
+
   _mockSettings(node) {
     if (!this.mockState[node]) {
       this.mockState[node] = { txmixaset: 500, txmixbset: 500, echomode: 0, rxboost: 0, preemphasis: 0, deemphasis: 0, plfilter: 0, invertptt: 0, rxcdtype: 3, rxsdtype: 0, rxondelay: 0, txoffdelay: 0, rxmixerset: 500, sidetoneMax: 0, txMax: 151, rxMax: 35 }; // hardware maximums as a CM119 reports them
@@ -318,4 +426,4 @@ class RadioSetup {
   }
 }
 
-module.exports = { RadioSetup, PRESETS, SETTERS, SETTINGS, CTCSS, DCS, parseStats, parseSettings, moduleRequest };
+module.exports = { RadioSetup, PRESETS, compareToPreset, SETTERS, SETTINGS, CTCSS, DCS, parseStats, parseSettings, moduleRequest };

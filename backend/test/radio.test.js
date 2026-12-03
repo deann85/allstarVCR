@@ -86,3 +86,33 @@ test('the HotSpotRadio-USB preset leaves emphasis to the radio module', () => {
   assert.strictEqual(p.settings.deemphasis, 0);
   assert.strictEqual(p.settings.rxsdtype, 0);
 });
+
+test('every preset: ground-to-transmit PTT, active-low COS, no CTCSS line, PL filter on', () => {
+  for (const [k, p] of Object.entries(PRESETS)) {
+    assert.strictEqual(p.settings.invertptt, 0, `${k} invertptt`);
+    assert.strictEqual(p.settings.rxcdtype, 4, `${k} carrierfrom usbinvert`);
+    assert.strictEqual(p.settings.rxsdtype, 0, `${k} ctcssfrom no`);
+    assert.strictEqual(p.settings.plfilter, 1, `${k} plfilter`);
+    assert.strictEqual(p.settings.rxboost, 0, `${k} rxboost`);
+  }
+  assert.deepStrictEqual(PRESETS.hotspotradio.levels, { rxmixerset: 560, txmixaset: 920, txmixbset: 0 });
+});
+
+test('check radio: interface answers, settings compared with the preset, COS stuck on is flagged', async () => {
+  const r = fakeRadio();
+  r.statusOf = () => ({ rxKeyed: true });
+  const c = await r.check('409181', 'hotspotradio');
+  const by = Object.fromEntries(c.steps.map((s) => [s.id, s]));
+  assert.strictEqual(by.usb.status, 'ok');
+  assert.strictEqual(by['set:invertptt'].status, 'ok');
+  assert.strictEqual(by['set:rxcdtype'].status, 'fail'); // the fake driver says carrierfrom usb
+  assert.match(by['set:rxcdtype'].detail, /should be usbinvert/);
+  assert.strictEqual(by['set:plfilter'].status, 'warn');
+  assert.strictEqual(by.cos.status, 'warn');
+  assert.strictEqual(by.ptt.status, 'info');
+  assert.strictEqual(c.steps[1].id, 'set:invertptt'); // PTT first
+  const none = await fakeRadio({ devices: '409182' }).check('409181', 'hotspotradio');
+  assert.strictEqual(none.steps[0].status, 'fail');
+  const noPreset = await fakeRadio().check('409181', '');
+  assert.ok(noPreset.steps.some((s) => s.id === 'preset' && s.status === 'info'));
+});

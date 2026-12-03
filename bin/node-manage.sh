@@ -77,7 +77,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | install-tts | cron-import | cron-restore | usb-mount | usb-eject) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -85,6 +85,25 @@ case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | be
 # tool does the talking; this checks every value again first. Volume 8 and pre/de-emphasis on with
 # the other filters off, as HotSpotRadios specifies (SimpleUSB's own emphasis stays off then).
 SA818_BIN=${SA818_BIN:-/usr/bin/sa818}
+# sa818-check: "radio": JSON {port}. Only asks the module to answer (ASL3's sa818 tool sends
+# AT+DMOCONNECT and expects +DMOCONNECT:0, then reads the firmware version). Changes nothing.
+if [[ "$action" == sa818-check ]]; then
+  [[ -x "$SA818_BIN" ]] || fail "ASL3's sa818 tool isn't installed ($SA818_BIN)."
+  port=$("$NODE_BIN" -e '
+    const r = JSON.parse(process.argv[1] || "null") || {};
+    const p = String(r.port || "");
+    console.log(/^\/dev\/tty(USB|ACM)\d{1,2}$/.test(p) ? p : "");
+  ' "$radio")
+  [[ -n "$port" ]] || fail "Radio check: bad serial port"
+  [[ -c "$port" || "${SA818_TEST_PORT:-}" == 1 ]] || fail "$port isn't there. Turn the HotSpotRadio-USB's USB-C plug to the \"Program\" side (only the blue light on) and check again."
+  if out=$(timeout 15 "$SA818_BIN" --port "$port" version 2>&1); then
+    fw=$(grep -o 'Firmware.*' <<<"$out" | tail -n 1 | cut -c1-80)
+    result true "The radio module answered on $port${fw:+ ($fw)}. Turn the USB-C plug back to the normal side when you're done."
+  else
+    fail "The radio module did not answer on $port ($(tail -n 1 <<<"$out" | cut -c1-120)). Check that the plug is on the \"Program\" side, then try again; if it still doesn't answer, unplug the board for a few seconds."
+  fi
+  exit 0
+fi
 if [[ "$action" == sa818 ]]; then
   [[ -x "$SA818_BIN" ]] || fail "ASL3's sa818 tool isn't installed ($SA818_BIN)."
   mapfile -t a < <("$NODE_BIN" -e '
