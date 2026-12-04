@@ -411,7 +411,7 @@ schedule or Auto-Tune with **Record** ticked, which records from its connect tim
 4. Recordings made for a specific node **stop by themselves if that node drops off your links** for more than
    `RECORD_DROP_GRACE_SEC` (15 s).
 5. Playback shows a colored talker timeline (which directly linked node was keyed, and when) with
-   *Previous/Next transmission*, *Skip gaps* and 1–2× speed.
+   *Previous/Next transmission* and 1–2× speed. Dead air is already cut out when the recording ends (see *Remove silence*, by default also pauses over 6 seconds between transmissions).
 6. Every recording in the list has a play button and a **waveform** of its loudness: tap or click anywhere on it
    to play from there (arrow keys: ±10 s), so the talking in a long recording is easy to find. A recording with
    under 5% sound is marked *Mostly silent*. Each waveform is measured once in the background (`lame --decode`,

@@ -67,10 +67,10 @@ const SECTIONS = [
       {
         key: 'trimSilence',
         label: 'Remove silence from recordings',
-        help: 'When a recording ends, dead air before the net starts and after it ends is cut (a hub ID in an empty channel counts as dead air). The transmission list moves to match.',
+        help: 'When a recording ends, dead air before the net starts and after it ends is cut (a hub ID in an empty channel counts as dead air), and with the second choice so are long pauses between transmissions. The transmission list moves to match.',
         type: 'select',
         options: ['edges', 'gaps', 'off'],
-        fmt: (v) => ({ edges: 'Before and after the net', gaps: 'Also gaps over 1 minute', off: 'Keep everything' })[v],
+        fmt: (v) => ({ edges: 'Before and after the net', gaps: 'Also pauses over 6 seconds', off: 'Keep everything' })[v],
       },
     ],
   },

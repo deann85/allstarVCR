@@ -4,15 +4,16 @@
  *
  * A scheduled recording often starts well before anyone talks (the net is linked at the top of the
  * hour, check-ins start ten minutes later) and runs on after the net closes. This finds where the
- * audio really starts and ends and cuts the rest; in "gaps" mode it also shortens long quiet
- * stretches in the middle. The talker timeline is shifted to match (mapTime).
+ * audio really starts and ends and cuts the rest; in "gaps" mode (the default) it also shortens
+ * every pause between transmissions longer than CUT_GAP_SEC to KEEP_SEC, so playback doesn't wait
+ * through dead air. The talker timeline is shifted to match (mapTime).
  *
- *   mode 'edges': silence before the net and after it (default)
- *   mode 'gaps':  that, and every quiet stretch over GAP_SEC in between shortened to KEEP_SEC
+ *   mode 'edges': silence before the net and after it only
+ *   mode 'gaps':  that, and every quiet stretch over CUT_GAP_SEC in between shortened to KEEP_SEC (default)
  *   mode 'off':   nothing removed
  *
  * "Sound" is a 100 ms window above THRESHOLD_DB (RMS, dBFS); bursts under MIN_RUN_SEC are clicks.
- * Sound separated by less than GAP_SEC belongs to one stretch of activity. A short stretch (under
+ * Sound separated by less than GAP_SEC belongs to one stretch of activity (for finding where the net starts and ends). A short stretch (under
  * ID_MAX_SEC of sound: a hub's ID, a courtesy tone) before the first real activity or after the last
  * is treated as silence too, so an ID played into a silent channel doesn't anchor the start. If
  * nothing qualifies as real activity, only plain silence at the very start and end is removed.
@@ -23,7 +24,8 @@ const WIN_SEC = 0.1;
 const THRESHOLD_DB = -48;
 const MIN_RUN_SEC = 0.3;
 const GAP_SEC = 60;
-const KEEP_SEC = 2;
+const CUT_GAP_SEC = 6; // a pause longer than this between transmissions is shortened
+const KEEP_SEC = 2; // ...to this much quiet
 const PAD_SEC = 1;
 const ID_MAX_SEC = 15;
 const MIN_SAVING_SEC = 20; // don't rewrite a file to save less than this
@@ -142,7 +144,7 @@ function planCuts(flags, total, mode = 'edges') {
     for (let i = 1; i < inside.length; i++) {
       const gapFrom = inside[i - 1].end;
       const gapTo = inside[i].start;
-      if (gapTo - gapFrom > GAP_SEC) cuts.push({ from: gapFrom + KEEP_SEC / 2, to: gapTo - KEEP_SEC / 2 });
+      if (gapTo - gapFrom > CUT_GAP_SEC) cuts.push({ from: gapFrom + KEEP_SEC / 2, to: gapTo - KEEP_SEC / 2 });
     }
   }
   if (end < total) cuts.push({ from: end, to: total });
@@ -244,4 +246,4 @@ function trimFile(src, dst, mode = 'edges') {
   };
 }
 
-module.exports = { MODES, GAP_SEC, KEEP_SEC, wavInfo, soundWindows, planCuts, mapTime, mapTalkers, writeTrimmed, trimFile };
+module.exports = { MODES, GAP_SEC, CUT_GAP_SEC, KEEP_SEC, wavInfo, soundWindows, planCuts, mapTime, mapTalkers, writeTrimmed, trimFile };

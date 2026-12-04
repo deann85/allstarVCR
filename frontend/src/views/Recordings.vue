@@ -13,10 +13,9 @@ import { useRecPlayer } from '../lib/rec-player';
 
 const { recordings, settings, storage, folderInfo, now, load } = useRecordings();
 const selectedId = ref(null);
-const skipSilence = ref(false);
 // One player for the page: list cards, the waveform, the talker timeline and the transmission list
 // all play and seek through it (see lib/rec-player.js).
-const p = useRecPlayer({ onTime: skipGaps });
+const p = useRecPlayer();
 const rate = p.rate;
 // Where the selected recording is (0 when another one, or none, is loaded).
 const t = computed(() => (p.playingId.value && p.playingId.value === selectedId.value ? p.pos.value : 0));
@@ -41,13 +40,6 @@ const oneSource = computed(() => {
 });
 const current = computed(() => talkers.value.find((s) => t.value >= s.start && t.value < s.end));
 
-function skipGaps(a) {
-  if (!skipSilence.value || a.paused || p.playingId.value !== selectedId.value) return;
-  const at = a.currentTime;
-  if (talkers.value.some((s) => at >= s.start && at < s.end)) return;
-  const next = talkers.value.find((s) => s.start > at + 1.5);
-  if (next) a.currentTime = Math.max(0, next.start - 0.5);
-}
 function seek(sec) {
   if (selected.value) p.seekTo(selected.value, Math.max(0, Math.min(sec, dur.value)));
 }
@@ -384,9 +376,6 @@ const statusCls = {
           <div class="mt-3 flex flex-wrap items-center gap-2">
             <button class="btn btn-xs" :disabled="!talkers.length" @click="jump(-1)">« Previous transmission</button>
             <button class="btn btn-xs" :disabled="!talkers.length" @click="jump(1)">Next transmission »</button>
-            <label class="flex items-center gap-1.5 text-xs text-zinc-300" title="Jump over gaps between transmissions while playing">
-              <input v-model="skipSilence" type="checkbox" class="accent-amber-500" :disabled="!talkers.length" /> Skip gaps
-            </label>
             <div class="ml-auto flex overflow-hidden rounded-md border border-zinc-700 text-xs">
               <button
                 v-for="r in [1, 1.25, 1.5, 2]"

@@ -39,10 +39,10 @@ function makeWav(file, totalSec, sound) {
   fs.writeFileSync(file, Buffer.concat([head, data]));
 }
 
-/** A net: transmissions of 20 s with 10 s between them, from..to. */
+/** A net: transmissions of 20 s with 4 s between them (under the gap cut), from..to. */
 const net = (from, to) => {
   const out = [];
-  for (let t = from; t + 20 <= to; t += 30) out.push([t, t + 20]);
+  for (let t = from; t + 20 <= to; t += 24) out.push([t, t + 20]);
   return out;
 };
 
@@ -57,11 +57,11 @@ test('cuts the quiet start (with a hub ID in it) and the quiet end', () => {
   const r = silence.trimFile(src, path.join(d, 'b.wav'), 'edges');
   assert.ok(r, 'something was removed');
   near(r.startSec, 599);
-  near(r.endSec, 1320 - 1191);
+  near(r.endSec, 1320 - 1197); // last transmission ends at 1196 s, plus 1 s
   assert.strictEqual(r.gaps, 0);
   const info = silence.wavInfo(path.join(d, 'b.wav'));
   near(info.dataBytes / info.bytesPerSec, r.durationSec, 0.05);
-  near(r.durationSec, 1191 - 599);
+  near(r.durationSec, 1197 - 599);
   fs.rmSync(d, { recursive: true, force: true });
 });
 
@@ -75,6 +75,23 @@ test('"gaps" also shortens a long pause in the middle; "edges" keeps it', () => 
   assert.strictEqual(edges.gaps, 0);
   assert.strictEqual(gaps.gaps, 1);
   near(gaps.removedSec - edges.removedSec, 540 - 290 - 2, 1.5);
+  fs.rmSync(d, { recursive: true, force: true });
+});
+
+test('"gaps" shortens a short pause between transmissions to about 2 s and keeps the timeline right', () => {
+  const d = tmp();
+  const src = path.join(d, 'a.wav');
+  // net 0:20-0:50 and 1:00-1:40 with a 10 s pause between them; 20 s of dead air at each end
+  makeWav(src, 120, [[20, 50], [60, 100]]);
+  const r = silence.trimFile(src, path.join(d, 'g.wav'), 'gaps');
+  assert.strictEqual(r.gaps, 1);
+  const mid = r.cuts.find((c) => c.from > 40 && c.to < 70);
+  near(mid.to - mid.from, 10 - silence.KEEP_SEC, 0.6);
+  // the second transmission now starts about 2 s after the first ends
+  const mapped = silence.mapTalkers([{ start: 20, end: 50 }, { start: 60, end: 100 }], r.cuts);
+  near(mapped[1].start - mapped[0].end, silence.KEEP_SEC, 0.8);
+  const edges = silence.trimFile(src, path.join(d, 'e.wav'), 'edges');
+  assert.ok(!r.gaps || r.durationSec < edges.durationSec - 5);
   fs.rmSync(d, { recursive: true, force: true });
 });
 
@@ -131,7 +148,7 @@ test('a finished recording is trimmed and its timeline shifted (recorder)', asyn
   await recorder._finalize(rec);
   assert.strictEqual(rec.status, 'ready', rec.error);
   assert.strictEqual(rec.recordedSec, 800);
-  near(rec.durationSec, 771 - 599, 2); // last transmission ends at 770 s, plus 1 s
+  near(rec.durationSec, 765 - 599, 2); // last transmission ends at 764 s, plus 1 s
   near(rec.silenceRemoved.startSec, 599);
   assert.strictEqual(rec.talkers.length, 1);
   near(rec.talkers[0].start, 1, 0.2);

@@ -33,8 +33,8 @@ const RECOMMENDED = {
     // "connected" announcement.
     startDelaySec: 4,
     // Cut dead air from finished recordings: 'edges' (before the net starts and after it ends),
-    // 'gaps' (also quiet stretches over a minute in between), or 'off'.
-    trimSilence: 'edges',
+    // 'gaps' (also pauses over 6 seconds between transmissions, shortened to 2), or 'off'.
+    trimSilence: 'gaps',
   },
   listen: {
     // The shared listening call to the node hangs up this long after the last listener stops.
