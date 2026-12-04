@@ -542,7 +542,7 @@ voices and caches are not included. Recordings stay where they're saved.
 
 Backups contain the node's passwords. Keep the drive or file somewhere safe.
 
-### Talk from a computer or phone (beta)
+### Talk from a computer or phone
 
 **🎙 Talk** in the top bar transmits on the node from the browser's microphone. Arm it once (the
 browser asks for the microphone), then push to talk: hold the **space bar** on a computer, or hold the
