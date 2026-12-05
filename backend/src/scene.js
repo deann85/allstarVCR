@@ -55,8 +55,8 @@ class Scene {
    * location: () => { lat, lon } | null (the node's place); statusOf(node); baseUrl: () => where Chrome
    * reaches this server (http://127.0.0.1:PORT)
    */
-  constructor({ store, cfg, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
-    Object.assign(this, { store, cfg, station, location, statusOf, nodes, weather });
+  constructor({ store, cfg, branding = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
+    Object.assign(this, { store, cfg, branding, station, location, statusOf, nodes, weather });
     this.baseUrl = baseUrl || (() => `http://127.0.0.1:${cfg.port}`);
     this.tokenFile = path.join(cfg.dataDir, 'scene-key');
     this.users = new Set(); // ids of the streams that want the browser running
@@ -122,6 +122,7 @@ class Scene {
       now: now.toISOString(),
       tz,
       callsign: st.callsign || '',
+      branding: this.branding?.view() || null,
       node: this.cfg.localNode,
       settings: { radar: s.radar, radarEvery: s.radarEvery, radarFor: s.radarFor, scroll: s.scroll, weather: s.weather },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,

@@ -37,6 +37,7 @@ const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
 const { Scene } = require('./src/scene');
+const { Branding } = require('./src/branding');
 const { Caster, addressFacing } = require('./src/cast');
 const { Nodes } = require('./src/nodes');
 const { NodeManager } = require('./src/node-manager');
@@ -131,7 +132,10 @@ const releases = new ReleaseCheck(cfg);
 // Live streaming (Broadcastify, Icecast, YouTube, ...): taps the same per-node audio as live listening.
 // The Scene (weather + nets picture): the location comes from the map page's settings.
 let netmapRef = null; // set below, once the map exists
+// Club branding packs (logo, name, colours); the stream card, Scene and widget read them.
+const branding = new Branding({ store, cfg, allowUnsigned: process.env.BRANDING_ALLOW_UNSIGNED === '1' });
 const scene = new Scene({
+  branding,
   store,
   cfg,
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
@@ -148,6 +152,7 @@ const streamer = new Streamer({
   cfg,
   listeners,
   scene,
+  branding,
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
   nodeStatus: (node) => control.statusOf(node),
   localNodes: () => nodes.numbers(),
@@ -322,7 +327,7 @@ app.get('/api/health', (req, res) => res.json({ ok: true, ami: ami.connected }))
 const sceneOpen = (req) => {
   if (req.method !== 'GET' && req.method !== 'HEAD') return false;
   const p = req.path;
-  if (p === '/scene' || p.startsWith('/assets/') || /^\/(favicon|apple-touch-icon|manifest)/.test(p)) return true;
+  if (p === '/branding/logo' || p === '/scene' || p.startsWith('/assets/') || /^\/(favicon|apple-touch-icon|manifest)/.test(p)) return true;
   // The video address has the key in its path (not after a ?) so that a player finds the segments next to the playlist.
   const h = /^\/scene-hls\/([a-f0-9]{32})\//.exec(p);
   if (h) return scene.tokenOk(h[1]);
@@ -364,6 +369,7 @@ try {
 const stationCallsign = () => cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase();
 
 const publicConfig = () => ({
+  branding: branding.view(),
   version: cfg.version,
   build: buildId,
   localNode: cfg.localNode,
@@ -794,6 +800,20 @@ api.post('/streams/install-ffmpeg', wrap(() => {
   return { ok: true, setup: nodeManager.info };
 }));
 api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTools() })));
+
+// --- club branding packs
+api.get('/branding', wrap(() => branding.status()));
+api.post('/branding/import', express.raw({ type: () => true, limit: '6mb' }), wrap((req) => {
+  if (!Buffer.isBuffer(req.body) || !req.body.length) throw new HttpError(400, 'Choose a branding pack file (.aslpack)');
+  const v = branding.import(req.body);
+  broadcast('config', publicConfig());
+  return { ...branding.status(), active: v };
+}));
+api.delete('/branding', wrap(() => {
+  branding.remove();
+  broadcast('config', publicConfig());
+  return branding.status();
+}));
 
 // --- the Scene: the weather + nets picture for YouTube and TVs
 api.get('/scene', wrap(async () => {
@@ -1256,7 +1276,7 @@ api.get('/calendar', wrap((req) => {
   const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 31);
   return { now: new Date().toISOString(), days, occurrences: upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, days }) };
 }));
-const widgetCtx = () => ({ store, cfg, nodedb, control });
+const widgetCtx = () => ({ store, cfg, nodedb, control, branding });
 api.get('/widget', wrap(() => ({
   settings: { ...widget.DEFAULTS, ...store.data.settings.widget },
   defaultCallsign: nodedb.astdbInfo(cfg.localNode)?.callsign || '',
@@ -1639,6 +1659,14 @@ api.get('/recordings/:id/audio', (req, res, next) => {
 app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
+// The club logo (public: the Scene, a TV and the widget have no login). SVGs can't run scripts from here.
+app.get('/branding/logo', (req, res) => {
+  const l = branding.logoFile();
+  if (!l || !fs.existsSync(l.file)) return res.status(404).end();
+  res.set({ 'Content-Type': l.type, 'Cache-Control': 'public, max-age=3600', 'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; sandbox", 'X-Content-Type-Options': 'nosniff' });
+  res.sendFile(l.file);
+});
+
 // The TV picture as HLS (see sceneOpen above for who may fetch it)
 function serveHls(req, res) {
   const { k, id, file } = req.params;
@@ -2001,7 +2029,7 @@ if (cfg.publicPort) {
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer',
       // Allow framing anywhere (QRZ); nothing else may load.
-      'Content-Security-Policy': "default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'",
+      'Content-Security-Policy': "default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; frame-ancestors *; base-uri 'none'; form-action 'none'",
       'Cache-Control': 'public, max-age=120',
     });
     if (req.method !== 'GET' && req.method !== 'HEAD') return res.status(405).end();

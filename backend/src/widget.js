@@ -31,7 +31,7 @@ const dayLabel = (date, today, tomorrow) =>
 
 const DEFAULTS = { enabled: false, callsign: '', title: '', days: 7, theme: 'dark', showNode: true, publicUrl: '' };
 
-function widgetData({ store, cfg, nodedb, control, now = new Date() }) {
+function widgetData({ store, cfg, nodedb, control, branding = null, now = new Date() }) {
   const w = { ...DEFAULTS, ...(store.data.settings.widget || {}) };
   const linked = new Set((control.status?.connections || []).map((c) => c.node));
   const sessions = upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, days: w.days, now })
@@ -53,7 +53,9 @@ function widgetData({ store, cfg, nodedb, control, now = new Date() }) {
   const tf = new Intl.DateTimeFormat('en-CA', { timeZone: cfg.timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const today = tf.format(now);
   const tomorrow = tf.format(new Date(now.getTime() + 86400e3));
+  const club = branding?.current || null;
   return {
+    club: club ? { name: club.name, tagline: club.tagline, website: club.website, colors: club.colors, logo: branding.logoDataUri() } : null,
     callsign: (w.callsign || cfg.callsign || nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase(),
     title: w.title,
     node: w.showNode ? cfg.localNode : null,
@@ -75,8 +77,19 @@ const THEMES = {
 };
 
 /** Standalone HTML page for an <iframe>. */
+/** The club's colours as a widget theme (used unless a ?theme= asks for plain dark or light). */
+function clubTheme(club) {
+  const k = club.colors;
+  return { bg: k.page, panel: k.panel, border: mixHex(k.panel, k.text, 0.18), text: k.text, muted: mixHex(k.text, k.page, 0.4), accent: k.accent, live: k.live, day: mixHex(k.text, k.page, 0.25) };
+}
+function mixHex(a, b, t) {
+  const v = (h, i) => parseInt(h.slice(i, i + 2), 16);
+  return `#${[1, 3, 5].map((i) => Math.round(v(a, i) + (v(b, i) - v(a, i)) * t).toString(16).padStart(2, '0')).join('')}`;
+}
+const pickTheme = (d, theme) => (THEMES[theme] ? THEMES[theme] : d.club ? clubTheme(d.club) : THEMES[d.theme] || THEMES.dark);
+
 function renderHtml(d, { theme } = {}) {
-  const c = THEMES[theme] || THEMES[d.theme] || THEMES.dark;
+  const c = pickTheme(d, theme);
   const byDay = new Map();
   for (const s of d.sessions) {
     if (!byDay.has(s.date)) byDay.set(s.date, []);
@@ -98,7 +111,7 @@ function renderHtml(d, { theme } = {}) {
       .join('')}`
     )
     .join('');
-  const heading = d.callsign || 'AllStarLink';
+  const heading = d.club ? d.club.name : d.callsign || 'AllStarLink';
   return `<!doctype html>
 <html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="refresh" content="300">
@@ -107,6 +120,7 @@ function renderHtml(d, { theme } = {}) {
 *{box-sizing:border-box}html,body{margin:0;background:${c.bg};color:${c.text};font:14px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,Helvetica,Arial,sans-serif}
 .w{padding:14px 16px}
 header{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;border-bottom:2px solid ${c.accent};padding-bottom:8px}
+header .logo{height:34px;max-width:120px;object-fit:contain;margin-right:10px;vertical-align:middle}
 .call{font:700 22px/1.1 ui-monospace,SFMono-Regular,Menlo,Consolas,monospace;letter-spacing:.08em;color:${c.accent}}
 .sub{color:${c.muted};font-size:12px}
 .title{margin-top:8px;font-weight:600}
@@ -129,8 +143,8 @@ footer{margin-top:12px;color:${c.muted};font-size:11px}
 @media (max-width:460px){.row{flex-wrap:wrap}.when{width:auto}}
 </style></head>
 <body><div class="w">
-<header><div class="call">${esc(heading)}</div><div class="sub">On AllStarLink${d.node ? ` · node ${esc(d.node)}` : ''} · next ${esc(d.days)} days</div></header>
-${d.title ? `<div class="title">${esc(d.title)}</div>` : ''}
+<header><div class="call">${d.club?.logo ? `<img class="logo" src="${esc(d.club.logo)}" alt="">` : ''}${esc(heading)}</div><div class="sub">${d.club ? `${esc(d.callsign ? `${d.callsign} · ` : '')}` : ''}On AllStarLink${d.node ? ` · node ${esc(d.node)}` : ''} · next ${esc(d.days)} days</div></header>
+${d.club?.tagline && !d.title ? `<div class="title">${esc(d.club.tagline)}</div>` : ''}${d.title ? `<div class="title">${esc(d.title)}</div>` : ''}
 ${d.sessions.length ? `<ul>${rows}</ul>` : `<div class="empty">No nets scheduled in the next ${esc(d.days)} days.</div>`}
 <footer>Times in ${esc(d.zone.name)}${d.sessions.length ? ', with your local time below' : ''} · updated ${esc(d.updated)} ${esc(d.zone.abbr)}</footer>
 </div>
@@ -151,7 +165,7 @@ ${d.sessions.length ? `<ul>${rows}</ul>` : `<div class="empty">No nets scheduled
 
 /** SVG image for an <img> tag (no scripts; times in the node's timezone only). */
 function renderSvg(d, { theme } = {}) {
-  const c = THEMES[theme] || THEMES[d.theme] || THEMES.dark;
+  const c = pickTheme(d, theme);
   const W = 520;
   const MAX = 14;
   const lines = [];
@@ -196,11 +210,13 @@ function renderSvg(d, { theme } = {}) {
   y += 10;
   body.push(`<text x="16" y="${y + 6}" font-size="10.5" fill="${c.muted}">Times ${esc(d.zone.name)} · updated ${esc(d.updated)} ${esc(d.zone.abbr)}</text>`);
   const H = y + 18;
-  const heading = d.callsign || 'AllStarLink';
+  const heading = d.club ? d.club.name : d.callsign || 'AllStarLink';
+  const logoX = d.club?.logo ? 56 : 16;
   return `<?xml version="1.0" encoding="UTF-8"?>
 <svg xmlns="http://www.w3.org/2000/svg" width="${W}" height="${H}" viewBox="0 0 ${W} ${H}" font-family="system-ui,-apple-system,Segoe UI,Roboto,Helvetica,Arial,sans-serif" role="img" aria-label="${esc(heading)} AllStarLink schedule">
 <rect width="${W}" height="${H}" rx="10" fill="${c.bg}" stroke="${c.border}"/>
-<text x="16" y="32" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="22" font-weight="700" letter-spacing="2" fill="${c.accent}">${esc(heading)}</text>
+${d.club?.logo ? `<image x="14" y="8" width="34" height="30" preserveAspectRatio="xMidYMid meet" href="${esc(d.club.logo)}"/>` : ''}
+<text x="${logoX}" y="32" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="22" font-weight="700" letter-spacing="2" fill="${c.accent}">${esc(heading)}</text>
 <text x="${W - 16}" y="31" text-anchor="end" font-size="11.5" fill="${c.muted}">On AllStarLink${d.node ? ` · node ${esc(d.node)}` : ''}</text>
 <rect x="16" y="42" width="${W - 32}" height="2" fill="${c.accent}"/>
 ${d.title ? `<text x="16" y="60" font-size="12.5" font-weight="600" fill="${c.text}">${esc(d.title.slice(0, 70))}</text>` : ''}

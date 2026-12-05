@@ -5,12 +5,19 @@
  */
 import { computed, nextTick, ref } from 'vue';
 import ThemePreview from '../components/ThemePreview.vue';
+import { branding } from '../lib/branding';
 import ThemeEditor from '../components/ThemeEditor.vue';
 import { prefs } from '../lib/ct';
 import { live } from '../lib/live';
 import { toast } from '../lib/toast';
 import { THEMES, RECIPES, GROUPS, recipeOf, shareCode, readShareCode } from '../lib/theme';
 
+const clubOn = computed(() => Boolean(branding.value && !prefs.themeChosen));
+// Choosing a theme by hand (even the one already selected) means this browser keeps it over the club's colours.
+const choose = (id) => {
+  prefs.theme = id;
+  prefs.themeChosen = true;
+};
 const callsign = computed(() => live.config?.callsign || 'N0CALL');
 const groups = GROUPS.map((g) => ({ ...g, themes: THEMES.filter((t) => t.group === g.id) }));
 const current = computed(() => {
@@ -75,7 +82,14 @@ function importCode() {
   <div class="mx-auto max-w-6xl space-y-5">
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h1 class="text-xl font-bold text-zinc-100">Themes</h1>
-      <span class="text-sm text-zinc-500">Using <span class="text-amber-400">{{ current }}</span>. Saved in this browser only: each phone or computer keeps its own.</span>
+      <span class="text-sm text-zinc-500">Using <span class="text-amber-400">{{ clubOn ? `${branding.name} colours` : current }}</span>. Saved in this browser only: each phone or computer keeps its own.</span>
+    </div>
+
+    <div v-if="branding" class="panel flex flex-wrap items-center gap-3 p-3 text-sm">
+      <img :src="branding.logo" alt="" class="h-8 max-w-[5rem] object-contain" />
+      <span class="flex-1 text-zinc-300">{{ branding.name }} colours {{ clubOn ? 'are in use.' : 'are available.' }}</span>
+      <button v-if="!clubOn" class="btn btn-primary btn-xs" @click="prefs.themeChosen = false">Use club colours</button>
+      <span v-else class="text-xs text-zinc-500">Pick any theme below to use your own instead.</span>
     </div>
 
     <div ref="editorEl" class="scroll-mt-24">
@@ -107,7 +121,7 @@ function importCode() {
           class="rounded-xl border-2 p-1"
           :class="prefs.theme === `custom:${c.id}` ? 'border-amber-500' : 'border-transparent'"
         >
-          <button type="button" class="block w-full text-left" :aria-pressed="prefs.theme === `custom:${c.id}`" @click="prefs.theme = `custom:${c.id}`">
+          <button type="button" class="block w-full text-left" :aria-pressed="prefs.theme === `custom:${c.id}`" @click="choose(`custom:${c.id}`)">
             <ThemePreview :recipe="c.recipe" :callsign="callsign" />
             <div class="flex items-center gap-1.5 px-1 pt-1.5 text-sm font-medium text-zinc-100">
               <span class="truncate">{{ c.name }}</span>
@@ -143,7 +157,7 @@ function importCode() {
             role="radio"
             :aria-checked="prefs.theme === t.id"
             class="block w-full text-left focus:outline-none focus-visible:ring-2 focus-visible:ring-amber-400"
-            @click="prefs.theme = t.id"
+            @click="choose(t.id)"
           >
             <ThemePreview :recipe="t.id === 'system' ? recipeOf('system') : RECIPES[t.id]" :callsign="callsign" />
             <div class="px-1 pt-1.5">

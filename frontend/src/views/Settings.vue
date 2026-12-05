@@ -8,6 +8,7 @@ import NodesPanel from '../components/NodesPanel.vue';
 import NodePower from '../components/NodePower.vue';
 import Net44Panel from '../components/Net44Panel.vue';
 import RegistrationPanel from '../components/RegistrationPanel.vue';
+import BrandingPanel from '../components/BrandingPanel.vue';
 
 const s = ref(null); // { values, recommended, limits, scopes }
 const keepDays = ref(0);
@@ -218,6 +219,7 @@ async function forgetBrowser() {
         </div>
       </section>
 
+      <BrandingPanel />
       <NodesPanel />
 
       <RegistrationPanel />

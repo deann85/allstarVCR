@@ -19,8 +19,10 @@ import { connectLive, live } from './lib/live';
 import { setTimeZone } from './lib/ct';
 import './style.css';
 import { initTheme } from './lib/theme';
+import { initBranding } from './lib/branding';
 
 initTheme();
+initBranding();
 
 // The Scene (weather + nets picture for a stream or a TV) is a page of its own: no menu, no login, no socket.
 if (location.pathname === '/scene') {
@@ -59,7 +61,7 @@ const router = createRouter({
 // Page title: "Dashboard · N0CALL 12345" (callsign and node come from the server's settings).
 const setTitle = () => {
   const c = live.config;
-  const station = c ? [c.callsign, c.localNode].filter(Boolean).join(' ') : '';
+  const station = c?.branding ? [c.branding.name, c.callsign].filter(Boolean).join(' · ') : c ? [c.callsign, c.localNode].filter(Boolean).join(' ') : '';
   document.title = `${router.currentRoute.value.meta.title || 'Dashboard'} · ${station || 'AllStar Node Dashboard'}`;
 };
 router.afterEach(setTitle);
@@ -69,7 +71,12 @@ connectLive();
 // Load the node's timezone before the first render, so no view starts out in the wrong zone.
 fetch('/api/config')
   .then((r) => (r.ok ? r.json() : null))
-  .then((c) => c && setTimeZone(c.timezone))
+  .then((c) => {
+    if (!c) return;
+    setTimeZone(c.timezone);
+    // Known before the first paint, so a branded node never flashes the stock look.
+    live.config ||= c;
+  })
   .catch(() => {})
   .finally(() => createApp(App).use(router).mount('#app'));
 }

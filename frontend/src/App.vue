@@ -9,6 +9,7 @@ import HeaderListen from './components/HeaderListen.vue';
 import HeaderTalk from './components/HeaderTalk.vue';
 import TalkPad from './components/TalkPad.vue';
 import { talk } from './lib/talk';
+import { branding } from './lib/branding';
 
 const links = [
   { to: '/', label: 'Dashboard' },
@@ -40,6 +41,8 @@ const reload = () => window.location.reload();
             :class="!live.wsConnected ? 'bg-red-500 animate-pulse' : keyed ? 'bg-red-500 shadow-glow-red' : 'bg-emerald-400 shadow-glow-green'"
             :title="live.wsConnected ? 'Live' : 'Reconnecting to server…'"
           ></span>
+          <img v-if="branding" :src="branding.logo" :alt="branding.name" class="h-8 max-w-[7rem] object-contain" />
+          <span v-if="branding" class="max-w-[14rem] truncate text-sm font-semibold text-zinc-100" :title="branding.tagline">{{ branding.shortName }}</span>
           <span class="font-mono text-sm font-bold tracking-widest text-amber-400">{{ live.config?.callsign || 'ASL' }}</span>
           <span class="font-mono text-sm tracking-wider text-zinc-300">{{ live.config?.localNode || '——' }}</span>
           <span v-if="live.config?.nodeDescription" class="hidden max-w-[16rem] truncate text-xs text-zinc-500 xl:inline">{{ live.config.nodeDescription }}</span>
@@ -78,7 +81,7 @@ const reload = () => window.location.reload();
 
     <footer class="border-t border-zinc-900 py-3 text-center text-[11px] text-zinc-600">
       <template v-if="live.config?.callsign">{{ live.config.callsign }} · </template>node {{ live.config?.localNode }}<template v-if="live.config?.nodeLocation"> · {{ live.config.nodeLocation }}</template>
-      · allstarVCR v{{ live.config?.version }} · times shown in {{ tz.name }} ({{ tz.id }})
+      · <template v-if="branding">{{ branding.name }} · powered by </template>allstarVCR v{{ live.config?.version }} · times shown in {{ tz.name }} ({{ tz.id }})
       <div class="mt-1"><UpdatesStatus variant="footer" /></div>
     </footer>
     <Toasts />

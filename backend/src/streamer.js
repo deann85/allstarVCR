@@ -154,9 +154,9 @@ class Streamer extends EventEmitter {
    * station: () => ({ callsign, node }) for captions and stream names
    * nodeStatus: (node) => status of a local node (connections, keyed) for the "now talking" caption
    */
-  constructor({ store, cfg, listeners, scene = null, station = () => ({}), nodeStatus = () => null, localNodes = () => [] }) {
+  constructor({ store, cfg, listeners, scene = null, branding = null, station = () => ({}), nodeStatus = () => null, localNodes = () => [] }) {
     super();
-    Object.assign(this, { store, cfg, listeners, scene, station, nodeStatus, localNodes });
+    Object.assign(this, { store, cfg, listeners, scene, branding, station, nodeStatus, localNodes });
     this.hlsDir = path.join(cfg.dataDir, 'scene-hls');
     this.dir = path.join(cfg.dataDir, 'streams');
     this.secretsFile = path.join(cfg.dataDir, 'stream-secrets.json');
@@ -464,7 +464,8 @@ class Streamer extends EventEmitter {
 
   _stationName(d) {
     const s = this.station() || {};
-    return [s.callsign, `AllStar node ${d.node}`].filter(Boolean).join(' - ');
+    const club = this.branding?.current;
+    return club ? [club.name, s.callsign].filter(Boolean).join(' - ') : [s.callsign, `AllStar node ${d.node}`].filter(Boolean).join(' - ');
   }
 
   // ------------------------------------------------------------ Icecast (Broadcastify)
@@ -549,8 +550,11 @@ class Streamer extends EventEmitter {
       r.sceneUser = d.id;
       display = await this.scene.acquire(d.id); // throws {needs} when Chrome/Xvfb are missing
     }
-    const image = fs.existsSync(this._imageFile(d.id)) ? this._imageFile(d.id) : this.defaultImage;
+    // Picture: the stream's own, else the club's branded card, else the allstarVCR card.
+    const clubCard = fs.existsSync(this._imageFile(d.id)) ? null : await this.branding?.cardFile(this.ffmpegBin).catch(() => null);
+    const image = fs.existsSync(this._imageFile(d.id)) ? this._imageFile(d.id) : clubCard || this.defaultImage;
     const font = FONTS.find((f) => fs.existsSync(f));
+    const club = this.branding?.current;
     // 1280x720 at 10 frames/s, a keyframe every 2 s, constant 1500 kbit/s: what YouTube expects (with
     // less it warns "not receiving enough video"; a still picture alone compresses to ~300 kbit/s, so
     // x264 pads it, which costs nothing). The picture is decoded ONCE and repeated from memory, and
@@ -569,7 +573,7 @@ class Streamer extends EventEmitter {
         }
       }, 1000);
       const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
-      vf += `${vf ? ',' : ''}drawbox=x=0:y=ih-64:w=iw:h=64:color=0x09090b@0.78:t=fill,drawtext=fontfile=${esc(font)}:textfile=${esc(this._captionFile(d))}:reload=1:fontcolor=0xfbbf24:fontsize=30:x=28:y=h-46`;
+      vf += `${vf ? ',' : ''}drawbox=x=0:y=ih-64:w=iw:h=64:color=${club ? `0x${club.colors.page.slice(1)}` : '0x09090b'}@0.78:t=fill,drawtext=fontfile=${esc(font)}:textfile=${esc(this._captionFile(d))}:reload=1:fontcolor=${club ? `0x${club.colors.accent.slice(1)}` : '0xfbbf24'}:fontsize=30:x=28:y=h-46`;
     }
     const { width, height } = this.scene?.size || { width: 1280, height: 720 };
     const video = sceneVideo

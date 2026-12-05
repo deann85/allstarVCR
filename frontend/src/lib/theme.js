@@ -8,6 +8,7 @@
  */
 import { watch } from 'vue';
 import { prefs } from './ct';
+import { live } from './live';
 import { THEMES, RECIPES, GROUPS } from '../themes';
 import { themeVars, cleanRecipe } from '../theme-build';
 
@@ -34,9 +35,18 @@ export const cssVars = (vars) =>
     .map(([k, v]) => `${k}:${v}`)
     .join(';');
 
+/** The look a branding pack asks for, as a theme recipe (used until this browser picks its own theme). */
+export function clubRecipe(b) {
+  const k = b?.colors;
+  if (!k) return null;
+  return cleanRecipe({ light: k.light, accent: k.accent, second: k.second, page: k.page, panel: k.panel, tint: k.page, tintAmount: k.light ? 0.06 : 0.14, over: { 200: k.text } });
+}
+const clubActive = () => Boolean(live.config?.branding && !prefs.themeChosen);
+
 function apply(id) {
   const root = document.documentElement;
-  const custom = customOf(id);
+  const club = clubActive() ? clubRecipe(live.config.branding) : null;
+  const custom = club ? { recipe: club } : customOf(id);
   let el = document.getElementById('custom-theme');
   if (custom) {
     if (!el) {
@@ -61,7 +71,11 @@ function apply(id) {
 export function initTheme() {
   if (String(prefs.theme).startsWith('custom:') && !customOf(prefs.theme)) prefs.theme = 'dark';
   apply(prefs.theme);
-  watch(() => [prefs.theme, JSON.stringify(customOf(prefs.theme))], () => apply(prefs.theme));
+  watch(() => [prefs.theme, JSON.stringify(customOf(prefs.theme)), live.config?.branding?.rev, prefs.themeChosen], () => apply(prefs.theme));
+  // Picking a theme by hand means this browser keeps it, whatever colours a branding pack asks for.
+  let ready = false;
+  watch(() => prefs.theme, () => ready && (prefs.themeChosen = true));
+  setTimeout(() => (ready = true), 0);
   // "Match this device" follows the device switching between light and dark.
   window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => prefs.theme === 'system' && apply('system'));
 }
