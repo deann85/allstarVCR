@@ -588,7 +588,7 @@ class Streamer extends EventEmitter {
       : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
          '-b:v', '1500k', '-minrate', '1500k', '-maxrate', '1500k', '-bufsize', '3000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1'];
     const outFmt = hls
-      ? ['-f', 'hls', '-hls_time', '2', '-hls_list_size', '6', '-hls_flags', 'delete_segments+omit_endlist+independent_segments', '-hls_segment_filename', path.join(this.hlsDir, d.id, 'seg%d.ts')]
+      ? ['-f', 'hls', '-hls_time', '4', '-hls_list_size', '6', '-hls_flags', 'delete_segments+omit_endlist+independent_segments', '-hls_segment_filename', path.join(this.hlsDir, d.id, 'seg%d.ts')]
       : ['-f', 'flv'];
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin',

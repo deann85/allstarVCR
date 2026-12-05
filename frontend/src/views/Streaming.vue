@@ -157,6 +157,15 @@ const hlsUrl = (s) => (sc.value ? `${location.origin}/scene-hls/${sc.value.key}/
 const tvs = ref(null); // null: not looked yet
 const finding = ref(false);
 const casting = ref([]);
+const sentTo = ref('');
+const viewers = ref([]);
+let viewTimer = null;
+const pollViewers = async () => {
+  const r = await api.get('/cast/viewers').catch(() => null);
+  if (r) ((viewers.value = r.viewers), (casting.value = r.playing));
+};
+onMounted(() => (viewTimer = setInterval(() => casting.value.length && pollViewers(), 4000)));
+onUnmounted(() => clearInterval(viewTimer));
 async function findTvs() {
   finding.value = true;
   const r = await attempt(() => api.get('/cast/devices'));
@@ -169,7 +178,11 @@ async function findTvs() {
 const castingTo = (t) => casting.value.some((c) => c.host === t.host);
 async function castTo(s, t) {
   const r = await attempt(() => api.post('/cast/play', { host: t.host, name: t.name, streamId: s.id }), `Sent to ${t.name}`);
-  if (r) casting.value = r.playing;
+  if (r) {
+    casting.value = r.playing;
+    sentTo.value = r.sent;
+    viewers.value = r.viewers;
+  }
 }
 async function stopCast(t) {
   const r = await attempt(() => api.post('/cast/stop', { host: t.host }), 'Stopped');
@@ -348,6 +361,11 @@ async function removePicture(s) {
             <button class="btn btn-primary btn-xs" :disabled="finding" @click="findTvs">{{ finding ? 'Looking…' : tvs ? 'Look again' : 'Find TVs' }}</button>
           </div>
           <div v-if="tvs && !tvs.length" class="mt-1 text-zinc-500">No TVs found. They must be on the same network as this computer.</div>
+          <div v-if="casting.length" class="mt-2 rounded border border-zinc-800 p-2">
+            <div>Sent to the TV: <code class="break-all font-mono text-zinc-300">{{ sentTo || casting[0].url?.replace(/\/scene-hls\/[a-f0-9]{32}\//, '/scene-hls/&lt;key&gt;/') }}</code></div>
+            <div v-if="viewers.length" class="text-emerald-400">The TV is fetching it: <span v-for="w in viewers" :key="w.ip">{{ w.ip }} ({{ w.requests }} requests, {{ w.agoSec }} s ago) </span></div>
+            <div v-else class="text-warn-300">Nothing has fetched the stream yet. If this stays so, the TV can't reach this computer at that address (check the address above is the one on your home network, and that no firewall blocks port {{ sentTo?.match(/:(\d+)\//)?.[1] }}).</div>
+          </div>
           <ul v-if="tvs?.length" class="mt-2 space-y-1">
             <li v-for="t in tvs" :key="t.host" class="flex items-center gap-2">
               <span class="flex-1 text-zinc-200">{{ t.name }} <span class="text-zinc-500">{{ t.model }}</span></span>

@@ -809,7 +809,10 @@ api.post('/scene/install-browser', wrap(() => {
 api.get('/scene/data', wrap(() => scene.data()));
 // Chromecast / TVs with Chromecast built in
 const caster = new Caster();
-api.get('/cast/devices', wrap(async () => ({ devices: await caster.devices(), playing: caster.list() })));
+const hlsHits = new Map(); // viewer address -> { at, n }
+const viewers = () => [...hlsHits].map(([ip, h]) => ({ ip, agoSec: Math.round((Date.now() - h.at) / 1000), requests: h.n })).sort((a, b) => a.agoSec - b.agoSec).slice(0, 5);
+api.get('/cast/devices', wrap(async () => ({ devices: await caster.devices(), playing: caster.list(), viewers: viewers() })));
+api.get('/cast/viewers', wrap(() => ({ playing: caster.list(), viewers: viewers() })));
 api.post('/cast/play', wrap(async (req) => {
   const { host, name, streamId } = req.body || {};
   if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(String(host))) throw new HttpError(400, 'Pick a TV from the list');
@@ -818,8 +821,10 @@ api.post('/cast/play', wrap(async (req) => {
   if (!d.on) throw new HttpError(400, 'Turn the TV stream on first');
   const me = addressFacing(host);
   if (!me) throw new HttpError(500, 'This computer has no network address the TV could reach');
-  await caster.play(host, String(name || '').slice(0, 60), `http://${me}:${cfg.port}/scene-hls/${scene.token}/${d.id}/index.m3u8`);
-  return { playing: caster.list() };
+  const url = `http://${me}:${cfg.port}/scene-hls/${scene.token}/${d.id}/index.m3u8`;
+  hlsHits.clear();
+  await caster.play(host, String(name || '').slice(0, 60), url);
+  return { playing: caster.list(), sent: url.replace(scene.token, '<key>'), viewers: viewers() };
 }));
 api.post('/cast/stop', wrap(async (req) => {
   await caster.stop(String(req.body?.host || ''));
@@ -1631,6 +1636,13 @@ app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 app.get('/scene-hls/:k/:id/:file', (req, res) => {
   const { id, file } = req.params;
   if (!/^[a-f0-9]{12}$/.test(id) || !/^(index\.m3u8|seg\d+\.ts)$/.test(file)) return res.status(404).end();
+  // Who is watching (shown on the Streaming page, to tell whether a TV reached the stream).
+  const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
+  const hit = (hlsHits.get(ip) || { first: Date.now(), n: 0 });
+  hit.at = Date.now();
+  hit.n++;
+  if (hit.n === 1) console.log(`[scene] ${ip} started fetching the TV stream (${file})`);
+  hlsHits.set(ip, hit);
   res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
   res.type(file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
   res.sendFile(path.join(streamer.hlsDir, id, file), (e) => e && !res.headersSent && res.status(404).end());
