@@ -269,6 +269,15 @@ class Scene {
     });
   }
 
+  /** One PNG of the virtual screen right now, or null when it is not running. */
+  snapshot(ffmpegBin = 'ffmpeg') {
+    if (!this.display) return Promise.resolve(null);
+    return new Promise((resolve) => {
+      execFile(ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-f', 'x11grab', '-video_size', `${SIZE.width}x${SIZE.height}`, '-i', `${this.display}.0`, '-frames:v', '1', '-f', 'image2', '-c:v', 'png', 'pipe:1'],
+        { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024, timeout: 10000 }, (e, out) => resolve(e || !out?.length ? null : out));
+    });
+  }
+
   restartBrowser() {
     const c = this.proc.chrome;
     if (!c) return;

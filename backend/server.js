@@ -798,7 +798,7 @@ api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTo
 // --- the Scene: the weather + nets picture for YouTube and TVs
 api.get('/scene', wrap(async () => {
   const t = await scene.checkTools();
-  return { settings: scene.settings, tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) }, key: scene.token };
+  return { settings: scene.settings, tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) }, key: scene.token, hlsPort: hlsPort() };
 }));
 api.put('/scene', wrap((req) => scene.saveSettings(req.body || {})));
 api.post('/scene/key', wrap(() => ({ key: scene.newToken() })));
@@ -807,8 +807,15 @@ api.post('/scene/install-browser', wrap(() => {
   return { ok: true, setup: nodeManager.info };
 }));
 api.get('/scene/data', wrap(() => scene.data()));
+// One frame of what the virtual screen shows right now (to see what the stream is capturing)
+api.get('/scene/frame.png', wrap(async (req, res) => {
+  const png = await scene.snapshot(streamer.ffmpegBin);
+  if (!png) throw new HttpError(404, 'The picture is not running: turn a stream with the weather picture on first');
+  res.set('Cache-Control', 'no-store').type('png').send(png);
+}));
 // Chromecast / TVs with Chromecast built in
 const caster = new Caster();
+const hlsPort = () => (tlsOpts ? cfg.sceneStreamPort : cfg.port);
 const hlsHits = new Map(); // viewer address -> { at, n }
 const viewers = () => [...hlsHits].map(([ip, h]) => ({ ip, agoSec: Math.round((Date.now() - h.at) / 1000), requests: h.n })).sort((a, b) => a.agoSec - b.agoSec).slice(0, 5);
 api.get('/cast/devices', wrap(async () => ({ devices: await caster.devices(), playing: caster.list(), viewers: viewers() })));
@@ -821,7 +828,7 @@ api.post('/cast/play', wrap(async (req) => {
   if (!d.on) throw new HttpError(400, 'Turn the TV stream on first');
   const me = addressFacing(host);
   if (!me) throw new HttpError(500, 'This computer has no network address the TV could reach');
-  const url = `http://${me}:${cfg.port}/scene-hls/${scene.token}/${d.id}/index.m3u8`;
+  const url = `http://${me}:${hlsPort()}/scene-hls/${scene.token}/${d.id}/index.m3u8`;
   hlsHits.clear();
   await caster.play(host, String(name || '').slice(0, 60), url);
   return { playing: caster.list(), sent: url.replace(scene.token, '<key>'), viewers: viewers() };
@@ -1633,12 +1640,13 @@ app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
 // The TV picture as HLS (see sceneOpen above for who may fetch it)
-app.get('/scene-hls/:k/:id/:file', (req, res) => {
-  const { id, file } = req.params;
+function serveHls(req, res) {
+  const { k, id, file } = req.params;
+  if (!scene.tokenOk(k)) return res.status(401).end();
   if (!/^[a-f0-9]{12}$/.test(id) || !/^(index\.m3u8|seg\d+\.ts)$/.test(file)) return res.status(404).end();
   // Who is watching (shown on the Streaming page, to tell whether a TV reached the stream).
   const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
-  const hit = (hlsHits.get(ip) || { first: Date.now(), n: 0 });
+  const hit = hlsHits.get(ip) || { first: Date.now(), n: 0 };
   hit.at = Date.now();
   hit.n++;
   if (hit.n === 1) console.log(`[scene] ${ip} started fetching the TV stream (${file})`);
@@ -1646,7 +1654,8 @@ app.get('/scene-hls/:k/:id/:file', (req, res) => {
   res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
   res.type(file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
   res.sendFile(path.join(streamer.hlsDir, id, file), (e) => e && !res.headersSent && res.status(404).end());
-});
+}
+app.get('/scene-hls/:k/:id/:file', serveHls);
 
 // --- static frontend (built by Vite into ./public)
 if (fs.existsSync(path.join(cfg.staticDir, 'index.html'))) {
@@ -1952,6 +1961,20 @@ listener.listen(cfg.port, cfg.host, () => {
   console.log(`[http] ASL dashboard for ${cfg.callsign ? `${cfg.callsign} ` : ''}node ${cfg.localNode} on ${tlsOpts ? 'https' : 'http'}://${cfg.host}:${cfg.port} (scheduler TZ ${cfg.timezone})`);
   if (!authEnabled) console.warn('[http] DASHBOARD_ADMIN_USER/DASHBOARD_ADMIN_PASSWORD not set: anyone who can reach this port can key your node.');
 });
+
+// ------------------------------------------------------------------ TV picture over plain http
+// A Chromecast or TV can't open the dashboard's https (self-signed certificate), so when the dashboard
+// is https the TV stream (and nothing else) is also served over http on its own port, local network only.
+if (tlsOpts) {
+  const tv = express();
+  tv.disable('x-powered-by');
+  tv.use((req, res, next) => (onPublicAddress(req) ? res.status(403).end() : next()));
+  tv.get('/scene-hls/:k/:id/:file', serveHls);
+  tv.use((req, res) => res.status(404).end());
+  const tvServer = http.createServer(tv);
+  tvServer.on('error', (e) => console.error(`[scene] TV stream port ${cfg.sceneStreamPort}: ${e.message}`));
+  tvServer.listen(cfg.sceneStreamPort, cfg.host, () => console.log(`[scene] TV stream on http://${cfg.host}:${cfg.sceneStreamPort}`));
+}
 
 // ------------------------------------------------------------------ public widget listener
 // A separate, minimal server that serves ONLY the read-only widget. No dashboard, no API, no

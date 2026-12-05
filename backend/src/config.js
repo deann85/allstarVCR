@@ -106,6 +106,10 @@ const config = {
     idleHangupSec: Math.max(0, int(env.LISTEN_IDLE_HANGUP_SEC, 10)),
   },
 
+  // The TV picture (HLS) must be plain http for a Chromecast or TV, even when the dashboard is https:
+  // then this extra port serves only that stream (local network only, secret key in the address).
+  sceneStreamPort: int(env.SCENE_STREAM_PORT, 18082),
+
   // Public, read-only widget listener (for a QRZ page). Off unless a port is set. It serves ONLY the
   // widget; forward this port (never PORT) on your router if you want the widget visible online.
   publicPort: int(env.PUBLIC_WIDGET_PORT, 0),

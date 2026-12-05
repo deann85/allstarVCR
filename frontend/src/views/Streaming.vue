@@ -151,7 +151,9 @@ const loadScene = async () => {
 onMounted(loadScene);
 watch(() => setup.value?.lastResult, loadScene);
 const sceneUrl = computed(() => (sc.value ? `${location.origin}/scene?k=${sc.value.key}` : ''));
-const hlsUrl = (s) => (sc.value ? `${location.origin}/scene-hls/${sc.value.key}/${s.id}/index.m3u8` : '');
+// Plain http on its own port (a Chromecast or TV can't use the dashboard's https)
+const hlsUrl = (s) => (sc.value ? `http://${location.hostname}:${sc.value.hlsPort}/scene-hls/${sc.value.key}/${s.id}/index.m3u8` : '');
+const frameAt = ref(0);
 
 // Cast to a Chromecast / TV with Chromecast built in
 const tvs = ref(null); // null: not looked yet
@@ -353,6 +355,10 @@ async function removePicture(s) {
         <div>
           Page for a TV's web browser (the picture only, no sound; use the video address or cast for sound):
           <a :href="sceneUrl" target="_blank" class="font-mono text-amber-400 hover:underline">{{ sceneUrl }}</a>
+        </div>
+        <div v-if="s.on">
+          <button class="btn btn-ghost btn-xs" @click="frameAt = Date.now()">What the stream is showing</button>
+          <img v-if="frameAt" :key="frameAt" :src="`/api/scene/frame.png?t=${frameAt}`" class="mt-2 w-full max-w-md rounded border border-zinc-800" alt="No picture yet: wait a few seconds and try again" />
         </div>
         <div v-if="!s.on" class="text-zinc-500">Turn the stream on first: the video address only works while it is on.</div>
         <div v-else class="border-t border-zinc-800 pt-2">
