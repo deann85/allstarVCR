@@ -8,6 +8,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { execFile } = require('child_process');
 const os = require('os');
 const crypto = require('crypto');
 const express = require('express');
@@ -37,7 +38,8 @@ const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
 const { Scene } = require('./src/scene');
-const { SceneMedia } = require('./src/scene-media');
+const { SceneMedia, limits: mediaLimits } = require('./src/scene-media');
+const { TvStation, ARM } = require('./src/tv');
 const { Branding } = require('./src/branding');
 const { Caster, addressFacing } = require('./src/cast');
 const { Nodes } = require('./src/nodes');
@@ -135,10 +137,21 @@ const releases = new ReleaseCheck(cfg);
 let netmapRef = null; // set below, once the map exists
 // Club branding packs (logo, name, colours); the stream card, Scene and widget read them.
 const branding = new Branding({ store, cfg, allowUnsigned: process.env.BRANDING_ALLOW_UNSIGNED === '1' });
-const sceneMedia = new SceneMedia({ store, dataDir: cfg.dataDir });
+// A video's length, for programs and ad breaks (ffprobe comes with ffmpeg).
+const probeLength = (file) =>
+  new Promise((resolve) =>
+    execFile(cfg.ffmpegBin.replace(/ffmpeg$/, 'ffprobe'), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { timeout: 20000 }, (e, out) =>
+      resolve(e ? null : parseFloat(String(out)) || null)
+    )
+  );
+let tvStation = null;
+const sceneMedia = new SceneMedia({ store, dataDir: cfg.dataDir, probe: probeLength, onRemove: (id) => tvStation?.forgetMedia(id) });
+// TV station: ads, programs, lower thirds, ticker, slates, the as-run log, the picture's size.
+tvStation = new TvStation({ store, dataDir: cfg.dataDir, media: sceneMedia, tz: () => cfg.timezone });
 const scene = new Scene({
   branding,
   media: sceneMedia,
+  tv: tvStation,
   store,
   cfg,
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
@@ -159,6 +172,7 @@ const streamer = new Streamer({
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
   nodeStatus: (node) => control.statusOf(node),
   localNodes: () => nodes.numbers(),
+  output: () => tvStation.settings.output,
 });
 // Radio page: the SimpleUSB interface and an SA818 radio module.
 const radio = new RadioSetup({ ami, cfg, nodes, statusOf: (n) => control.statusOf(n) });
@@ -334,10 +348,12 @@ const sceneOpen = (req) => {
   // The video address has the key in its path (not after a ?) so that a player finds the segments next to the playlist.
   const h = /^\/scene-hls\/([a-f0-9]{32})\//.exec(p);
   if (h) return scene.tokenOk(h[1]);
-  return (p === '/api/scene/data' || /^\/api\/scene\/media\/[0-9a-f-]{36}\/file$/.test(p)) && scene.tokenOk(req.query.k);
+  return (p === '/api/scene/data' || p === '/api/scene/cue' || /^\/api\/scene\/media\/[0-9a-f-]{36}\/file$/.test(p)) && scene.tokenOk(req.query.k);
 };
+// The Scene page in the stream's own browser reports what went on the air (as-run log, a video's sound).
+const scenePost = (req) => req.method === 'POST' && req.path === '/api/scene/played' && scene.tokenOk(req.query.k);
 app.use((req, res, next) => {
-  if (!authEnabled || sceneOpen(req)) return next();
+  if (!authEnabled || sceneOpen(req) || scenePost(req)) return next();
   const left = cookieSecondsLeft(req);
   if (left > 0 && !remember.needsRenewal(left)) return next();
   if (basicOk(req)) {
@@ -837,7 +853,7 @@ api.post('/scene/install-browser', wrap(() => {
 api.get('/scene/data', wrap(() => scene.data()));
 // The operator's pictures and videos for the Scene's full-screen breaks.
 api.get('/scene/media', wrap(() => sceneMedia.list));
-api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name)));
+api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name, { breaks: req.query.breaks !== '0' })));
 api.put('/scene/media/order', wrap((req) => sceneMedia.order(req.body?.ids)));
 api.put('/scene/media/:id', wrap((req) => sceneMedia.update(req.params.id, req.body || {})));
 api.delete('/scene/media/:id', wrap((req) => sceneMedia.remove(req.params.id)));
@@ -851,6 +867,58 @@ api.get('/scene/media/:id/file', (req, res, next) => {
     next(e);
   }
 });
+// --- TV station (see src/tv.js). The page asks for cues every second and reports what it put on the air.
+api.get('/scene/cue', wrap((req) => tvStation.cuesSince(req.query.since)));
+api.post('/scene/played', wrap((req) => {
+  const b = req.body || {};
+  // Only the stream's own browser (mode=stream) reports; a TV's or the control room's preview doesn't.
+  const m = b.mediaId ? sceneMedia.list.find((x) => x.id === b.mediaId) : null;
+  if (b.event === 'end') {
+    if (m && streamer.clip?.file === sceneMedia.fileOf(m)) streamer.playClip(null);
+    return { ok: true };
+  }
+  if (m?.kind === 'video' && m.sound) streamer.playClip(sceneMedia.fileOf(m), Number(b.offset) || 0);
+  else if (streamer.clip && b.kind !== 'third') streamer.playClip(null);
+  return tvStation.played(b);
+}));
+const tvView = async () => ({
+  settings: tvStation.settings,
+  ads: tvStation.data.ads,
+  programs: tvStation.data.programs,
+  thirds: tvStation.data.thirds,
+  slate: tvStation.slate,
+  pc: !ARM,
+  limits: mediaLimits(),
+  hw: streamer.hw,
+  schedules: store.data.schedules.filter((x) => x.enabled !== false).map((x) => ({ id: x.id, label: x.label || x.netName || `Node ${x.node} at ${x.connect}` })),
+  onAir: { program: tvStation.programNow(new Date(), [], scene.settings.fullFor), screen: scene.display ? `${scene.screenSize.width}x${scene.screenSize.height}` : null, encoders: [...streamer.run.values()].map((r) => r.encoder).filter(Boolean) },
+});
+api.get('/tv', wrap(tvView));
+api.put('/tv/settings', wrap(async (req) => {
+  const before = JSON.stringify(tvStation.settings.output);
+  tvStation.saveSettings(req.body || {});
+  // A new picture size, frame rate, bitrate or encoder: the streams that show the Scene start again.
+  if (JSON.stringify(tvStation.settings.output) !== before) await streamer.restartScene();
+  return tvView();
+}));
+for (const kind of ['ads', 'programs', 'thirds']) {
+  api.post(`/tv/${kind}`, wrap((req) => tvStation.add(kind, req.body || {})));
+  api.put(`/tv/${kind}/:id`, wrap((req) => tvStation.update(kind, req.params.id, req.body || {})));
+  api.delete(`/tv/${kind}/:id`, wrap((req) => tvStation.remove(kind, req.params.id)));
+}
+api.post('/tv/cue', wrap((req) => tvStation.cue(req.body || {})));
+api.post('/tv/slate', wrap((req) => tvStation.setSlate(req.body || {})));
+api.get('/tv/media-uses/:id', wrap((req) => ({ uses: tvStation.usesOf(req.params.id) })));
+api.get('/tv/asrun', wrap((req) => tvStation.asRun(req.query).slice(0, 2000)));
+api.get('/tv/asrun.csv', wrap((req, res) => {
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="as-run-${String(req.query.from || 'all').replace(/[^\d-]/g, '')}.csv"` });
+  res.send(tvStation.asRunCsv(req.query));
+}));
+api.post('/tv/hw-check', wrap(() => streamer.checkHw(true)));
+api.post('/tv/gpu-access', wrap(() => {
+  nodeManager.gpuAccess();
+  return { ok: true, setup: nodeManager.info };
+}));
 // One frame of what the virtual screen shows right now (to see what the stream is capturing)
 api.get('/scene/frame.png', wrap(async (req, res) => {
   const png = await scene.snapshot(streamer.ffmpegBin);

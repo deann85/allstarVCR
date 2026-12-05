@@ -12,9 +12,13 @@ const path = require('path');
 const crypto = require('crypto');
 const { HttpError } = require('./validate');
 
-const MAX_FILE = 200 * 1024 * 1024;
-const MAX_TOTAL = 1024 * 1024 * 1024;
-const MAX_ITEMS = 40;
+// A PC (x86) runs a whole TV station (ads, programs: longer videos); a Raspberry Pi keeps to a little.
+const BIG = !/^arm/.test(process.arch);
+const MB = 1024 * 1024;
+const MAX_FILE = (BIG ? 2048 : 200) * MB;
+const MAX_TOTAL = (BIG ? 20480 : 1024) * MB;
+const MAX_ITEMS = BIG ? 300 : 40;
+const sizeText = (b) => (b >= 1024 * MB ? `${Math.round(b / 1024 / MB)} GB` : `${Math.round(b / MB)} MB`);
 const MAX_SECONDS = 600; // the longest a picture shows, or a looping video plays, or a video is allowed to run
 const EXT = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/gif': 'gif', 'video/mp4': 'mp4', 'video/webm': 'webm' };
 
@@ -37,8 +41,11 @@ function sniff(b) {
 }
 
 class SceneMedia {
-  constructor({ store, dataDir }) {
+  /** probe: (file) => Promise<seconds|null>, a video's length (ffprobe); onRemove(id): something else used it */
+  constructor({ store, dataDir, probe = null, onRemove = null }) {
     this.store = store;
+    this.probe = probe;
+    this.onRemove = onRemove;
     this.dir = path.join(dataDir, 'scene-media');
     if (!Array.isArray(store.data.sceneMedia)) store.data.sceneMedia = [];
     // Files aren't in backups (they can be large): after a restore elsewhere, drop what isn't here.
@@ -48,6 +55,16 @@ class SceneMedia {
       store.data.sceneMedia = here;
       store.save();
     }
+    // Videos uploaded before lengths were measured.
+    setTimeout(() => this.list.filter((x) => x.kind === 'video' && x.duration == null).forEach((x) => this._measure(x)), 2000).unref?.();
+  }
+  async _measure(it) {
+    if (!this.probe) return;
+    const d = await this.probe(this.fileOf(it)).catch(() => null);
+    const cur = this.list.find((x) => x.id === it.id);
+    if (!cur) return;
+    cur.duration = Number.isFinite(d) && d > 0 ? Math.round(d * 10) / 10 : 0;
+    this.store.save();
   }
   get list() {
     return this.store.data.sceneMedia;
@@ -62,13 +79,15 @@ class SceneMedia {
   }
 
   /** Streams the request body to disk, checks it, and adds it at the end of the list. */
-  async add(req, name) {
+  async add(req, name, { breaks = true } = {}) {
     if (this.list.length >= MAX_ITEMS) throw new HttpError(400, `Up to ${MAX_ITEMS} pictures and videos`);
     const used = this.list.reduce((t, x) => t + (x.size || 0), 0);
     const room = Math.min(MAX_FILE, MAX_TOTAL - used);
-    if (room <= 0) throw new HttpError(400, 'No room left (1 GB in all): delete something first');
+    const all = sizeText(MAX_TOTAL);
+    const one = sizeText(MAX_FILE);
+    if (room <= 0) throw new HttpError(400, `No room left (${all} in all): delete something first`);
     const declared = Number(req.headers['content-length']);
-    if (declared > room) throw new HttpError(413, declared > MAX_FILE ? 'That file is larger than 200 MB' : 'Not enough room left (1 GB in all): delete something first');
+    if (declared > room) throw new HttpError(413, declared > MAX_FILE ? `That file is larger than ${one}` : `Not enough room left (${all} in all): delete something first`);
     fs.mkdirSync(this.dir, { recursive: true });
     const id = crypto.randomUUID();
     const tmp = path.join(this.dir, `.${id}.part`);
@@ -83,7 +102,7 @@ class SceneMedia {
           if (size > room) {
             req.unpipe(out);
             out.destroy();
-            reject(new HttpError(413, size > MAX_FILE ? 'That file is larger than 200 MB' : 'Not enough room left (1 GB in all)'));
+            reject(new HttpError(413, size > MAX_FILE ? `That file is larger than ${one}` : `Not enough room left (${all} in all)`));
             req.resume();
           }
         });
@@ -100,13 +119,16 @@ class SceneMedia {
         type,
         size,
         seconds: null, // pictures: the Scene's full-screen time; videos: once through
-        enabled: true,
+        enabled: Boolean(breaks), // in the breaks' rotation (ads and programs pick from the library too)
+        sound: false, // a video's own sound goes out on the stream (the node's audio turned down under it)
+        duration: null, // a video's length in seconds, measured after the upload
         createdAt: new Date().toISOString(),
       };
       fs.renameSync(tmp, this.fileOf(it));
       this.list.push(it);
       this.store.save();
-      return it;
+      if (it.kind === 'video') await this._measure(it);
+      return this.list.find((x) => x.id === it.id) || it;
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       throw e;
@@ -117,6 +139,7 @@ class SceneMedia {
     const it = this.find(id);
     if (b.name !== undefined) it.name = String(b.name).trim().slice(0, 60) || it.name;
     if (b.enabled !== undefined) it.enabled = Boolean(b.enabled);
+    if (b.sound !== undefined) it.sound = Boolean(b.sound) && it.kind === 'video';
     if (b.seconds !== undefined) {
       const n = Math.round(Number(b.seconds));
       it.seconds = b.seconds === null || b.seconds === '' || !Number.isFinite(n) || n <= 0 ? null : Math.min(MAX_SECONDS, Math.max(3, n));
@@ -138,13 +161,17 @@ class SceneMedia {
     fs.rmSync(this.fileOf(it), { force: true });
     this.store.data.sceneMedia = this.list.filter((x) => x !== it);
     this.store.save();
+    this.onRemove?.(id);
     return { ok: true };
   }
 
   /** What the Scene page plays, in order. */
   playlist() {
-    return this.list.filter((x) => x.enabled).map((x) => ({ id: x.id, kind: x.kind, seconds: x.seconds }));
+    return this.list.filter((x) => x.enabled).map((x) => ({ id: x.id, kind: x.kind, seconds: x.seconds, sound: Boolean(x.sound), duration: x.duration || null }));
   }
 }
 
-module.exports = { SceneMedia, sniff, MAX_SECONDS };
+/** Limits for the dashboard's text. */
+const limits = () => ({ file: MAX_FILE, total: MAX_TOTAL, items: MAX_ITEMS, fileText: sizeText(MAX_FILE), totalText: sizeText(MAX_TOTAL) });
+
+module.exports = { SceneMedia, sniff, MAX_SECONDS, limits };

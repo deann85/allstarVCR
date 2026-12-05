@@ -16,6 +16,8 @@
 #    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only.
 #    install-ffmpeg: apt-get install ffmpeg, for video live streams.
 #    install-scene-browser: apt-get install xvfb and chromium, for the weather + nets picture.
+#    gpu-access: lets the dashboard's user encode video on the graphics chip (groups render + video,
+#      and the VA-API drivers for Intel and AMD), then restarts the dashboard so the groups count.
 #    sa818: "radio": JSON {port, frequency, bw, squelch, ctcss | dcs, tail}: programs an SA818 radio
 #    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818. install-tts: installs ASL3's
 #    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support.
@@ -84,7 +86,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -471,6 +473,24 @@ if [[ "$action" == install-scene-browser ]]; then
     exit 0
   fi
   fail "Could not install the browser for the weather picture: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300). On Ubuntu, install Google Chrome from google.com/chrome."
+fi
+
+# ---------------------------------------------------------------- graphics chip for the TV picture
+# The TV station's 1080p picture is encoded on the graphics chip when the dashboard may use it:
+# /dev/dri belongs to the groups render and video. Intel and AMD need their VA-API driver.
+if [[ "$action" == gpu-access ]]; then
+  [[ -e /dev/dri/renderD128 || -e /dev/nvidia0 ]] || fail "This computer has no graphics chip that Linux offers for video encoding."
+  for g in render video; do getent group "$g" >/dev/null && usermod -aG "$g" "$RUN_USER"; done
+  if [[ -e /dev/dri/renderD128 ]]; then
+    export DEBIAN_FRONTEND=noninteractive
+    timeout 300 apt-get update -qq >/dev/null 2>&1 || true
+    pkgs=(mesa-va-drivers)
+    grep -qi intel /proc/cpuinfo && pkgs+=(intel-media-va-driver)
+    timeout 600 apt-get install -y -q --no-install-recommends "${pkgs[@]}" >/dev/null 2>&1 || log "VA-API drivers: install failed; trying with what is there"
+  fi
+  result true "allstarVCR may now use the graphics chip. The dashboard restarts in a moment."
+  systemctl --no-block restart "$SERVICE" >/dev/null 2>&1 || true
+  exit 0
 fi
 
 # ---------------------------------------------------------------- cron jobs -> scheduler

@@ -312,6 +312,9 @@ async function removePicture(s) {
           <label class="block"><span class="label">Each page of nets for (s)</span><input v-model.number="sc.settings.pageHold" type="number" min="5" max="60" class="input mt-1" /></label>
         </div>
         <button class="btn btn-primary btn-xs" @click="saveScene">Save</button>
+        <div class="rounded-md border border-zinc-800 bg-zinc-900/50 p-3 text-xs text-zinc-400">
+          Ads, programs, lower thirds, a news ticker, slates, 1080p and the as-run log: <router-link to="/settings/tv" class="text-amber-400 hover:underline">TV Station</router-link>.
+        </div>
         <SceneMedia :full-for="sc.settings.fullFor || 20" />
       </div>
     </section>

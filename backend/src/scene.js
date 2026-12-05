@@ -21,6 +21,7 @@ const { upcoming } = require('./occurrences');
 const { Weather } = require('./weather');
 
 const SIZE = { width: 1280, height: 720 };
+const SIZES = { 720: SIZE, 1080: { width: 1920, height: 1080 } };
 const CHROME_BINS = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
 
 const which = (bin) =>
@@ -68,8 +69,8 @@ class Scene {
    * location: () => { lat, lon } | null (the node's place); statusOf(node); baseUrl: () => where Chrome
    * reaches this server (http://127.0.0.1:PORT)
    */
-  constructor({ store, cfg, branding = null, media = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
-    Object.assign(this, { store, cfg, branding, media, station, location, statusOf, nodes, weather });
+  constructor({ store, cfg, branding = null, media = null, tv = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
+    Object.assign(this, { store, cfg, branding, media, tv, station, location, statusOf, nodes, weather });
     this.baseUrl = baseUrl || (() => `http://127.0.0.1:${cfg.port}`);
     this.tokenFile = path.join(cfg.dataDir, 'scene-key');
     this.users = new Set(); // ids of the streams that want the browser running
@@ -141,6 +142,9 @@ class Scene {
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
       media: this.media ? this.media.playlist() : [],
+      // TV station: ads, the program on now, lower thirds, ticker, bug, slate (see tv.js). Nets that
+      // started in the last hours start the "when a net starts" programs.
+      tv: this.tv ? this.tv.view(now, occ.filter((o) => o.state === 'live').map((o) => ({ at: o.startAt, scheduleId: o.scheduleId })), s.fullFor ?? DEFAULTS.fullFor) : null,
       nets: occ.slice(0, 80).map((o) => ({
         id: o.id,
         node: o.node,
@@ -184,8 +188,21 @@ class Scene {
   get ready() {
     return Boolean(this.tools.chrome && this.tools.xvfb);
   }
+  /** The virtual screen's size: the TV station's picture setting (1080p on a PC). The page scales to fit. */
   get size() {
-    return SIZE;
+    return SIZES[this.tv?.settings?.output?.size] || SIZE;
+  }
+  /** The size of the screen that is running now (what ffmpeg must grab). */
+  get screenSize() {
+    if (!this._size) return this.size;
+    const [width, height] = this._size.split('x').map(Number);
+    return { width, height };
+  }
+  /** The picture size changed: start the screen again at the new size (the streams pick it up when they restart). */
+  resize() {
+    if (!this.display || this._size === `${this.size.width}x${this.size.height}`) return false;
+    this._stopScreen();
+    return true;
   }
   get url() {
     return `${this.baseUrl()}/scene?k=${this.token}&mode=stream`;
@@ -227,7 +244,9 @@ class Scene {
         n++;
       }
       const display = `:${n}`;
-      const x = spawn('Xvfb', [display, '-screen', '0', `${SIZE.width}x${SIZE.height}x24`, '-nolisten', 'tcp', '-ac'], { stdio: 'ignore' });
+      const size = this.size;
+      this._size = `${size.width}x${size.height}`;
+      const x = spawn('Xvfb', [display, '-screen', '0', `${size.width}x${size.height}x24`, '-nolisten', 'tcp', '-ac'], { stdio: 'ignore' });
       this.proc.xvfb = x;
       x.on('exit', () => {
         if (this.proc.xvfb === x) this._stopScreen();
@@ -255,7 +274,7 @@ class Scene {
     const args = [
       `--user-data-dir=${profile}`,
       `--app=${this.url}`,
-      `--window-size=${SIZE.width},${SIZE.height}`,
+      `--window-size=${this.size.width},${this.size.height}`,
       '--window-position=0,0',
       '--kiosk',
       '--force-device-scale-factor=1',
@@ -299,7 +318,7 @@ class Scene {
   snapshot(ffmpegBin = 'ffmpeg') {
     if (!this.display) return Promise.resolve(null);
     return new Promise((resolve) => {
-      execFile(ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-f', 'x11grab', '-video_size', `${SIZE.width}x${SIZE.height}`, '-i', `${this.display}.0`, '-frames:v', '1', '-f', 'image2', '-c:v', 'png', 'pipe:1'],
+      execFile(ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-f', 'x11grab', '-video_size', this._size || `${SIZE.width}x${SIZE.height}`, '-i', `${this.display}.0`, '-frames:v', '1', '-f', 'image2', '-c:v', 'png', 'pipe:1'],
         { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024, timeout: 10000 }, (e, out) => resolve(e || !out?.length ? null : out));
     });
   }

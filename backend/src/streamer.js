@@ -95,6 +95,58 @@ class Pump {
 }
 
 /**
+ * A video's own sound for the stream (an ad or program with "play its sound"): decoded by ffmpeg to
+ * 48 kHz stereo and handed out as fast as the node's audio arrives, so both run on one clock. Keeps
+ * at most a couple of seconds decoded; after the end, silence.
+ */
+const CLIP_RATE = 48000;
+const CLIP_BYTES_PER_SEC = CLIP_RATE * 4; // 16-bit stereo
+class ClipReader {
+  constructor(bin, file, offset = 0) {
+    this.q = [];
+    this.qBytes = 0;
+    this.done = false;
+    const args = ['-hide_banner', '-loglevel', 'error', '-nostdin', ...(offset > 0.2 ? ['-ss', offset.toFixed(2)] : []), '-i', file, '-vn', '-f', 's16le', '-ar', String(CLIP_RATE), '-ac', '2', 'pipe:1'];
+    this.proc = spawn(bin, args, { stdio: ['ignore', 'pipe', 'ignore'] });
+    this.proc.on('error', () => (this.done = true));
+    this.proc.on('exit', () => (this.done = true));
+    this.proc.stdout.on('data', (c) => {
+      this.q.push(c);
+      this.qBytes += c.length;
+      if (this.qBytes > 2 * CLIP_BYTES_PER_SEC) this.proc.stdout.pause();
+    });
+  }
+  /** `n` bytes of sound (silence where there is none yet or any more). */
+  read(n) {
+    const out = Buffer.alloc(n);
+    let o = 0;
+    while (o < n && this.q.length) {
+      const b = this.q[0];
+      const k = Math.min(b.length, n - o);
+      b.copy(out, o, 0, k);
+      o += k;
+      if (k === b.length) this.q.shift();
+      else this.q[0] = b.subarray(k);
+      this.qBytes -= k;
+    }
+    if (this.qBytes < CLIP_BYTES_PER_SEC && !this.done) this.proc.stdout.resume();
+    return out;
+  }
+  stop() {
+    try {
+      this.proc.kill('SIGKILL');
+    } catch {
+      /* gone */
+    }
+  }
+}
+/** Turns 16-bit samples down (in place). */
+function gain(buf, g) {
+  for (let i = 0; i + 1 < buf.length; i += 2) buf.writeInt16LE(Math.round(buf.readInt16LE(i) * g), i);
+  return buf;
+}
+
+/**
  * Opens an Icecast source connection ("SOURCE /mount", understood by Icecast 2 and Broadcastify).
  * Resolves with the socket once the server answers 200; rejects with a readable message otherwise.
  */
@@ -154,9 +206,12 @@ class Streamer extends EventEmitter {
    * station: () => ({ callsign, node }) for captions and stream names
    * nodeStatus: (node) => status of a local node (connections, keyed) for the "now talking" caption
    */
-  constructor({ store, cfg, listeners, scene = null, branding = null, station = () => ({}), nodeStatus = () => null, localNodes = () => [] }) {
+  /** output: () => the TV station's picture settings ({ size, fps, kbps, hw }), see tv.js */
+  constructor({ store, cfg, listeners, scene = null, branding = null, station = () => ({}), nodeStatus = () => null, localNodes = () => [], output = () => null }) {
     super();
-    Object.assign(this, { store, cfg, listeners, scene, branding, station, nodeStatus, localNodes });
+    Object.assign(this, { store, cfg, listeners, scene, branding, station, nodeStatus, localNodes, output });
+    this.clip = null; // { key, file, offset, at } the video whose sound is on the stream now
+    this.hw = null; // the graphics chip's encoder, once checked: { kind: 'vaapi'|'nvenc'|null, why }
     this.hlsDir = path.join(cfg.dataDir, 'scene-hls');
     this.dir = path.join(cfg.dataDir, 'streams');
     this.secretsFile = path.join(cfg.dataDir, 'stream-secrets.json');
@@ -407,6 +462,9 @@ class Streamer extends EventEmitter {
     r.pump?.stop();
     r.pump = null;
     clearInterval(r.captionTimer);
+    r.clip?.stop();
+    r.clip = null;
+    r.clipKey = null;
     if (r.sceneUser) this.scene?.release(r.sceneUser);
     r.sceneUser = null;
     for (const k of ['sock', 'enc']) {
@@ -562,7 +620,7 @@ class Streamer extends EventEmitter {
     // Zero 2 W keeps up.
     const frame = 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=0x09090b,format=yuv420p';
     const safePath = /^[A-Za-z0-9/._-]+$/.test(image);
-    let vf = safePath ? '' : frame;
+    let vf = safePath || sceneVideo ? '' : frame;
     if (d.caption && font && !sceneVideo) {
       this._writeCaption(d);
       r.captionTimer = setInterval(() => {
@@ -575,9 +633,14 @@ class Streamer extends EventEmitter {
       const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
       vf += `${vf ? ',' : ''}drawbox=x=0:y=ih-64:w=iw:h=64:color=${club ? `0x${club.colors.page.slice(1)}` : '0x09090b'}@0.78:t=fill,drawtext=fontfile=${esc(font)}:textfile=${esc(this._captionFile(d))}:reload=1:fontcolor=${club ? `0x${club.colors.accent.slice(1)}` : '0xfbbf24'}:fontsize=30:x=28:y=h-46`;
     }
-    const { width, height } = this.scene?.size || { width: 1280, height: 720 };
+    const { width, height } = this.scene?.screenSize || { width: 1280, height: 720 };
+    // The TV station's picture: 720p or 1080p, 15 or 30 frames a second, and the graphics chip when there is one.
+    const out = { size: '720', fps: 15, kbps: 2500, hw: false, ...(this.output() || {}) };
+    const fps = sceneVideo ? out.fps : 10;
+    const hw = sceneVideo && out.hw ? (await this.checkHw()).kind : null;
+    r.encoder = hw || 'cpu';
     const video = sceneVideo
-      ? ['-f', 'x11grab', '-framerate', '15', '-video_size', `${width}x${height}`, '-draw_mouse', '0', '-i', `${display}.0`]
+      ? [...(hw === 'vaapi' ? ['-vaapi_device', '/dev/dri/renderD128'] : []), '-f', 'x11grab', '-framerate', String(fps), '-video_size', `${width}x${height}`, '-draw_mouse', '0', '-i', `${display}.0`]
       : safePath
       ? ['-re', '-f', 'lavfi', '-i', `movie=${image},${frame},loop=loop=-1:size=1:start=0,fps=10`]
       : ['-re', '-loop', '1', '-framerate', '10', '-i', image];
@@ -586,11 +649,24 @@ class Streamer extends EventEmitter {
       fs.rmSync(path.join(this.hlsDir, d.id), { recursive: true, force: true });
       fs.mkdirSync(path.join(this.hlsDir, d.id), { recursive: true });
     }
-    const videoEnc = sceneVideo
-      ? ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-r', '15', '-g', '30', '-keyint_min', '30',
-         ...(hls ? ['-b:v', '1800k', '-maxrate', '2200k', '-bufsize', '4000k'] : ['-b:v', '2500k', '-minrate', '2500k', '-maxrate', '2500k', '-bufsize', '5000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1'])]
-      : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
+    // Keyframe every 2 s; a TV on the home network gets a little less than YouTube.
+    const kb = hls ? Math.round(out.kbps * 0.75) : out.kbps;
+    const rate = ['-b:v', `${kb}k`, '-maxrate', `${kb}k`, '-bufsize', `${kb * 2}k`];
+    const gop = ['-r', String(fps), '-g', String(fps * 2), '-keyint_min', String(fps * 2)];
+    const videoEnc = !sceneVideo
+      ? null
+      : hw === 'vaapi'
+      ? ['-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-rc_mode', 'CBR', '-bf', '0', ...gop, ...rate]
+      : hw === 'nvenc'
+      ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', '-rc', 'cbr', '-bf', '0', '-pix_fmt', 'yuv420p', ...gop, ...rate]
+      : ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', ...gop,
+         ...(hls ? rate : [...rate, '-minrate', `${kb}k`, '-x264-params', 'nal-hrd=cbr:force-cfr=1'])];
+    const stillEnc = ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
          '-b:v', '1500k', '-minrate', '1500k', '-maxrate', '1500k', '-bufsize', '3000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1'];
+    // The Scene's audio: the node, plus a video's own sound (pipe 3) with the node turned down under it.
+    const mix = sceneVideo
+      ? ['-filter_complex', '[0:a]aresample=48000,aformat=channel_layouts=stereo[n];[2:a]asplit=2[k][c];[n][k]sidechaincompress=threshold=0.02:ratio=10:attack=20:release=400[d];[d][c]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]']
+      : [];
     const outFmt = hls
       ? ['-f', 'hls', '-hls_time', '4', '-hls_list_size', '6', '-hls_flags', 'delete_segments+omit_endlist+independent_segments', '-hls_segment_filename', path.join(this.hlsDir, d.id, 'seg%d.ts')]
       : ['-f', 'flv'];
@@ -598,14 +674,18 @@ class Streamer extends EventEmitter {
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-thread_queue_size', '1024', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'pipe:0',
       ...video,
-      '-map', '1:v', '-map', '0:a',
+      ...(sceneVideo ? ['-thread_queue_size', '1024', '-f', 's16le', '-ar', String(CLIP_RATE), '-ac', '2', '-i', 'pipe:3'] : []),
+      ...mix,
+      '-map', '1:v', '-map', sceneVideo ? '[a]' : '0:a',
       ...(vf ? ['-vf', vf] : []),
-      ...videoEnc,
+      ...(videoEnc || stillEnc),
       '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
       '-progress', 'pipe:1', '-stats_period', '5',
       ...outFmt, target,
     ];
-    const enc = spawn(this.ffmpegBin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
+    const enc = spawn(this.ffmpegBin, args, { stdio: sceneVideo ? ['pipe', 'pipe', 'pipe', 'pipe'] : ['pipe', 'pipe', 'pipe'] });
+    const clipIn = sceneVideo ? enc.stdio[3] : null;
+    clipIn?.on('error', () => {});
     // Encoding speed (1.00x = real time). Below about 0.9x the node can't keep up and the site warns
     // of buffering: say so in the status.
     let progress = '';
@@ -642,6 +722,8 @@ class Streamer extends EventEmitter {
     this._tap(d, r, (pcm) => {
       r.bytes += pcm.length;
       if (enc.stdin.writable && enc.stdin.writableLength < 1024 * 1024) enc.stdin.write(pcm);
+      // The same length of time of video sound: 8 kHz mono 16-bit -> 48 kHz stereo is 12 times the bytes.
+      if (clipIn?.writable && clipIn.writableLength < 2 * 1024 * 1024) clipIn.write(this._clipSound(d, r, pcm.length * 12));
     });
     // ffmpeg doesn't say when the server accepted the stream: if it is still running after a few
     // seconds, the server took it.
@@ -650,6 +732,65 @@ class Streamer extends EventEmitter {
       r.attempt = 0;
       this._status(d.id, { state: 'live', message: hls ? 'TV picture is ready' : `Streaming to ${host}` });
     }
+  }
+
+  // ------------------------------------------------------------ TV station: video sound, picture size
+
+  /** A video with "play its sound" went on the air (or stopped: file null). `offset`: seconds in. */
+  playClip(file, offset = 0) {
+    this.clip = file ? { key: `${file}@${Date.now()}`, file, offset: Math.max(0, Number(offset) || 0), at: Date.now() } : null;
+  }
+  /** The video sound for one stream, `n` bytes at 48 kHz stereo; turned down while a station talks. */
+  _clipSound(d, r, n) {
+    const c = this.clip;
+    if ((c?.key || null) !== (r.clipKey || null)) {
+      r.clip?.stop();
+      r.clip = c ? new ClipReader(this.ffmpegBin, c.file, c.offset + (Date.now() - c.at) / 1000) : null;
+      r.clipKey = c?.key || null;
+    }
+    if (!r.clip) return Buffer.alloc(n);
+    const buf = r.clip.read(n);
+    const ns = this.nodeStatus(d.node) || {};
+    const talking = ns.rxKeyed || (ns.connections || []).some((x) => x.keyed);
+    return talking ? gain(buf, 0.25) : buf;
+  }
+
+  /** Streams that show the Scene start again (a new picture size or frame rate). */
+  async restartScene() {
+    const ids = this.defs.filter((d) => d.on && (d.kind === 'hls' || d.video === 'scene')).map((d) => d.id);
+    for (const id of ids) await this._halt(id);
+    this.scene?.close();
+    for (const id of ids) this._launch(this.find(id));
+    return ids.length;
+  }
+
+  /**
+   * Is there a graphics chip ffmpeg can encode with? Intel and AMD through VA-API, NVIDIA through
+   * NVENC; tried with a short test encode. Remembered until asked again (force).
+   */
+  async checkHw(force = false) {
+    if (this.hw && !force) return this.hw;
+    const test = (args) =>
+      new Promise((resolve) =>
+        execFile(this.ffmpegBin, ['-hide_banner', '-loglevel', 'error', ...args], { timeout: 20000 }, (e, out, err) => resolve(e ? String(err || e.message).trim().split('\n').pop() : '')));
+    const dev = '/dev/dri/renderD128';
+    let why = '';
+    if (fs.existsSync(dev)) {
+      try {
+        fs.accessSync(dev, fs.constants.R_OK | fs.constants.W_OK);
+        const err = await test(['-vaapi_device', dev, '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=1', '-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-f', 'null', '-']);
+        if (!err) return (this.hw = { kind: 'vaapi', why: 'Intel or AMD graphics (VA-API)' });
+        why = `The graphics chip did not encode: ${err.slice(0, 160)}`;
+      } catch {
+        return (this.hw = { kind: null, why: 'There is a graphics chip, but allstarVCR is not allowed to use it yet', access: true });
+      }
+    }
+    if (fs.existsSync('/dev/nvidia0')) {
+      const err = await test(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=1', '-c:v', 'h264_nvenc', '-f', 'null', '-']);
+      if (!err) return (this.hw = { kind: 'nvenc', why: 'NVIDIA graphics (NVENC)' });
+      why = `The NVIDIA card did not encode: ${err.slice(0, 160)}`;
+    }
+    return (this.hw = { kind: null, why: why || 'No graphics chip found that can encode video: the processor does it' });
   }
 
   close() {

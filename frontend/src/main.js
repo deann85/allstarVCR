@@ -10,6 +10,7 @@ import Calendar from './views/Calendar.vue';
 import Settings from './views/Settings.vue';
 import Themes from './views/Themes.vue';
 import Streaming from './views/Streaming.vue';
+import TvStation from './views/TvStation.vue';
 import Radio from './views/Radio.vue';
 import Backup from './views/Backup.vue';
 import Announcements from './views/Announcements.vue';
@@ -46,6 +47,7 @@ const router = createRouter({
         { path: '', component: Settings, meta: { title: 'Settings' } },
         { path: 'announcements', component: Announcements, meta: { title: 'Announcements' } },
         { path: 'streaming', component: Streaming, meta: { title: 'Streaming' } },
+        { path: 'tv', component: TvStation, meta: { title: 'TV Station' } },
         { path: 'radio', component: Radio, meta: { title: 'Radio' } },
         { path: 'backup', component: Backup, meta: { title: 'Backup' } },
       ],

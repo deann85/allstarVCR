@@ -6,7 +6,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const { Readable } = require('stream');
-const { SceneMedia, sniff } = require('../src/scene-media');
+const { SceneMedia, sniff, limits } = require('../src/scene-media');
 
 const PNG = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(64)]);
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), Buffer.alloc(64)]);
@@ -45,7 +45,9 @@ test('upload, rename, time, order, playlist, delete', async () => {
   media.update(a.id, { enabled: false });
   media.order([b.id, a.id]);
   assert.deepStrictEqual(media.list.map((x) => x.id), [b.id, a.id]);
-  assert.deepStrictEqual(media.playlist(), [{ id: b.id, kind: 'video', seconds: null }]);
+  assert.deepStrictEqual(media.playlist(), [{ id: b.id, kind: 'video', seconds: null, sound: false, duration: null }]);
+  assert.equal(media.update(b.id, { sound: true }).sound, true);
+  assert.equal(media.update(a.id, { sound: true }).sound, false, 'a picture has no sound');
   media.remove(a.id);
   assert.ok(!fs.existsSync(path.join(dir, 'scene-media', `${a.id}.png`)));
   assert.throws(() => media.find(a.id), /not found/);
@@ -60,9 +62,10 @@ test('a refused file leaves nothing behind', async () => {
 
 test('size limits: by the declared length, and while streaming', async () => {
   const { media } = fresh();
-  const big = Object.assign(Readable.from([PNG]), { headers: { 'content-length': String(300 * 1024 * 1024) } });
-  await assert.rejects(media.add(big, 'x'), /200 MB/);
-  media.list.push({ id: 'x', type: 'image/png', size: 1024 * 1024 * 1024 - 10 });
+  const L = limits();
+  const big = Object.assign(Readable.from([PNG]), { headers: { 'content-length': String(L.file + 1) } });
+  await assert.rejects(media.add(big, 'x'), new RegExp(`larger than ${L.fileText}`));
+  media.list.push({ id: 'x', type: 'image/png', size: L.total - 10 });
   await assert.rejects(media.add(req(PNG), 'y'), /room/);
 });
 
@@ -73,4 +76,17 @@ test('entries whose file is missing (a restore elsewhere) are dropped at start',
   fs.rmSync(media.fileOf(a));
   const again = new SceneMedia({ store, dataDir: dir });
   assert.deepStrictEqual(again.list.map((x) => x.name), ['b']);
+});
+
+test('a video is measured after the upload; ads and programs can keep theirs out of the breaks', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'scene-media-'));
+  const store = { data: {}, save() {} };
+  const removed = [];
+  const media = new SceneMedia({ store, dataDir: dir, probe: async () => 12.34, onRemove: (id) => removed.push(id) });
+  const v = await media.add(req(MP4), 'Spot', { breaks: false });
+  assert.equal(v.duration, 12.3);
+  assert.equal(v.enabled, false);
+  assert.deepStrictEqual(media.playlist(), []);
+  media.remove(v.id);
+  assert.deepStrictEqual(removed, [v.id]);
 });

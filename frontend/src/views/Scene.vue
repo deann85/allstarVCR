@@ -16,11 +16,14 @@ const key = params.get('k') || '';
 // video. The old ?show=wx and ?show=forecast mean the guide.
 const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'guide', radar: 'radar', media: 'media' };
 const forced = SHOWS[params.get('show')] || '';
+// The stream's own browser (backend/src/scene.js) reports what goes on the air: the as-run log, and a
+// video's sound for the stream. A TV's browser or a preview doesn't.
+const streamMode = params.get('mode') === 'stream';
 const data = ref(null);
 const failed = ref(false);
 const nowMs = ref(Date.now());
-const segment = ref(forced || 'guide'); // 'guide' | 'radar' | 'media'
-const media = ref(null); // the picture or video on screen ({ id, kind, seconds })
+const segment = ref(forced || 'guide'); // 'guide' | 'radar' | 'media' | 'program'
+const media = ref(null); // the picture or video on screen ({ id, kind, seconds, sound, ad? })
 const scale = ref(1);
 
 // ---------------------------------------------------------------- data + clocks
@@ -42,6 +45,7 @@ onMounted(() => {
   load();
   timers.push(setInterval(load, 5000), setInterval(() => (nowMs.value = Date.now()), 1000));
   timers.push(setInterval(step, 1000));
+  timers.push(setInterval(pollCues, 1000));
 });
 onUnmounted(() => {
   window.removeEventListener('resize', fit);
@@ -69,18 +73,51 @@ const radarOn = computed(() => Boolean(data.value?.settings?.radar && data.value
 // The full-screen breaks take turns: the radar (when it's on and has a picture), then each of the
 // operator's pictures and videos in their order, then the radar again...
 const playlist = computed(() => [...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []), ...(data.value?.media || [])]);
+const tv = computed(() => data.value?.tv || null);
 let fullIdx = 0;
-function nextBreak() {
+/** Sponsor spots for a break: up to the set number, picked by weight, no ad twice. */
+function pickAds(max) {
+  const pool = (tv.value?.ads || []).filter((a) => a.placement === 'break');
+  const out = [];
+  while (out.length < max && pool.length) {
+    let r = Math.random() * pool.reduce((t, a) => t + a.weight, 0);
+    const i = pool.findIndex((a) => (r -= a.weight) < 0);
+    out.push(pool.splice(i < 0 ? 0 : i, 1)[0]);
+  }
+  return out.map((a) => ({ ...a.media, ad: { id: a.id, name: a.name, sponsor: a.sponsor } }));
+}
+// What is left of this break: the ads first (a "pod"), then the radar or one of the operator's own.
+const queue = [];
+function nextBreak(only = null) {
   const list = playlist.value;
-  if (!list.length) return false;
-  const it = list[fullIdx % list.length];
-  fullIdx = (fullIdx + 1) % list.length;
-  media.value = it.kind === 'radar' ? null : it;
-  segment.value = it.kind === 'radar' ? 'radar' : 'media';
+  const items = only || [...pickAds(tv.value?.settings?.breaks?.adsPerBreak ?? 0), ...(list.length ? [list[fullIdx++ % list.length]] : [])];
+  if (!items.length) return false;
+  queue.splice(0, queue.length, ...items);
+  playNext();
   return true;
 }
+function playNext() {
+  leaving();
+  const it = queue.shift();
+  segAge = 0;
+  if (!it) return endBreak();
+  if (it.kind === 'radar') {
+    media.value = null;
+    segment.value = 'radar';
+    report({ kind: 'break' });
+  } else {
+    media.value = it;
+    segment.value = 'media';
+    report({ kind: it.ad ? 'ad' : 'break', id: it.ad?.id, mediaId: it.id, offset: 0 });
+  }
+}
+/** The video going off the screen had its sound on the stream: stop it. */
+function leaving() {
+  const m = segment.value === 'program' ? progItem.value : segment.value === 'media' ? media.value : null;
+  if (m?.kind === 'video' && m.sound) report({ event: 'end', mediaId: m.id });
+}
 const MAX_VIDEO = 600;
-/** How long the current break lasts: pictures and the radar the set time, a video once through (or looped for its time). */
+/** How long the current item lasts: pictures and the radar the set time, a video once through (or looped for its time). */
 function breakLength(st) {
   if (segment.value === 'radar') return st.fullFor || 20;
   const m = media.value;
@@ -88,11 +125,201 @@ function breakLength(st) {
   if (m.kind === 'image') return m.seconds || st.fullFor || 20;
   return m.seconds || MAX_VIDEO; // a video without a time ends itself (ended), this is only a safety net
 }
+/** This picture or video is done: the next one in the break, or back to the guide. */
+function itemDone() {
+  if (forced || segment.value === 'guide' || segment.value === 'program') return;
+  playNext();
+}
 function endBreak() {
   if (forced || segment.value === 'guide') return;
+  leaving();
+  queue.length = 0;
   segment.value = 'guide';
   segAge = 0;
 }
+
+// ---------------------------------------------------------------- programs (a video or playlist at a set time)
+const prog = computed(() => {
+  const p = tv.value?.program;
+  if (!p) return null;
+  return (nowMs.value - Date.parse(p.startAt)) / 1000 < p.length ? p : null;
+});
+const progItem = ref(null); // { id, kind, sound, loop, length, key, offset }
+function followProgram() {
+  const p = prog.value;
+  if (!p) {
+    if (segment.value === 'program') {
+      leaving();
+      progItem.value = null;
+      segment.value = 'guide';
+      segAge = 0;
+    }
+    return;
+  }
+  const t = (Date.now() - Date.parse(p.startAt)) / 1000;
+  let i = p.items.length - 1;
+  while (i > 0 && p.items[i].at > t) i--;
+  const key = `${p.id}@${p.startAt}#${i}`;
+  if (segment.value !== 'program') {
+    if (segment.value !== 'guide') leaving();
+    queue.length = 0;
+    segment.value = 'program';
+  }
+  if (progItem.value?.key === key) return;
+  leaving();
+  const it = p.items[i];
+  progItem.value = { ...it, key, offset: Math.max(0, t - it.at), name: p.name };
+  report({ kind: 'program', id: p.id, mediaId: it.id, offset: progItem.value.offset });
+}
+/** A program's video picks up where the program is (a page that loaded late, a TV that joined). */
+function seekProgram(e) {
+  const off = progItem.value?.offset || 0;
+  if (off > 1 && Number.isFinite(e.target.duration)) e.target.currentTime = progItem.value.loop ? off % e.target.duration : Math.min(off, e.target.duration - 0.5);
+}
+
+// ---------------------------------------------------------------- the control room's cues, the as-run log
+let cueN = 0;
+const slate = ref(null);
+async function pollCues() {
+  try {
+    const r = await fetch(`/api/scene/cue?k=${encodeURIComponent(key)}&since=${cueN}`, { cache: 'no-store' });
+    if (!r.ok) return;
+    const c = await r.json();
+    if (cueN) for (const x of c.cues) takeCue(x);
+    cueN = c.n;
+    const was = slate.value?.text;
+    slate.value = c.slate;
+    if (c.slate && c.slate.text !== was) report({ kind: 'slate', name: [c.slate.text, c.slate.sub].filter(Boolean).join(' · ') });
+  } catch {
+    /* next second */
+  }
+}
+function takeCue(c) {
+  if (c.type === 'third') showThird({ line1: c.line1, line2: c.line2, seconds: c.seconds }, true);
+  else if (c.type === 'clear') {
+    thirds.length = 0;
+    third.value = null;
+  } else if (c.type === 'break' && !forced && segment.value === 'guide' && !prog.value) nextBreak() && (segAge = 0);
+  else if (c.type === 'ad' && !forced && !prog.value) {
+    const a = (tv.value?.ads || []).find((x) => x.id === c.id);
+    if (a) nextBreak([{ ...a.media, ad: { id: a.id, name: a.name, sponsor: a.sponsor } }]);
+  } else if (c.type === 'skip' && (segment.value === 'media' || segment.value === 'radar')) itemDone();
+  // A program started or cut short by hand: it is in the data, fetch it now rather than in 5 s.
+  if (c.type === 'program' || c.type === 'skip') load();
+}
+function report(b) {
+  if (!streamMode) return;
+  fetch(`/api/scene/played?k=${encodeURIComponent(key)}`, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ event: 'start', ...b }) }).catch(() => {});
+}
+
+// ---------------------------------------------------------------- lower thirds
+const third = ref(null); // { line1, line2, seconds } on screen now
+const thirds = []; // waiting
+let thirdTimer = null;
+function showThird(t, now = false) {
+  if (now) thirds.unshift(t);
+  else if (!thirds.some((x) => x.line1 === t.line1 && x.line2 === t.line2)) thirds.push(t);
+  if (now && third.value) {
+    clearTimeout(thirdTimer);
+    third.value = null;
+    thirdTimer = setTimeout(nextThird, 700);
+  } else if (!third.value) nextThird();
+}
+function nextThird() {
+  const t = thirds.shift();
+  if (!t) return;
+  third.value = t;
+  report({ kind: 'third', name: [t.line1, t.line2].filter(Boolean).join(' · ') });
+  clearTimeout(thirdTimer);
+  thirdTimer = setTimeout(() => {
+    third.value = null;
+    thirdTimer = setTimeout(nextThird, 900); // after the slide out
+  }, (t.seconds || tv.value?.settings?.thirds?.seconds || 8) * 1000);
+}
+const seenTalker = new Map(); // callsign -> when last shown
+const netShown = { label: '', at: 0 };
+const customShown = new Map(); // id -> when last shown
+function autoThirds() {
+  const st = tv.value?.settings?.thirds;
+  if (!st || forced || slate.value) return;
+  const now = Date.now();
+  if (st.talker) {
+    for (const t of data.value?.talking || []) {
+      const who = t.callsign || (t.node ? `Node ${t.node}` : '');
+      if (!who || now - (seenTalker.get(who) || 0) < 10 * 60e3) continue;
+      seenTalker.set(who, now);
+      showThird({ line1: who, line2: [onAir.value ? onAir.value.label : '', t.callsign && t.node && !t.local ? `Node ${t.node}` : ''].filter(Boolean).join(' · ') || 'On the air' });
+    }
+  }
+  const air = onAir.value;
+  if (st.net && air) {
+    const again = st.netEvery ? now - netShown.at >= st.netEvery * 60e3 : false;
+    if (air.label !== netShown.label || again) {
+      netShown.label = air.label;
+      netShown.at = now;
+      showThird({ line1: air.label, line2: [air.netControl ? `Net control ${air.netControl}` : '', air.hub].filter(Boolean).join(' · ') || 'On the air now' });
+    }
+  } else if (!air) netShown.label = '';
+  for (const c of tv.value?.thirds || []) {
+    const last = customShown.get(c.id);
+    if (last === undefined) customShown.set(c.id, now - c.every * 60e3 + 60e3); // the first one a minute after the page starts
+    else if (now - last >= c.every * 60e3) {
+      customShown.set(c.id, now);
+      showThird({ line1: c.line1, line2: c.line2 });
+    }
+  }
+}
+
+// ---------------------------------------------------------------- banner ads over the guide
+const banners = computed(() => (tv.value?.settings?.banner?.on ? (tv.value?.ads || []).filter((a) => a.placement === 'banner') : []));
+const banner = ref(null);
+let bannerAge = 0;
+let bannerIdx = 0;
+function rotateBanner(force = false) {
+  const list = banners.value;
+  if (!list.length) return (banner.value = null);
+  if (!force && banner.value && list.some((a) => a.id === banner.value.id) && ++bannerAge < (tv.value.settings.banner.seconds || 15)) return;
+  bannerAge = 0;
+  const a = list[bannerIdx++ % list.length];
+  if (banner.value?.id === a.id && list.length > 1) return rotateBanner(true);
+  banner.value = a;
+  if (segment.value === 'guide') report({ kind: 'ad', id: a.id, mediaId: a.media.id });
+}
+
+// ---------------------------------------------------------------- ticker
+const tickerText = computed(() => {
+  const t = tv.value?.settings?.ticker;
+  if (!t?.on) return '';
+  const parts = [...(t.items || [])];
+  if (t.alerts) for (const a of wx.value?.alerts || []) parts.unshift(`⚠ ${a.event}${a.headline ? `: ${a.headline}` : ''}`);
+  if (t.nextNet) {
+    const n = nets.value.find((x) => x.state !== 'live' && new Date(x.startAt).getTime() > nowMs.value);
+    if (n) {
+      const w = when(n.startAt);
+      parts.push(`Next net: ${n.label}, ${w.day} at ${w.time}${n.netControl ? ` (net control ${n.netControl})` : ''}`);
+    }
+    if (onAir.value) parts.unshift(`On the air now: ${onAir.value.label}`);
+  }
+  if (t.sponsors && tv.value?.sponsors?.length) parts.push(`Thanks to our sponsors: ${tv.value.sponsors.join(', ')}`);
+  return parts.filter(Boolean).join('   •   ');
+});
+const tickerOn = computed(() => Boolean(tickerText.value));
+const tickerBox = ref(null);
+const tickerW = ref(0);
+watch(tickerText, async () => {
+  await nextTick();
+  tickerW.value = tickerBox.value?.scrollWidth / 2 || 0;
+});
+const tickerStyle = computed(() => ({ animationDuration: `${Math.max(10, tickerW.value / (tv.value?.settings?.ticker?.speed || 90))}s` }));
+watch(tickerOn, measure);
+
+// ---------------------------------------------------------------- the station bug (logo in a corner)
+const bug = computed(() => {
+  const b = tv.value?.settings?.bug;
+  if (!b?.on || slate.value) return null;
+  if (segment.value !== 'media' && segment.value !== 'program') return null;
+  return b;
+});
 // One tick a second drives both the segments and the pages, reading the settings as they are now.
 let segAge = 0;
 let pageAge = 0;
@@ -100,13 +327,16 @@ function step() {
   const st = data.value?.settings || {};
   segAge++;
   if (!forced) {
+    followProgram();
     if (segment.value === 'guide') {
       if (segAge >= (st.guideFor || 300)) {
         nextBreak();
         segAge = 0;
       }
-    } else if (segAge >= breakLength(st)) endBreak();
+    } else if (segment.value !== 'program' && segAge >= breakLength(st)) itemDone();
   }
+  autoThirds();
+  rotateBanner();
   if (++pageAge >= (st.pageHold || 10)) {
     pageAge = 0;
     nextPage();
@@ -329,7 +559,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 </script>
 
 <template>
-  <div class="viewport" :style="cssVars">
+  <div class="viewport" :class="{ ticked: tickerOn }" :style="cssVars">
     <div class="stage" :style="{ transform: `translate(-50%, -50%) scale(${scale})` }">
       <!-- ============ top half: the weather ============ -->
       <section class="top">
@@ -346,21 +576,45 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
               </div>
             </div>
             <div class="fc">
-              <div v-for="p in wx.forecast.slice(0, 4)" :key="p.name" class="day">
+              <div v-for="p in wx.forecast.slice(0, banner ? 2 : 4)" :key="p.name" class="day">
                 <div class="dn">{{ p.name }}</div>
                 <div class="dt" :class="p.isDay ? 'hi' : 'lo'">{{ p.temp }}°</div>
                 <div class="ds">{{ p.short }}</div>
                 <div v-if="p.rain" class="dr">{{ p.rain }}% rain</div>
               </div>
+              <div v-if="banner" class="banner" :style="{ gridColumn: '3 / span 2' }">
+                <transition name="fade" mode="out-in">
+                  <div :key="banner.id" class="bin">
+                    <template v-if="banner.media.kind === 'image'">
+                      <img class="mbg" :src="mediaUrl(banner.media)" alt="" />
+                      <img class="mfg" :src="mediaUrl(banner.media)" alt="" />
+                    </template>
+                    <video v-else class="mfg" :src="mediaUrl(banner.media)" autoplay muted loop playsinline></video>
+                    <div v-if="banner.sponsor" class="btag">{{ banner.sponsor }}</div>
+                  </div>
+                </transition>
+              </div>
             </div>
             <div v-if="wx.alerts?.length" class="alert">⚠ {{ wx.alerts[0].event }}<template v-if="wx.alerts.length > 1"> +{{ wx.alerts.length - 1 }} more</template></div>
           </template>
-          <div v-else class="nowx">{{ data?.weatherError || (data?.settings?.weather === false ? '' : 'Loading the weather…') }}</div>
+          <div v-else class="nowx" :class="{ withban: banner }">{{ data?.weatherError || (data?.settings?.weather === false ? '' : 'Loading the weather…') }}</div>
+          <div v-if="!wx && banner" class="banner alone">
+            <transition name="fade" mode="out-in">
+              <div :key="banner.id" class="bin">
+                <template v-if="banner.media.kind === 'image'">
+                  <img class="mbg" :src="mediaUrl(banner.media)" alt="" />
+                  <img class="mfg" :src="mediaUrl(banner.media)" alt="" />
+                </template>
+                <video v-else class="mfg" :src="mediaUrl(banner.media)" autoplay muted loop playsinline></video>
+                <div v-if="banner.sponsor" class="btag">{{ banner.sponsor }}</div>
+              </div>
+            </transition>
+          </div>
         </div>
       </section>
 
       <!-- ============ bottom half: clock, on air, nets ============ -->
-      <section class="bottom">
+      <section class="bottom" :class="{ ticked: tickerOn }">
         <div class="bar" :class="{ branded: brand }">
           <div class="clock">{{ clock }} <small>{{ zone }}</small></div>
           <div class="date" :class="{ branded: brand }">
@@ -405,7 +659,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
                 <div v-if="r.live" class="tag">LIVE NOW</div>
               </div>
             </template>
-            <div v-if="!useGrid && !rows.length" class="card" style="--c: var(--muted)"><div class="info"><div class="nm">No nets are scheduled in the next days.</div></div></div>
+            <div v-if="!useGrid && !rows.length" class="card" style="--c: var(--muted)"><div class="info" style="grid-column: 1 / -1"><div class="nm">No nets are scheduled in the next days.</div></div></div>
           </div>
         </div>
         <div v-if="pages.length > 1" class="pageno">Page {{ page + 1 }} of {{ pages.length }}</div>
@@ -418,8 +672,16 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
             <img class="mbg" :src="mediaUrl(media)" alt="" />
             <img class="mfg" :src="mediaUrl(media)" alt="" />
           </template>
-          <video v-else class="mfg" :src="mediaUrl(media)" autoplay muted playsinline :loop="Boolean(media.seconds)" @ended="endBreak" @error="endBreak"></video>
-          <div class="rclock"><img v-if="brand" :src="brand.logo" alt="" class="mlogo" />{{ clock }} <small>{{ zone }}</small></div>
+          <video v-else class="mfg" :src="mediaUrl(media)" autoplay muted playsinline :loop="Boolean(media.seconds)" @ended="itemDone" @error="itemDone"></video>
+          <div v-if="media.ad" class="adtag">{{ media.ad.sponsor ? `Sponsor · ${media.ad.sponsor}` : 'Sponsor' }}</div>
+          <div class="rclock"><img v-if="brand && !bug" :src="brand.logo" alt="" class="mlogo" />{{ clock }} <small>{{ zone }}</small></div>
+        </div>
+        <div v-else-if="segment === 'program' && progItem" :key="'p' + progItem.key" class="full media">
+          <template v-if="progItem.kind === 'image'">
+            <img class="mbg" :src="mediaUrl(progItem)" alt="" />
+            <img class="mfg" :src="mediaUrl(progItem)" alt="" />
+          </template>
+          <video v-else class="mfg" :src="mediaUrl(progItem)" autoplay muted playsinline :loop="progItem.loop" @loadedmetadata="seekProgram"></video>
         </div>
         <div v-else-if="segment === 'radar'" key="radar" class="full radar">
           <div class="tiles">
@@ -433,6 +695,36 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />RADAR · {{ radarTime }}<small v-if="wx?.place">{{ wx.place }}</small></div>
           <div class="rtemp" v-if="wx">{{ wx.now?.tempF ?? '--' }}°F <small>{{ wx.now?.text }}</small></div>
           <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
+        </div>
+      </transition>
+      <!-- ============ on top of everything: bug, lower third, ticker, slate ============ -->
+      <div v-if="bug" class="bug" :class="bug.corner" :style="{ opacity: bug.opacity / 100 }">
+        <img v-if="brand" :src="brand.logo" alt="" />
+        <b v-else>{{ data?.callsign }}</b>
+      </div>
+      <transition name="third">
+        <div v-if="third && !slate" :key="third.line1 + third.line2" class="third" :class="{ ticked: tickerOn }">
+          <img v-if="brand" :src="brand.logo" alt="" class="tlogo" />
+          <div class="ttext">
+            <div class="t1">{{ third.line1 }}</div>
+            <div v-if="third.line2" class="t2">{{ third.line2 }}</div>
+          </div>
+        </div>
+      </transition>
+      <div v-if="tickerOn && !slate" class="ticker">
+        <div class="tlabel">{{ brand?.shortName || data?.callsign || 'NEWS' }}</div>
+        <div class="tview">
+          <div :key="tickerText" ref="tickerBox" class="tcrawl" :style="tickerStyle">
+            <span>{{ tickerText }}</span><span>{{ tickerText }}</span>
+          </div>
+        </div>
+      </div>
+      <transition name="fade">
+        <div v-if="slate" class="slate">
+          <img v-if="brand" :src="brand.logo" alt="" class="slogo" />
+          <div class="stext">{{ slate.text }}</div>
+          <div v-if="slate.sub" class="ssub">{{ slate.sub }}</div>
+          <div class="sclock">{{ clock }} <small>{{ zone }}</small></div>
         </div>
       </transition>
       <div v-if="failed" class="lost">Reconnecting…</div>
@@ -548,4 +840,46 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .mfg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
 .rclock { display: flex; align-items: center; gap: 10px; }
 .mlogo { height: 40px; max-width: 70px; object-fit: contain; }
+
+/* TV station: banner ads, sponsor tag, bug, lower thirds, ticker, slate */
+.banner { position: relative; height: 238px; border-radius: 14px; overflow: hidden; background: #000; border: 1px solid rgba(255, 255, 255, 0.14); }
+.bin { position: absolute; inset: 0; }
+.bin .mbg { inset: -30px; width: calc(100% + 60px); height: calc(100% + 60px); }
+.btag { position: absolute; left: 8px; bottom: 8px; font-size: 13px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--text); background: rgba(5, 7, 11, 0.75); padding: 2px 8px; border-radius: 4px; }
+.adtag { position: absolute; left: 24px; top: 22px; font-size: 17px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: var(--text); background: rgba(5, 7, 11, 0.7); padding: 4px 12px; border-radius: 6px; }
+.fade-enter-active, .fade-leave-active { transition: opacity 0.6s; }
+.fade-enter-from, .fade-leave-to { opacity: 0; }
+.bottom.ticked { bottom: 46px; }
+.ticked .full .rclock { bottom: 68px; }
+.ticked .full .credit { bottom: 60px; }
+.banner.alone { position: absolute; right: 34px; top: 40px; width: 560px; height: 280px; }
+.nowx.withban { padding-right: 600px; }
+.bug { position: absolute; z-index: 26; display: flex; align-items: center; pointer-events: none; }
+.bug img { height: 72px; max-width: 150px; object-fit: contain; filter: drop-shadow(0 2px 6px rgba(0, 0, 0, 0.6)); }
+.bug b { font-size: 26px; letter-spacing: 3px; color: #fff; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.8); }
+.bug.tl { left: 28px; top: 24px; }
+.bug.tr { right: 28px; top: 24px; }
+.bug.bl { left: 28px; bottom: 70px; }
+.bug.br { right: 28px; bottom: 84px; }
+.third { position: absolute; z-index: 27; left: 48px; bottom: 40px; max-width: 900px; display: flex; align-items: stretch; box-shadow: 0 6px 24px rgba(0, 0, 0, 0.55); }
+.third.ticked { bottom: 76px; }
+.tlogo { align-self: stretch; height: auto; width: 104px; object-fit: contain; background: var(--panel); padding: 8px; box-sizing: border-box; border-left: 8px solid var(--accent); }
+.ttext { padding: 0; min-width: 0; border-left: 8px solid var(--accent); }
+.tlogo + .ttext { border-left: none; }
+.t1 { background: var(--page); color: #fff; font-size: 32px; font-weight: 700; padding: 6px 22px 4px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; letter-spacing: 1px; }
+.t2 { background: var(--accent); color: var(--deep); font-size: 20px; font-weight: 700; padding: 3px 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.third-enter-active, .third-leave-active { transition: transform 0.6s cubic-bezier(0.65, 0, 0.35, 1), opacity 0.6s; }
+.third-enter-from, .third-leave-to { transform: translateX(-110%); opacity: 0; }
+.ticker { position: absolute; z-index: 25; left: 0; right: 0; bottom: 0; height: 46px; display: flex; background: var(--panel); border-top: 3px solid var(--accent); }
+.tlabel { flex: none; display: flex; align-items: center; padding: 0 18px; background: var(--accent); color: var(--deep); font-size: 19px; font-weight: 800; letter-spacing: 2px; text-transform: uppercase; }
+.tview { position: relative; flex: 1; overflow: hidden; }
+.tcrawl { position: absolute; top: 0; left: 0; height: 43px; line-height: 43px; white-space: nowrap; font-size: 22px; font-weight: 700; color: var(--text); animation: crawl linear infinite; will-change: transform; }
+.tcrawl span { padding-right: 120px; }
+@keyframes crawl { from { transform: translateX(0); } to { transform: translateX(-50%); } }
+.slate { position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 18px; background: radial-gradient(ellipse at 50% 30%, var(--glow), var(--deep) 75%); text-align: center; }
+.slogo { height: 170px; max-width: 420px; object-fit: contain; }
+.stext { font-size: 64px; font-weight: 800; color: #fff; letter-spacing: 1px; max-width: 1100px; }
+.ssub { font-size: 30px; color: var(--accent); max-width: 1100px; }
+.sclock { position: absolute; right: 30px; bottom: 24px; font-size: 32px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.sclock small { font-size: 18px; color: var(--accent); }
 </style>
