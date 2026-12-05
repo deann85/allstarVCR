@@ -940,6 +940,8 @@ function sanitizeSchedule(b) {
     oneTime,
     date: oneTime ? v.date(b.date) : '',
     days: oneTime ? [] : v.days(b.days),
+    // Dates (node time, the day it connects) a weekly schedule sits out, e.g. to clear an overlap that one day.
+    skipDates: oneTime ? [] : [...new Set((Array.isArray(b.skipDates) ? b.skipDates : []).filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().slice(-100),
     enabled: b.enabled !== false,
     netId: v.text(b.netId, 80),
     // Minutes early an Auto-Tune schedule connects; lets it follow later changes to the net's time.
@@ -1064,6 +1066,18 @@ function checkSchedule(item, prev, body) {
   }
 }
 crud('schedules', sanitizeSchedule, () => scheduler.apply(), { check: checkSchedule });
+// Dry run of the overlap check for drafts (the Coverage view's suggestions), so "fits" there means the
+// same as it does when saving: every day the schedule runs over the next 4 weeks.
+api.post('/schedules/overlaps', wrap((req) => {
+  const drafts = Array.isArray(req.body?.drafts) ? req.body.drafts.slice(0, 50) : [];
+  return drafts.map((d) => {
+    try {
+      return { overlap: scheduleOverlaps(sanitizeSchedule(d), store.data.schedules, store.data.nets, { tz: cfg.timezone }) };
+    } catch (e) {
+      return { error: e.message };
+    }
+  });
+}));
 
 // --- the node's cron jobs that linked nets, moved into the scheduler (bin/cron-import.sh)
 const cronImport = {
@@ -1316,7 +1330,7 @@ api.get('/calendar', wrap((req) => {
       tz: zone,
       nodeTz: cfg.timezone,
       days: dayBounds(from, to, zone),
-      occurrences: upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, from: lo, to: hi }),
+      occurrences: upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, from: lo, to: hi, withSkipped: true }),
       nets: req.query.nets ? netSessions(store.data.nets, { tz: cfg.timezone, from: lo, to: hi }) : undefined,
     };
   }

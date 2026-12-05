@@ -12,9 +12,9 @@
 const { EventEmitter } = require('events');
 const { randomUUID } = require('crypto');
 const cron = require('node-cron');
-const { planFor, preStep, cronExpr, finalFireStamp, toMin } = require('./schedule-utils');
+const { planFor, preStep, cronExpr, finalFireStamp, toMin, skipsToday } = require('./schedule-utils');
 const appSettings = require('./app-settings');
-const { ctStamp } = require('./time');
+const { ctStamp, ctParts } = require('./time');
 const announceSchedule = require('./announce-schedule');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
@@ -94,6 +94,7 @@ class Scheduler extends EventEmitter {
             const cur = this.store.data.schedules.find((x) => x.id === s.id);
             if (!cur) return;
             if (step.action === 'connect' && (!cur.enabled || !cur.record)) return;
+            if (this.skipsNow(cur, step.action)) return;
             try {
               if (step.action === 'connect') {
                 // Give the link a few seconds to come up before the recording call joins.
@@ -329,6 +330,7 @@ class Scheduler extends EventEmitter {
   async preDrop(id) {
     const s = this.store.data.schedules.find((x) => x.id === id);
     if (!s || !s.enabled || s.recordOnly) return { ok: false, message: 'skipped' };
+    if (this.skipsNow(s, 'predrop')) return { ok: true, dropped: [], message: 'skipped this day' };
     const { dropBeforeConnect, dropScope } = this.prefs.scheduler;
     if (!dropBeforeConnect) return { ok: true, dropped: [], message: 'turned off in Settings' };
     // "Any free recording node" only ever takes a node with nothing linked.
@@ -370,11 +372,20 @@ class Scheduler extends EventEmitter {
     return { ok, dropped, message };
   }
 
+  /** True when this timer belongs to a session the schedule sits out (skipDates). */
+  skipsNow(s, action) {
+    return skipsToday(s, action, ctParts(this.cfg.timezone).date, this.prefs.scheduler.dropLeadMinutes || 0);
+  }
+
   /** Executes a schedule action now. source: 'cron' (timer) or 'manual' (Run now button). */
   async fire(id, action, source = 'manual') {
     const s = this.store.data.schedules.find((x) => x.id === id);
     if (!s) throw new Error('Schedule not found');
     if (source === 'cron' && !s.enabled) return { ok: false, message: 'disabled' };
+    if (source === 'cron' && this.skipsNow(s, action)) {
+      if (action === 'connect') this.log({ scheduleId: s.id, label: s.label, node: s.node, action: 'skip', ok: true, message: 'Skipped this day (set in the Scheduler)' });
+      return { ok: true, message: 'skipped this day' };
+    }
 
     const { attempts: tries, retryDelaySec, verifySec } = this.prefs.scheduler;
     const attempts = source === 'cron' ? tries : 1;

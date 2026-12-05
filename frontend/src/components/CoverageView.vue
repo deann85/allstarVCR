@@ -40,6 +40,8 @@ async function load() {
     const [cal, n] = await Promise.all([api.get(`/calendar?from=${from}&to=${to}&tz=${opt.zone === 'UTC' ? 'UTC' : 'node'}&nets=1`), api.get('/nets')]);
     data.value = cal;
     nets.value = n;
+    fit.value = new Map(); // schedules or nets changed: check again (the gaps that are open now)
+    for (const k of open.value) checkFits(suggestionsByGap.value.get(k) || []);
     error.value = '';
   } catch (e) {
     error.value = e.message;
@@ -89,7 +91,7 @@ const open = ref(new Set());
 const gapKey = (d, g) => `${d.date}:${g.s}`;
 function toggleOpen(k) {
   const s = new Set(open.value);
-  s.has(k) ? s.delete(k) : s.add(k);
+  s.has(k) ? s.delete(k) : (s.add(k), checkFits(suggestionsByGap.value.get(k) || []));
   open.value = s;
 }
 const suggestionsByGap = computed(() => {
@@ -102,14 +104,57 @@ function addHere(g) {
   emit('add', { ...gapPrefill(g, data.value?.nodeTz || tz.id), viewZone: viewTz.value });
 }
 const adding = ref('');
-async function addNet(c) {
+/** A Net Guide net that repeats every week (it can be added weekly, or for just the one day). */
+const isWeekly = (c) => {
+  const net = netById.value.get(c.netId);
+  return Boolean(net && !net.dates?.length && net.days?.length);
+};
+const bodyFor = (c, weekly) => autoTuneBody(netById.value.get(c.netId), { recurring: weekly, onceDate: partsIn(data.value?.nodeTz || tz.id, c.s).date });
+async function addNet(c, weekly) {
   const net = netById.value.get(c.netId);
   if (!net) return;
-  const weekly = !net.dates?.length && net.days?.length;
-  const body = autoTuneBody(net, { recurring: Boolean(weekly), onceDate: partsIn(data.value?.nodeTz || tz.id, c.s).date });
-  adding.value = c.netId + c.startAt;
-  const r = await attempt(() => api.post('/schedules', body), weekly ? `${net.name} added: every week` : `${net.name} added for that day`);
+  adding.value = c.netId + c.startAt + weekly;
+  const r = await attempt(() => api.post('/schedules', bodyFor(c, weekly)), weekly ? `${net.name} added: every week` : `${net.name} added for that day`);
   adding.value = '';
+  if (r) load();
+}
+
+// "Fits" in a gap only looks at that day; added every week the net runs on its other days too. Ask the
+// server's own overlap check (the one that runs on save, 4 weeks ahead) before saying it fits every week.
+const fit = ref(new Map()); // netId -> 'checking' | { overlap: [...] } | { error }
+async function checkFits(list) {
+  const todo = [...new Map(list.filter((c) => isWeekly(c) && !fit.value.has(c.netId)).map((c) => [c.netId, c])).values()];
+  if (!todo.length) return;
+  fit.value = new Map([...fit.value, ...todo.map((c) => [c.netId, 'checking'])]);
+  const r = await api.post('/schedules/overlaps', { drafts: todo.map((c) => bodyFor(c, true)) }).catch(() => null);
+  fit.value = new Map([...fit.value, ...todo.map((c, i) => [c.netId, r?.[i] || { error: 'could not check' }])]);
+}
+const weeklyNote = (c) => {
+  const f = fit.value.get(c.netId);
+  if (!f || f === 'checking') return { cls: 'text-zinc-500', text: 'checking its other days…' };
+  if (f.error) return { cls: 'text-zinc-500', text: '' };
+  if (!f.overlap.length) return { cls: 'bg-emerald-500/15 text-emerald-300', text: 'every week: no overlaps' };
+  const mins = f.overlap.reduce((t, o) => t + o.minutes, 0);
+  return { cls: 'bg-warn-500/15 text-warn-300', text: `every week: overlaps ${f.overlap.map((o) => o.label).join(', ')} on other days (${fmtSpan(mins * MIN)} in 4 weeks)`, clash: true };
+};
+
+// ---- overlaps: sit one session out (weekly schedules) or cancel it (one-time)
+const schedById = computed(() => new Map(props.schedules.map((s) => [s.id, s])));
+const busy = ref('');
+async function setSkip(scheduleId, date, on) {
+  const s = schedById.value.get(scheduleId);
+  if (!s) return;
+  const skipDates = on ? [...new Set([...(s.skipDates || []), date])] : (s.skipDates || []).filter((d) => d !== date);
+  busy.value = scheduleId + date;
+  const r = await attempt(() => api.put(`/schedules/${s.id}`, { skipDates }), on ? `${s.label} skipped on ${dayLabel(date)}` : `${s.label} back on for ${dayLabel(date)}`);
+  busy.value = '';
+  if (r) load();
+}
+async function cancelOnce(w) {
+  if (!window.confirm(`Delete the one-time schedule "${w.label}" on ${dayLabel(w.date)}?`)) return;
+  busy.value = w.scheduleId + w.date;
+  const r = await attempt(() => api.del(`/schedules/${w.scheduleId}`), `${w.label} deleted`);
+  busy.value = '';
   if (r) load();
 }
 </script>
@@ -209,6 +254,18 @@ async function addNet(c) {
           <span class="font-mono text-zinc-200">{{ range(d, o) }}</span>
           <span class="text-zinc-500">({{ fmtSpan(o.e - o.s) }})</span>
           <span class="text-zinc-400">{{ o.names.join(' + ') }}</span>
+          <template v-for="w in o.who" :key="w.scheduleId + w.date">
+            <button v-if="!w.oneTime" class="text-red-300 hover:underline disabled:opacity-50" :disabled="Boolean(busy)" :title="`${w.label} stays scheduled on its other days`" @click="setSkip(w.scheduleId, w.date, true)">
+              Skip {{ w.label }} on {{ dayLabel(w.date) }}
+            </button>
+            <button v-else class="text-red-300 hover:underline disabled:opacity-50" :disabled="Boolean(busy)" @click="cancelOnce(w)">Cancel {{ w.label }}</button>
+          </template>
+        </li>
+        <li v-for="b in d.skipped" :key="'sk' + b.id" class="flex flex-wrap items-baseline gap-x-2">
+          <span class="font-semibold text-zinc-400">Skipped</span>
+          <span class="font-mono text-zinc-500 line-through">{{ hhmm(viewTz, b.s) }}–{{ hhmm(viewTz, b.e) }}</span>
+          <span class="text-zinc-400">{{ b.label }}</span>
+          <button class="text-sky-300 hover:underline disabled:opacity-50" :disabled="Boolean(busy)" @click="setSkip(b.scheduleId, b.date, false)">Undo</button>
         </li>
         <li v-for="g in d.gaps" :key="'gl' + g.s">
           <div class="flex flex-wrap items-center gap-x-2 gap-y-1">
@@ -233,9 +290,13 @@ async function addNet(c) {
               <span class="font-mono text-xs text-zinc-300">{{ hhmm(viewTz, c.s) }}–{{ hhmm(viewTz, c.e) }}</span>
               <span class="font-mono text-xs text-zinc-500">node {{ c.node }}</span>
               <span class="text-xs text-zinc-500">{{ catOf(c.category)?.label || c.category }}</span>
-              <span v-if="!c.clash" class="badge font-sans normal-case tracking-normal bg-emerald-500/15 text-emerald-300">fits · {{ c.fill }} min</span>
+              <span v-if="!c.clash" class="badge font-sans normal-case tracking-normal bg-emerald-500/15 text-emerald-300">fits {{ isWeekly(c) ? 'this day' : '' }} · {{ c.fill }} min</span>
               <span v-else class="badge font-sans normal-case tracking-normal bg-red-500/15 text-red-300">overlaps {{ c.clashWith.join(', ') }} ({{ c.clash }} min)</span>
-              <button class="btn btn-xs btn-primary" :disabled="Boolean(adding)" @click="addNet(c)">{{ adding === c.netId + c.startAt ? 'Adding…' : 'Add' }}</button>
+              <span v-if="isWeekly(c) && weeklyNote(c).text" class="badge font-sans normal-case tracking-normal" :class="weeklyNote(c).cls">{{ weeklyNote(c).text }}</span>
+              <span class="flex gap-1.5">
+                <button v-if="isWeekly(c)" class="btn btn-xs" :class="weeklyNote(c).clash ? 'btn-ghost' : 'btn-primary'" :disabled="Boolean(adding)" @click="addNet(c, true)">{{ adding === c.netId + c.startAt + true ? 'Adding…' : 'Add every week' }}</button>
+                <button class="btn btn-xs" :class="isWeekly(c) && !weeklyNote(c).clash ? 'btn-ghost' : 'btn-primary'" :disabled="Boolean(adding)" @click="addNet(c, false)">{{ adding === c.netId + c.startAt + false ? 'Adding…' : isWeekly(c) ? 'This day only' : 'Add' }}</button>
+              </span>
             </li>
           </ul>
         </li>

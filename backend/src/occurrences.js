@@ -13,7 +13,7 @@ const dowOf = (dateStr) => new Date(`${dateStr}T12:00:00Z`).getUTCDay();
  *   record, recordOnly, public, net, state }]
  *   end/endAt are null when the schedule has no disconnect time (stays connected).
  */
-function upcoming(schedules, nets, { tz, days = 7, now = new Date(), from = null, to = null } = {}) {
+function upcoming(schedules, nets, { tz, days = 7, now = new Date(), from = null, to = null, withSkipped = false } = {}) {
   // Normally today + the next days; with from/to (dates in `tz`), exactly that range and nothing dropped
   // for being over (the Coverage view looks at whole days).
   const range = Boolean(from && to);
@@ -31,8 +31,11 @@ function upcoming(schedules, nets, { tz, days = 7, now = new Date(), from = null
       ? [s.date]
       : Array.from({ length: span + 1 }, (_, i) => addDays(today, i - 1)).filter((d) => s.days.includes(dowOf(d)));
 
+    const skip = new Set(s.oneTime ? [] : s.skipDates || []);
     for (const date of dates) {
       if (date > last || (range && date < addDays(today, -1))) continue;
+      // A date the schedule sits out: gone everywhere, except listed (marked) for the Coverage view's Undo.
+      if (skip.has(date) && !withSkipped) continue;
       const startAt = zonedToUtc(date, s.connect, tz);
       let endDate = null;
       let endAt = null;
@@ -64,8 +67,10 @@ function upcoming(schedules, nets, { tz, days = 7, now = new Date(), from = null
           : null,
         state,
         localNode: s.localNode || '',
+        oneTime: Boolean(s.oneTime),
         openEnd: !endAt,
         effEndAt: effEnd.toISOString(),
+        ...(skip.has(date) ? { skipped: true } : {}),
       });
     }
   }

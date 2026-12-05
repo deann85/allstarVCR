@@ -71,6 +71,17 @@ function preStep(step, mins = 1) {
   return { ...out, dows: step.dows === '*' ? '*' : [...new Set(step.dows.map((d) => (d + 6) % 7))].sort((a, b) => a - b) };
 }
 
+/**
+ * The date (node time) of the session a timer belongs to, for skipDates: the connect day. A disconnect
+ * after midnight belongs to the day before; a pre-drop that wrapped back before midnight to the day after.
+ */
+function sessionDate(s, action, today, lead = 0) {
+  if (action === 'disconnect' && crossesMidnight(s)) return addDays(today, -1);
+  if (action === 'predrop' && toMin(s.connect) - lead < 0) return addDays(today, 1);
+  return today;
+}
+const skipsToday = (s, action, today, lead = 0) => !s.oneTime && (s.skipDates || []).includes(sessionDate(s, action, today, lead));
+
 /** node-cron expression (supports comma lists in the day-of-week field). */
 const cronExpr = (st) => `${st.minute} ${st.hour} ${st.dom} ${st.month} ${st.dows === '*' ? '*' : st.dows.join(',')}`;
 
@@ -105,4 +116,4 @@ function scheduleTimesFromNet(net, lead = 0, withDisconnect = true) {
   };
 }
 
-module.exports = { toMin, fromMin, addDays, crossesMidnight, planFor, preStep, cronExpr, finalFireStamp, scheduleTimesFromNet };
+module.exports = { toMin, fromMin, addDays, crossesMidnight, planFor, preStep, cronExpr, finalFireStamp, scheduleTimesFromNet, sessionDate, skipsToday };

@@ -121,3 +121,36 @@ test('the overlap check names the schedules a new one would clash with', () => {
   assert.deepStrictEqual(scheduleOverlaps(sched('new', [2], '09:00', '09:45', { recordOnly: true }), WEEK, [], { tz: TZ, now }), [], 'record-only never clashes');
   assert.deepStrictEqual(scheduleOverlaps(sched('new', [2], '12:00', '12:30'), WEEK, [], { tz: TZ, now }), [], 'the recording-node schedule is not a clash');
 });
+
+test('skipping one date: gone from the overlap check and the coverage, listed for Undo', () => {
+  const now = new Date(t('2027-01-04', '00:00'));
+  const skipped = WEEK.map((s) => (s.id === 'overlap' ? { ...s, skipDates: ['2027-01-05'] } : s));
+  const draft = sched('new', [2], '08:30', '09:15');
+  assert.equal(scheduleOverlaps(draft, skipped, [], { tz: TZ, now })[0].times, 4, '"morning" still clashes every Tuesday');
+  const hit = scheduleOverlaps(sched('new2', [2], '10:15', '10:45'), skipped, [], { tz: TZ, now });
+  assert.equal(hit[0].times, 3, '"overlap" sits out the first Tuesday');
+  const { occ, days } = coverage(skipped, '2027-01-05', '2027-01-05');
+  assert.ok(occ.every((o) => !o.skipped), 'without withSkipped the date is simply gone');
+  const occ2 = upcoming(skipped, [], { tz: TZ, from: '2027-01-04', to: '2027-01-06', withSkipped: true });
+  const day = cov.dayCoverage(dayBounds('2027-01-05', '2027-01-05', TZ)[0], cov.toBlocks(occ2));
+  assert.deepStrictEqual(day.overlaps, [], 'no overlap once one side is skipped');
+  assert.deepStrictEqual(day.skipped.map((b) => [b.label, b.date]), [['overlap', '2027-01-05']]);
+  assert.deepStrictEqual(days[0].overlaps, []);
+});
+
+test('an overlap names its sessions so one can be skipped', () => {
+  const tue = coverage(WEEK, '2027-01-05', '2027-01-05').days[0];
+  assert.deepStrictEqual(tue.overlaps[0].who.map((w) => [w.scheduleId, w.date, w.oneTime]).sort(), [['morning', '2027-01-05', false], ['overlap', '2027-01-05', false]]);
+});
+
+test('which session a timer belongs to (skipDates at fire time)', () => {
+  const { sessionDate, skipsToday } = require('../src/schedule-utils');
+  const late = sched('late', [1], '22:00', '01:00', { skipDates: ['2027-01-04'] });
+  assert.equal(sessionDate(late, 'disconnect', '2027-01-05'), '2027-01-04', 'the 01:00 disconnect ends Monday night');
+  assert.equal(skipsToday(late, 'connect', '2027-01-04'), true);
+  assert.equal(skipsToday(late, 'disconnect', '2027-01-05'), true);
+  assert.equal(skipsToday(late, 'connect', '2027-01-11'), false);
+  const midnight = sched('mid', [2], '00:00', '01:00', { skipDates: ['2027-01-05'] });
+  assert.equal(skipsToday(midnight, 'predrop', '2027-01-04', 1), true, 'the 23:59 pre-drop is for Tuesday');
+  assert.equal(skipsToday({ ...late, oneTime: true }, 'connect', '2027-01-04'), false);
+});

@@ -3,7 +3,7 @@ import { ref, computed, onMounted, watch } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt, toast } from '../lib/toast';
-import { DAYS, fmtTime, fmtDate, fmtStamp, toMin, prefs, ctParts, tz } from '../lib/ct';
+import { DAYS, fmtTime, fmtDate, fmtStamp, toMin, prefs, ctParts, tz, pad } from '../lib/ct';
 import Modal from '../components/Modal.vue';
 import ScheduleForm from '../components/ScheduleForm.vue';
 import AnnounceScheduleForm from '../components/AnnounceScheduleForm.vue';
@@ -95,6 +95,12 @@ async function save(draft) {
     load();
   }
 }
+// Days a weekly schedule sits out (set from the Coverage view), today and later.
+const skipsAhead = (s) => (s.oneTime ? [] : (s.skipDates || []).filter((d) => d >= todayCT()));
+const todayCT = () => {
+  const p = ctParts();
+  return `${p.y}-${pad(p.mo)}-${pad(p.d)}`;
+};
 const toggle = (s) => attempt(() => api.put(`/schedules/${s.id}`, { enabled: !s.enabled }), `${s.label} ${s.enabled ? 'disabled' : 'enabled'}`).then(load);
 const toggleRecord = (s) =>
   attempt(() => api.put(`/schedules/${s.id}`, { record: !s.record }), s.record ? `${s.label}: recording off` : `${s.label}: will record when it connects`).then(load);
@@ -167,6 +173,9 @@ const actionCls = (a) =>
             <div class="font-mono text-sm text-amber-300">
               {{ s.node }}
               <span v-if="s.completedAt" class="ml-2 font-sans text-xs text-zinc-500">completed</span>
+              <span v-if="skipsAhead(s).length" class="ml-2 font-sans text-xs text-zinc-400" title="Set in Coverage: the schedule sits out these days">
+                skips {{ skipsAhead(s).map((d) => fmtDate(d, { weekday: 'short', month: 'short', day: 'numeric' })).join(', ') }}
+              </span>
             </div>
           </div>
           <div class="font-mono text-sm">

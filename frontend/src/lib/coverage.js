@@ -26,6 +26,9 @@ export function toBlocks(occurrences) {
     e: ms(o.effEndAt || o.endAt),
     openEnd: Boolean(o.openEnd),
     carried: isCarried(o),
+    date: o.date || '', // the schedule's own day (node time), for skipping just this session
+    oneTime: Boolean(o.oneTime),
+    skipped: Boolean(o.skipped),
   }));
 }
 
@@ -53,7 +56,10 @@ export function findGaps(blocks, s0, e0, min = MIN) {
   return gaps;
 }
 
-/** Stretches of `min` or more where 2+ blocks run at once, with the names of the nets involved. */
+/**
+ * Stretches of `min` or more where 2+ blocks run at once, with the names of the nets involved and `who`:
+ * the sessions themselves ({ scheduleId, label, date, oneTime }), so one of them can be skipped.
+ */
 export function findOverlaps(blocks, min = MIN) {
   const edges = [];
   for (const b of blocks) {
@@ -65,6 +71,8 @@ export function findOverlaps(blocks, min = MIN) {
   const open = new Set();
   let since = null;
   let names = new Set();
+  let who = new Map();
+  const note = (b) => who.set(b.id, { scheduleId: b.scheduleId, label: b.label, date: b.date, oneTime: b.oneTime });
   for (const ev of edges) {
     if (ev.d > 0) {
       open.add(ev.b);
@@ -72,12 +80,17 @@ export function findOverlaps(blocks, min = MIN) {
         if (since === null) {
           since = ev.t;
           names = new Set([...open].map((b) => b.label));
-        } else names.add(ev.b.label);
+          who = new Map();
+          open.forEach(note);
+        } else {
+          names.add(ev.b.label);
+          note(ev.b);
+        }
       }
     } else {
       open.delete(ev.b);
       if (open.size < 2 && since !== null) {
-        if (ev.t - since >= min) out.push({ s: since, e: ev.t, names: [...names] });
+        if (ev.t - since >= min) out.push({ s: since, e: ev.t, names: [...names], who: [...who.values()] });
         since = null;
       }
     }
@@ -105,8 +118,9 @@ const overlapMs = (a, b) => Math.max(0, Math.min(a.e, b.e) - Math.max(a.s, b.s))
 export function dayCoverage(day, blocks, { countAll = false, min = MIN } = {}) {
   const s0 = ms(day.startAt);
   const e0 = ms(day.endAt);
-  const items = blocks
-    .filter((b) => b.s < e0 && b.e > s0)
+  const inDay = blocks.filter((b) => b.s < e0 && b.e > s0);
+  const items = inDay
+    .filter((b) => !b.skipped)
     .map((b) => ({ ...b, cs: Math.max(b.s, s0), ce: Math.min(b.e, e0), counts: countAll || b.carried }))
     .sort((a, b) => a.cs - b.cs || b.ce - a.ce);
   const lanes = assignLanes(items);
@@ -122,6 +136,7 @@ export function dayCoverage(day, blocks, { countAll = false, min = MIN } = {}) {
     overlaps: findOverlaps(counted, min),
     counted,
     uncovered: gaps.reduce((t, g) => t + (g.e - g.s), 0),
+    skipped: inDay.filter((b) => b.skipped && b.s >= s0), // listed once, on the day they start
   };
 }
 
