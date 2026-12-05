@@ -196,6 +196,24 @@ function icecastConnect(o, { timeoutMs = 15000 } = {}) {
   });
 }
 
+// VA-API rate control, tried in this order: constant bitrate (what YouTube wants), variable with a
+// ceiling, the same on the chip's low-power encoder (some Intel chips, e.g. the N100, have only that),
+// then just a target bitrate.
+const VAAPI_MODES = ['cbr', 'vbr', 'lp-cbr', 'lp-vbr', 'plain'];
+const VAAPI_LABEL = { vbr: 'variable bitrate', 'lp-cbr': 'low-power encoder', 'lp-vbr': 'low-power encoder, variable bitrate', plain: 'target bitrate' };
+const hwRate = (kb) => ['-b:v', `${kb}k`, '-maxrate', `${kb}k`, '-bufsize', `${kb * 2}k`];
+function vaapiMode(mode, rate) {
+  const lp = mode.startsWith('lp-') ? ['-low_power', '1'] : [];
+  if (mode === 'plain') return ['-b:v', rate[1]];
+  return [...lp, '-rc_mode', mode.endsWith('cbr') ? 'CBR' : 'VBR', ...rate];
+}
+/** The useful line of an ffmpeg error: the encoder's or driver's own words, not the generic last line. */
+function hwError(text) {
+  const lines = String(text || '').trim().split('\n').map((l) => l.trim()).filter(Boolean);
+  const own = lines.filter((l) => /vaapi|nvenc|driver|entrypoint|rc mode|rate control|not support|profile|libva/i.test(l) && !/^Error (while opening|initializing)/i.test(l));
+  return (own.length ? own.slice(-2).join(' ') : lines.pop() || 'failed').replace(/^\[[^\]]+\]\s*/, '');
+}
+
 function hasProgram(bin) {
   return new Promise((resolve) => execFile(bin, ['-version'], { timeout: 10000 }, (e) => resolve(!e || e.code !== 'ENOENT')));
 }
@@ -656,7 +674,7 @@ class Streamer extends EventEmitter {
     const videoEnc = !sceneVideo
       ? null
       : hw === 'vaapi'
-      ? ['-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-rc_mode', 'CBR', '-bf', '0', ...gop, ...rate]
+      ? ['-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-bf', '0', ...gop, ...vaapiMode(this.hw?.mode || 'cbr', rate)]
       : hw === 'nvenc'
       ? ['-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', '-rc', 'cbr', '-bf', '0', '-pix_fmt', 'yuv420p', ...gop, ...rate]
       : ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', ...gop,
@@ -706,11 +724,20 @@ class Streamer extends EventEmitter {
     });
     r.enc = enc;
     let errText = '';
-    enc.stderr.on('data', (c) => (errText = (errText + c).slice(-400)));
+    enc.stderr.on('data', (c) => (errText = (errText + c).slice(-1500)));
     enc.stdin.on('error', () => {});
     enc.on('error', (e) => this._retry(d, r, `Could not run ffmpeg (${e.message}).`));
     enc.on('exit', (code) => {
       if (r.enc !== enc || r.stopped) return;
+      // The graphics chip refused to open the encoder: say why (in the log too), and let the processor
+      // do it from the next try on, rather than failing every few seconds.
+      if (hw && /opening encoder|initializing output stream|vaapi|nvenc|hwupload|libva/i.test(errText)) {
+        const reason = hwError(errText);
+        console.warn(`[stream] the graphics chip (${hw}) refused the stream: ${errText.trim().split('\n').slice(-6).join(' | ')}`);
+        this.hw = { kind: null, why: `The graphics chip refused the stream (${reason.slice(0, 160)}), so the processor encodes it. Press Check to try the chip again.`, failed: true };
+        this.emit('status');
+        return this._retry(d, r, `The graphics chip could not encode this stream (${reason.slice(0, 120)}); switching to the processor.`);
+      }
       const why = errText.replace(new RegExp((key || '\u0000').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '<key>').trim().split('\n').pop() || `exit ${code}`;
       // The server took the connection, then refused the stream (YouTube: "Input/output error").
       const refused = /input\/output error|401|403|unauthorized|forbidden|invalid.*key/i.test(why) && !/connection refused|timed out|resolve|network is unreachable/i.test(errText);
@@ -772,23 +799,32 @@ class Streamer extends EventEmitter {
     if (this.hw && !force) return this.hw;
     const test = (args) =>
       new Promise((resolve) =>
-        execFile(this.ffmpegBin, ['-hide_banner', '-loglevel', 'error', ...args], { timeout: 20000 }, (e, out, err) => resolve(e ? String(err || e.message).trim().split('\n').pop() : '')));
+        execFile(this.ffmpegBin, ['-hide_banner', '-loglevel', 'error', ...args], { timeout: 30000 }, (e, out, err) => resolve(e ? hwError(err || e.message) : '')));
+    // The same picture and settings the stream uses (size, frames, keyframes, bitrate): a chip can open
+    // fine with its defaults and still refuse a constant bitrate. Each driver takes some of these modes.
+    const o = { size: '720', fps: 15, kbps: 2500, ...(this.output() || {}) };
+    const { width, height } = o.size === '1080' ? { width: 1920, height: 1080 } : { width: 1280, height: 720 };
+    const src = ['-f', 'lavfi', '-i', `testsrc2=size=${width}x${height}:rate=${o.fps}:duration=2`];
+    const rate = hwRate(o.kbps);
+    const gop = ['-g', String(o.fps * 2), '-bf', '0'];
     const dev = '/dev/dri/renderD128';
     let why = '';
     if (fs.existsSync(dev)) {
       try {
         fs.accessSync(dev, fs.constants.R_OK | fs.constants.W_OK);
-        const err = await test(['-vaapi_device', dev, '-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=1', '-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', '-f', 'null', '-']);
-        if (!err) return (this.hw = { kind: 'vaapi', why: 'Intel or AMD graphics (VA-API)' });
-        why = `The graphics chip did not encode: ${err.slice(0, 160)}`;
       } catch {
         return (this.hw = { kind: null, why: 'There is a graphics chip, but allstarVCR is not allowed to use it yet', access: true });
       }
+      for (const mode of VAAPI_MODES) {
+        const err = await test(['-vaapi_device', dev, ...src, '-vf', 'format=nv12,hwupload', '-c:v', 'h264_vaapi', ...gop, ...vaapiMode(mode, rate), '-f', 'null', '-']);
+        if (!err) return (this.hw = { kind: 'vaapi', mode, why: `Intel or AMD graphics (VA-API${mode === 'cbr' ? '' : `, ${VAAPI_LABEL[mode]}`})` });
+        why = `The graphics chip did not take the stream's settings: ${err.slice(0, 200)}`;
+      }
     }
     if (fs.existsSync('/dev/nvidia0')) {
-      const err = await test(['-f', 'lavfi', '-i', 'testsrc2=size=640x360:rate=30:duration=1', '-c:v', 'h264_nvenc', '-f', 'null', '-']);
+      const err = await test([...src, '-c:v', 'h264_nvenc', '-preset', 'p4', '-tune', 'll', '-rc', 'cbr', ...gop, ...rate, '-pix_fmt', 'yuv420p', '-f', 'null', '-']);
       if (!err) return (this.hw = { kind: 'nvenc', why: 'NVIDIA graphics (NVENC)' });
-      why = `The NVIDIA card did not encode: ${err.slice(0, 160)}`;
+      why = `The NVIDIA card did not encode: ${err.slice(0, 200)}`;
     }
     return (this.hw = { kind: null, why: why || 'No graphics chip found that can encode video: the processor does it' });
   }
@@ -798,4 +834,4 @@ class Streamer extends EventEmitter {
   }
 }
 
-module.exports = { Streamer, Pump, icecastConnect, PRESETS, BITRATES, SAMPLE_RATES };
+module.exports = { Streamer, Pump, icecastConnect, PRESETS, BITRATES, SAMPLE_RATES, vaapiMode, hwError, VAAPI_MODES };
