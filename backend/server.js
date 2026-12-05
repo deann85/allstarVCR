@@ -809,6 +809,11 @@ api.post('/branding/import', express.raw({ type: () => true, limit: '6mb' }), wr
   broadcast('config', publicConfig());
   return { ...branding.status(), active: v };
 }));
+api.post('/branding/code', wrap(async (req) => {
+  const v = await branding.importCode(req.body?.code);
+  broadcast('config', publicConfig());
+  return { ...branding.status(), active: v };
+}));
 api.delete('/branding', wrap(() => {
   branding.remove();
   broadcast('config', publicConfig());

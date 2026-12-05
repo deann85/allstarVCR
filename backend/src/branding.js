@@ -133,6 +133,7 @@ class Branding {
       rev: b.rev,
       issuedTo: b.issuedTo,
       signedBy: b.signedBy,
+      code: b.code || '',
     };
   }
 
@@ -179,6 +180,31 @@ class Branding {
     };
     this.store.save();
     return this.view();
+  }
+
+  /**
+   * "Club code": downloads that club's pack from the allstarVCR server (UPDATE_URL/clubs/<code>.aslpack)
+   * and imports it like any other pack (so it must be signed). A code is letters, digits and dashes.
+   */
+  async importCode(raw, fetchImpl = globalThis.fetch) {
+    const code = String(raw ?? '').trim().toLowerCase();
+    if (!/^[a-z0-9][a-z0-9-]{1,31}$/.test(code)) throw bad('A club code is 2 to 32 letters, numbers or dashes, like ERVARC.');
+    const base = String(this.cfg.updateUrl || '').replace(/\/+$/, '');
+    if (!base) throw bad('Club codes are turned off on this node (UPDATE_URL is empty). Import the pack file instead.');
+    let res;
+    try {
+      res = await fetchImpl(`${base}/clubs/${code}.aslpack`, { signal: AbortSignal.timeout(15000), headers: { 'User-Agent': 'allstarVCR-branding' } });
+    } catch {
+      throw bad('Could not reach the allstarVCR server. Check the internet connection and try again.');
+    }
+    if (res.status === 404) throw bad(`There is no club with the code "${code.toUpperCase()}". Check the spelling, or ask your club for the code.`);
+    if (!res.ok) throw bad(`The allstarVCR server answered ${res.status}. Try again later.`);
+    const buf = Buffer.from(await res.arrayBuffer());
+    if (buf.length > 6 * 1024 * 1024) throw bad('That pack is too large.');
+    const v = this.import(buf);
+    this.store.data.settings.branding.code = code;
+    this.store.save();
+    return { ...v, code };
   }
 
   remove() {

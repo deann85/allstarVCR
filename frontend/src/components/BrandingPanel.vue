@@ -30,6 +30,19 @@ async function pick(e) {
   }, 'Branding applied');
   if (ok) st.value = ok;
 }
+const code = ref('');
+const applying = ref(false);
+async function useCode() {
+  const c = code.value.trim();
+  if (!c) return;
+  applying.value = true;
+  const r = await attempt(() => api.post('/branding/code', { code: c }), 'Club look applied');
+  applying.value = false;
+  if (r) {
+    st.value = r;
+    code.value = '';
+  }
+}
 async function remove() {
   confirm.value = false;
   const r = await attempt(() => api.del('/branding'), 'Back to the standard look');
@@ -53,7 +66,7 @@ async function remove() {
           <span v-for="(c, k) in { accent: st.active.colors.accent, second: st.active.colors.second, page: st.active.colors.page, panel: st.active.colors.panel }" :key="k" :title="k" class="h-4 w-4 rounded-full border border-zinc-700" :style="{ background: c }"></span>
         </div>
         <div class="mt-1 text-[11px] text-zinc-500">
-          <template v-if="st.active.issuedTo">Made for {{ st.active.issuedTo }} · </template>
+          <template v-if="st.active.code">Club code {{ st.active.code.toUpperCase() }} · </template><template v-if="st.active.issuedTo">Made for {{ st.active.issuedTo }} · </template>
           <span :class="st.active.signedBy ? 'text-emerald-400' : 'text-warn-300'">{{ st.active.signedBy ? `signed (${st.active.signedBy})` : 'not signed' }}</span>
         </div>
       </div>
@@ -64,9 +77,17 @@ async function remove() {
         <button class="btn btn-ghost btn-xs" @click="confirm = false">Keep</button>
       </template>
     </div>
+    <form class="mt-3 flex flex-wrap items-end gap-2" @submit.prevent="useCode">
+      <label class="block">
+        <span class="label block">Club code</span>
+        <input v-model="code" class="input mt-1 w-44 font-mono uppercase" placeholder="e.g. ERVARC" maxlength="32" autocomplete="off" autocapitalize="characters" spellcheck="false" />
+      </label>
+      <button class="btn btn-primary" :disabled="applying || !code.trim()">{{ applying ? 'Getting it…' : 'Apply' }}</button>
+      <span class="max-w-md text-xs text-zinc-500">Type your club's code to get its logo, name and colours from the allstarVCR server.</span>
+    </form>
     <div class="mt-3 flex flex-wrap items-center gap-3">
       <button class="btn btn-primary btn-xs" @click="file.click()">{{ st?.active ? 'Import a different pack' : 'Import a branding pack' }}</button>
-      <span class="text-xs text-zinc-500">A file ending in .aslpack. Importing replaces any branding already in use.</span>
+      <span class="text-xs text-zinc-500">Or choose a file ending in .aslpack. Importing replaces any branding already in use.</span>
     </div>
     <input ref="file" type="file" accept=".aslpack,application/json" class="hidden" @change="pick" />
   </section>

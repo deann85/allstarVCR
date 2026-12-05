@@ -125,3 +125,24 @@ test('the stream card: the pack\'s own card wins, else one is made from the logo
   assert.match(await b.cardFile('ffmpeg'), /stream-card\.png$/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('club code: fetched from the allstarVCR server, must be signed, bad codes and errors are explained', async () => {
+  const { b, store, dir } = fixture();
+  b.cfg.updateUrl = 'https://apt.example/';
+  const pack = Buffer.from(JSON.stringify(sign(basePack(), priv)));
+  const asked = [];
+  const ok = async (url) => (asked.push(url), { ok: true, status: 200, arrayBuffer: async () => pack });
+  const v = await b.importCode(' TARC ', ok);
+  assert.deepEqual(asked, ['https://apt.example/clubs/tarc.aslpack']);
+  assert.equal(v.code, 'tarc');
+  assert.equal(store.data.settings.branding.code, 'tarc');
+  assert.equal(b.view().code, 'tarc');
+  for (const bad of ['', 'x', '../etc', 'a/b', 'has space', 'x'.repeat(40)]) await assert.rejects(b.importCode(bad, ok), /club code is/);
+  await assert.rejects(b.importCode('nope', async () => ({ ok: false, status: 404 })), /no club with the code "NOPE"/);
+  await assert.rejects(b.importCode('tarc', async () => ({ ok: false, status: 500 })), /answered 500/);
+  await assert.rejects(b.importCode('tarc', async () => { throw new Error('offline'); }), /Could not reach/);
+  await assert.rejects(b.importCode('tarc', async () => ({ ok: true, status: 200, arrayBuffer: async () => Buffer.from(JSON.stringify(basePack())) })), /not signed/);
+  b.cfg.updateUrl = '';
+  await assert.rejects(b.importCode('tarc', ok), /turned off/);
+  fs.rmSync(dir, { recursive: true, force: true });
+});

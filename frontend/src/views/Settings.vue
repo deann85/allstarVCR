@@ -163,6 +163,7 @@ async function forgetBrowser() {
     <div v-if="!s" class="panel p-6 text-sm text-zinc-500">Loading…</div>
 
     <template v-else>
+      <BrandingPanel />
       <section v-for="sec in SECTIONS.filter((x) => !(x.key === 'dashboard' && live.config?.https === 'certificate'))" :key="sec.key" class="panel p-4">
         <div class="panel-title">{{ sec.title }}</div>
         <div class="divide-y divide-zinc-800/80">
@@ -219,7 +220,6 @@ async function forgetBrowser() {
         </div>
       </section>
 
-      <BrandingPanel />
       <NodesPanel />
 
       <RegistrationPanel />
