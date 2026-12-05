@@ -6,6 +6,7 @@
  * Designed on a 1280x720 stage that is scaled to fill whatever window it is in.
  */
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
+import { CATEGORIES } from '../lib/categories';
 
 const params = new URLSearchParams(location.search);
 const key = params.get('k') || '';
@@ -112,6 +113,49 @@ const baseUrl = (t) => `https://server.arcgisonline.com/ArcGIS/rest/services/Can
 
 // ---------------------------------------------------------------- the scrolling nets
 const nets = computed(() => data.value?.nets || []);
+// A colour per kind of net, the same ones the Net Guide uses.
+const CAT_COLOR = { general: '#38bdf8', emergency: '#f87171', weather: '#22d3ee', technical: '#a78bfa', traffic: '#fbbf24', social: '#34d399', swap: '#f472b6', other: '#a1a1aa' };
+const catLabel = (c) => (CATEGORIES[c]?.label || CATEGORIES.general.label).split(' /')[0];
+const clockOf = (ms) => fmt({ hour: 'numeric', minute: '2-digit' }).formatToParts(ms);
+function rangeOf(n) {
+  const a = clockOf(new Date(n.startAt).getTime());
+  const text = (parts, skipPeriod) => parts.filter((p) => !(skipPeriod && p.type === 'dayPeriod')).map((p) => p.value).join('').trim();
+  if (!n.endAt) return text(a);
+  const b = clockOf(new Date(n.endAt).getTime());
+  const same = a.find((p) => p.type === 'dayPeriod')?.value === b.find((p) => p.type === 'dayPeriod')?.value;
+  return `${text(a, same)} – ${text(b)}`;
+}
+function soonOf(n) {
+  const m = Math.round((new Date(n.startAt).getTime() - nowMs.value) / 60000);
+  if (m <= 0 || m > 180) return '';
+  return m < 60 ? `in ${m} min` : `in ${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
+}
+// Day headings with the nets under them
+const rows = computed(() => {
+  const out = [];
+  let last = '';
+  for (const n of nets.value) {
+    const t = new Date(n.startAt).getTime();
+    const k = dayKey(t);
+    if (k !== last) {
+      last = k;
+      const w = when(n.startAt).day;
+      out.push({ key: `d${k}`, day: `${w} · ${fmt({ weekday: 'long', month: 'long', day: 'numeric' }).format(t)}`.replace(/^(Today|Tomorrow) · \w+, /, '$1 · ') });
+    }
+    out.push({
+      key: n.id,
+      label: n.label,
+      cat: catLabel(n.category),
+      color: CAT_COLOR[n.category] || CAT_COLOR.general,
+      hub: n.hub,
+      netControl: n.netControl,
+      range: rangeOf(n),
+      soon: soonOf(n),
+      live: n.state === 'live',
+    });
+  }
+  return out;
+});
 const liveIds = computed(() => new Set(data.value?.onAir?.ids || []));
 const list = ref(null);
 const listH = ref(0);
@@ -228,13 +272,18 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
         <div class="scroller">
           <div ref="list" class="list">
             <div v-for="n in repeats" :key="n" class="copy">
-              <div v-for="net in nets" :key="`${n}${net.id}`" class="net" :class="{ live: liveIds.has(net.id) }">
-                <div class="when"><b>{{ when(net.startAt).day }}</b>{{ when(net.startAt).time }}</div>
-                <div class="nm">{{ net.label }}<small v-if="net.hub"> · {{ net.hub }}</small></div>
-                <div class="nc">{{ net.netControl ? `Net control ${net.netControl}` : '' }}</div>
-                <div v-if="liveIds.has(net.id)" class="tag">LIVE NOW</div>
-              </div>
-              <div v-if="!nets.length" class="net"><div class="nm">No nets are scheduled in the next days.</div></div>
+              <template v-for="r in rows" :key="`${n}${r.key}`">
+                <div v-if="r.day" class="dayhead"><span>{{ r.day }}</span><i></i></div>
+                <div v-else class="card" :class="{ live: r.live }" :style="{ '--c': r.color }">
+                  <div class="time"><b>{{ r.range }}</b><small v-if="r.soon">{{ r.soon }}</small></div>
+                  <div class="info">
+                    <div class="nm">{{ r.label }}</div>
+                    <div class="sub"><span class="chip">{{ r.cat }}</span><span v-if="r.hub">{{ r.hub }}</span><span v-if="r.netControl">Net control {{ r.netControl }}</span></div>
+                  </div>
+                  <div v-if="r.live" class="tag">LIVE NOW</div>
+                </div>
+              </template>
+              <div v-if="!rows.length" class="card" style="--c: var(--muted)"><div class="info"><div class="nm">No nets are scheduled in the next days.</div></div></div>
             </div>
           </div>
           <div class="shade top-shade"></div>
@@ -281,6 +330,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .rtemp small { font-size: 18px; font-weight: 400; color: var(--muted); margin-left: 8px; }
 
 .bar.branded { grid-template-columns: 450px 320px minmax(0, 1fr); }
+.bar.branded .air { font-size: 20px; }
 .blogo { height: 46px; max-width: 90px; object-fit: contain; flex: none; }
 .bar { height: 88px; display: grid; grid-template-columns: 450px 250px minmax(0, 1fr); align-items: center; padding: 0 30px; gap: 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .clock { font-size: 52px; white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; }
@@ -296,14 +346,16 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 
 .scroller { position: absolute; left: 0; right: 0; top: 88px; bottom: 0; overflow: hidden; }
 .list { will-change: transform; }
-.net { display: grid; grid-template-columns: 230px 1fr 330px 130px; align-items: center; gap: 16px; height: 62px; padding: 0 34px; border-bottom: 1px solid var(--line); font-size: 26px; }
-.when { color: var(--accent); font-variant-numeric: tabular-nums; }
-.when b { display: block; font-size: 17px; font-weight: 400; color: var(--muted); line-height: 1; margin-bottom: 2px; }
-.nm { font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.nm small { font-weight: 400; color: var(--muted); font-size: 20px; }
-.nc { color: var(--muted); font-size: 20px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.net.live { background: linear-gradient(90deg, rgba(185, 28, 28, 0.55), rgba(185, 28, 28, 0.15)); }
-.tag { background: var(--live); color: #fff; font-size: 17px; font-weight: 700; text-align: center; padding: 5px 0; border-radius: 6px; }
+.dayhead { display: flex; align-items: center; gap: 16px; height: 44px; padding: 0 28px; font-size: 19px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: var(--accent); }
+.dayhead i { flex: 1; height: 2px; background: linear-gradient(90deg, var(--accent), transparent); opacity: 0.55; }
+.card { display: grid; grid-template-columns: 300px minmax(0, 1fr) auto; align-items: center; gap: 20px; height: 78px; margin: 0 24px 9px; padding: 0 22px 0 18px; border-radius: 16px; border: 2px solid color-mix(in srgb, var(--c) 50%, transparent); border-left: 10px solid var(--c); background: linear-gradient(90deg, color-mix(in srgb, var(--c) 26%, var(--page)), color-mix(in srgb, var(--c) 9%, var(--page))); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35); }
+.time b { display: block; font-size: 26px; font-weight: 700; color: var(--text); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.time small { display: block; font-size: 17px; color: var(--accent); margin-top: 1px; }
+.nm { font-size: 27px; line-height: 1.15; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.sub { display: flex; align-items: center; gap: 14px; margin-top: 4px; font-size: 18px; color: var(--muted); white-space: nowrap; overflow: hidden; }
+.chip { flex: none; font-size: 14px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; padding: 2px 10px; border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); }
+.card.live { border-color: var(--live); border-left-color: var(--live); background: linear-gradient(90deg, color-mix(in srgb, var(--live) 42%, var(--page)), color-mix(in srgb, var(--live) 14%, var(--page))); box-shadow: 0 0 18px color-mix(in srgb, var(--live) 55%, transparent); }
+.tag { background: var(--live); color: #fff; font-size: 18px; font-weight: 700; letter-spacing: 1px; padding: 7px 16px; border-radius: 999px; animation: pulse 1.6s infinite; }
 .shade { position: absolute; left: 0; right: 0; height: 26px; pointer-events: none; }
 .top-shade { top: 0; background: linear-gradient(var(--page), transparent); }
 .bottom-shade { bottom: 0; height: 40px; background: linear-gradient(transparent, var(--page)); }
