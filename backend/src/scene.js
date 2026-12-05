@@ -258,10 +258,20 @@ class Scene {
       '--mute-audio',
       '--ignore-certificate-errors',
     ];
-    if (typeof process.getuid === 'function' && process.getuid() === 0) args.push('--no-sandbox');
-    const c = spawn(this.tools.chrome, args, { stdio: 'ignore', env: { ...process.env, DISPLAY: this.display } });
+    // The service runs with a locked-down home folder and "no new privileges", where Chrome's own
+    // sandbox can't start; it only ever shows this program's page on this computer, so it runs without.
+    args.push('--no-sandbox', '--disable-gpu', '--disable-dev-shm-usage', '--disable-crash-reporter', '--disable-breakpad');
+    const env = { ...process.env, DISPLAY: this.display, HOME: profile, XDG_CONFIG_HOME: path.join(profile, 'config'), XDG_CACHE_HOME: path.join(profile, 'cache') };
+    const c = spawn(this.tools.chrome, args, { stdio: ['ignore', 'ignore', 'pipe'], env });
     this.proc.chrome = c;
-    c.on('exit', () => {
+    this.browserLog = '';
+    this.browserError = '';
+    c.stderr.on('data', (d) => (this.browserLog = (this.browserLog + d).slice(-1500)));
+    c.on('error', (e) => (this.browserLog = `could not start ${this.tools.chrome}: ${e.message}`));
+    c.on('exit', (code, sig) => {
+      const lines = this.browserLog.split('\n').filter((l) => /error|fatal|cannot|failed|denied|sandbox/i.test(l));
+      this.browserError = `The browser stopped (${sig || code})${lines.length ? `: ${lines.slice(-3).join(' | ').slice(0, 300)}` : ''}`;
+      console.warn(`[scene] the browser stopped (${sig || code})${lines.length ? `: ${lines.slice(-3).join(' | ').slice(0, 400)}` : ''}`);
       if (this.proc.chrome !== c) return;
       this.proc.chrome = null;
       // Chrome gone while a stream still wants it: start it again in a few seconds.

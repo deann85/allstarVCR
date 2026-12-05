@@ -798,7 +798,7 @@ api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTo
 // --- the Scene: the weather + nets picture for YouTube and TVs
 api.get('/scene', wrap(async () => {
   const t = await scene.checkTools();
-  return { settings: scene.settings, tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) }, key: scene.token, hlsPort: hlsPort() };
+  return { settings: scene.settings, tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) }, key: scene.token, hlsPort: hlsPort(), browserError: scene.display ? scene.browserError || '' : '' };
 }));
 api.put('/scene', wrap((req) => scene.saveSettings(req.body || {})));
 api.post('/scene/key', wrap(() => ({ key: scene.newToken() })));

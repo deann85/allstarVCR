@@ -357,7 +357,8 @@ async function removePicture(s) {
           <a :href="sceneUrl" target="_blank" class="font-mono text-amber-400 hover:underline">{{ sceneUrl }}</a>
         </div>
         <div v-if="s.on">
-          <button class="btn btn-ghost btn-xs" @click="frameAt = Date.now()">What the stream is showing</button>
+          <div v-if="sc?.browserError" class="mb-1 break-all font-mono text-[11px] text-warn-300">{{ sc.browserError }}</div>
+          <button class="btn btn-ghost btn-xs" @click="frameAt = Date.now(); loadScene()">What the stream is showing</button>
           <img v-if="frameAt" :key="frameAt" :src="`/api/scene/frame.png?t=${frameAt}`" class="mt-2 w-full max-w-md rounded border border-zinc-800" alt="No picture yet: wait a few seconds and try again" />
         </div>
         <div v-if="!s.on" class="text-zinc-500">Turn the stream on first: the video address only works while it is on.</div>
