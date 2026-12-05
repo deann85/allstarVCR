@@ -37,6 +37,7 @@ const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
 const { Scene } = require('./src/scene');
+const { SceneMedia } = require('./src/scene-media');
 const { Branding } = require('./src/branding');
 const { Caster, addressFacing } = require('./src/cast');
 const { Nodes } = require('./src/nodes');
@@ -134,8 +135,10 @@ const releases = new ReleaseCheck(cfg);
 let netmapRef = null; // set below, once the map exists
 // Club branding packs (logo, name, colours); the stream card, Scene and widget read them.
 const branding = new Branding({ store, cfg, allowUnsigned: process.env.BRANDING_ALLOW_UNSIGNED === '1' });
+const sceneMedia = new SceneMedia({ store, dataDir: cfg.dataDir });
 const scene = new Scene({
   branding,
+  media: sceneMedia,
   store,
   cfg,
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
@@ -331,7 +334,7 @@ const sceneOpen = (req) => {
   // The video address has the key in its path (not after a ?) so that a player finds the segments next to the playlist.
   const h = /^\/scene-hls\/([a-f0-9]{32})\//.exec(p);
   if (h) return scene.tokenOk(h[1]);
-  return p === '/api/scene/data' && scene.tokenOk(req.query.k);
+  return (p === '/api/scene/data' || /^\/api\/scene\/media\/[0-9a-f-]{36}\/file$/.test(p)) && scene.tokenOk(req.query.k);
 };
 app.use((req, res, next) => {
   if (!authEnabled || sceneOpen(req)) return next();
@@ -832,6 +835,22 @@ api.post('/scene/install-browser', wrap(() => {
   return { ok: true, setup: nodeManager.info };
 }));
 api.get('/scene/data', wrap(() => scene.data()));
+// The operator's pictures and videos for the Scene's full-screen breaks.
+api.get('/scene/media', wrap(() => sceneMedia.list));
+api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name)));
+api.put('/scene/media/order', wrap((req) => sceneMedia.order(req.body?.ids)));
+api.put('/scene/media/:id', wrap((req) => sceneMedia.update(req.params.id, req.body || {})));
+api.delete('/scene/media/:id', wrap((req) => sceneMedia.remove(req.params.id)));
+// The file itself: for the dashboard (logged in) and for the Scene page (scene key, see sceneOpen).
+api.get('/scene/media/:id/file', (req, res, next) => {
+  try {
+    const it = sceneMedia.find(req.params.id);
+    res.set({ 'Cache-Control': 'private, max-age=86400', 'X-Content-Type-Options': 'nosniff' });
+    res.sendFile(sceneMedia.fileOf(it), { headers: { 'Content-Type': it.type } }, (e) => e && !res.headersSent && next(e));
+  } catch (e) {
+    next(e);
+  }
+});
 // One frame of what the virtual screen shows right now (to see what the stream is capturing)
 api.get('/scene/frame.png', wrap(async (req, res) => {
   const png = await scene.snapshot(streamer.ffmpegBin);

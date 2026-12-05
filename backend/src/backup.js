@@ -5,7 +5,7 @@
  * A backup is one .tar.gz made by the root helper (bin/node-manage.sh backup), because only root can
  * read all of /etc/asterisk. It holds the node's Asterisk settings (node number and password, radio
  * tuning), 44Net Connect, the dashboard's .env and its data (settings, favorites, schedules,
- * announcements). Recordings, downloaded voices and caches are left out. See the helper for the layout.
+ * announcements). Recordings, the Scene's pictures and videos, downloaded voices and caches are left out. See the helper for the layout.
  *
  * Where backups are kept:
  *   <USB drive>/allstarVCR/Backups/   made by hand or automatically (the newest N automatic ones kept)

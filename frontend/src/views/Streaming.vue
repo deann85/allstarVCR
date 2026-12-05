@@ -3,6 +3,7 @@ import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt, toast } from '../lib/toast';
+import SceneMedia from '../components/SceneMedia.vue';
 import Modal from '../components/Modal.vue';
 
 /**
@@ -278,9 +279,10 @@ async function removePicture(s) {
         <div>
           <h2 class="font-semibold text-zinc-100">Weather picture</h2>
           <p class="mt-1 max-w-3xl text-xs text-zinc-400">
-            Forecast and temperature for your station's place on the top half (and the radar now and then), the time and the nets
-            scrolling on the bottom half, with the net on the air highlighted. Pick it as the picture of a YouTube stream, or add a
-            "TV / Chromecast" stream. Your place comes from the Map page.
+            Like a TV guide channel: the forecast for your station's place on the top half, the time and the nets a page at a time on
+            the bottom half (the net on the air first). Every few minutes a full-screen break: the radar, and your own pictures and
+            videos, taking turns. Pick it as the picture of a YouTube stream, or add a "TV / Chromecast" stream. Your place comes from
+            the Map page.
           </p>
         </div>
         <button class="btn btn-ghost btn-xs" @click="sceneOpen = !sceneOpen">{{ sceneOpen ? 'Hide' : 'Settings' }}</button>
@@ -304,12 +306,13 @@ async function removePicture(s) {
             ><span class="label">Schedule shows for (min)</span
             ><input :value="Math.round((sc.settings.guideFor || 300) / 60)" type="number" min="1" max="30" class="input mt-1" @input="sc.settings.guideFor = Number($event.target.value) * 60"
           /></label>
-          <label class="block"><span class="label">Full-screen weather for (s)</span><input v-model.number="sc.settings.fullFor" type="number" min="10" max="120" class="input mt-1" /></label>
+          <label class="block"><span class="label">Radar and pictures for (s)</span><input v-model.number="sc.settings.fullFor" type="number" min="10" max="120" class="input mt-1" /></label>
           <label class="block"><span class="label">Nets: look ahead (days)</span><input v-model.number="sc.settings.netDays" type="number" min="1" max="14" class="input mt-1" /></label>
           <label class="block"><span class="label">Nets shown as</span><select v-model="sc.settings.layout" class="input mt-1"><option value="grid">Time grid (like the Net Guide)</option><option value="cards">Cards (a list)</option></select></label>
           <label class="block"><span class="label">Each page of nets for (s)</span><input v-model.number="sc.settings.pageHold" type="number" min="5" max="60" class="input mt-1" /></label>
         </div>
         <button class="btn btn-primary btn-xs" @click="saveScene">Save</button>
+        <SceneMedia :full-for="sc.settings.fullFor || 20" />
       </div>
     </section>
 
@@ -523,11 +526,11 @@ async function removePicture(s) {
             <span class="label">Picture</span>
             <select v-model="form.video" class="input mt-1">
               <option value="card">The allstarVCR card (light: works on any node)</option>
-              <option value="scene">Weather, radar and scrolling nets (needs a PC-class node)</option>
+              <option value="scene">Weather, nets, radar and your pictures (needs a PC-class node)</option>
             </select>
           </label>
           <p class="text-xs text-zinc-500">
-            <template v-if="form.video === 'scene'">Viewers see the forecast and radar on top, the time and the nets scrolling below. Set it up in "Weather picture" on this page.</template>
+            <template v-if="form.video === 'scene'">Viewers see the forecast on top and the time and the nets below, with full-screen breaks for the radar and your own pictures and videos. Set it up in "Weather picture" on this page.</template>
             <template v-else>Viewers see the allstarVCR "Live audio" picture. After saving you can use your own (PNG or JPEG, 16:9 looks best).</template>
           </p>
         </template>

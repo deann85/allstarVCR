@@ -2,7 +2,7 @@
 /**
  * The Scene, run like an old cable TV guide channel: most of the time the "guide" (weather on the top
  * half, the clock and the nets a page at a time on the bottom half); every few minutes a full-screen
- * segment wipes in, the local forecast and the radar taking turns, then wipes back to the guide.
+ * break wipes in, the radar and the operator's own pictures and videos taking turns, then wipes back.
  * Meant for a screen of its own: YouTube (a browser on a virtual screen, see backend/src/scene.js),
  * a TV's browser, a kiosk. No login: the address carries a secret key (?k=).
  * Designed on a 1280x720 stage that is scaled to fill whatever window it is in.
@@ -12,13 +12,15 @@ import { CATEGORIES } from '../lib/categories';
 
 const params = new URLSearchParams(location.search);
 const key = params.get('k') || '';
-// ?show=guide|forecast|radar pins one segment (previews, screenshots); the old ?show=wx means the guide.
-const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'forecast', radar: 'radar' };
+// ?show=guide|radar|media pins one segment (previews, screenshots); ?show=media shows the first picture or
+// video. The old ?show=wx and ?show=forecast mean the guide.
+const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'guide', radar: 'radar', media: 'media' };
 const forced = SHOWS[params.get('show')] || '';
 const data = ref(null);
 const failed = ref(false);
 const nowMs = ref(Date.now());
-const segment = ref(forced || 'guide'); // 'guide' | 'forecast' | 'radar'
+const segment = ref(forced || 'guide'); // 'guide' | 'radar' | 'media'
+const media = ref(null); // the picture or video on screen ({ id, kind, seconds })
 const scale = ref(1);
 
 // ---------------------------------------------------------------- data + clocks
@@ -64,19 +66,32 @@ function when(iso) {
 // ---------------------------------------------------------------- the segment cycle
 const wx = computed(() => data.value?.weather || null);
 const radarOn = computed(() => Boolean(data.value?.settings?.radar && data.value?.radar?.frames?.length && data.value?.where));
-const alertKey = computed(() => (wx.value?.alerts || []).map((a) => a.event).join('|'));
-let nextFull = 'forecast';
-let alertSeen = '';
-/** The next full-screen segment: forecast and radar take turns; a new weather alert gets the forecast first. */
-function pickFull() {
-  if (data.value?.settings?.weather === false) return '';
-  let want = nextFull;
-  if (alertKey.value && alertKey.value !== alertSeen) want = 'forecast';
-  alertSeen = alertKey.value;
-  if (want === 'radar' && !radarOn.value) want = 'forecast';
-  if (want === 'forecast' && !wx.value) want = radarOn.value ? 'radar' : '';
-  if (want) nextFull = want === 'radar' ? 'forecast' : 'radar';
-  return want;
+// The full-screen breaks take turns: the radar (when it's on and has a picture), then each of the
+// operator's pictures and videos in their order, then the radar again...
+const playlist = computed(() => [...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []), ...(data.value?.media || [])]);
+let fullIdx = 0;
+function nextBreak() {
+  const list = playlist.value;
+  if (!list.length) return false;
+  const it = list[fullIdx % list.length];
+  fullIdx = (fullIdx + 1) % list.length;
+  media.value = it.kind === 'radar' ? null : it;
+  segment.value = it.kind === 'radar' ? 'radar' : 'media';
+  return true;
+}
+const MAX_VIDEO = 600;
+/** How long the current break lasts: pictures and the radar the set time, a video once through (or looped for its time). */
+function breakLength(st) {
+  if (segment.value === 'radar') return st.fullFor || 20;
+  const m = media.value;
+  if (!m) return 0;
+  if (m.kind === 'image') return m.seconds || st.fullFor || 20;
+  return m.seconds || MAX_VIDEO; // a video without a time ends itself (ended), this is only a safety net
+}
+function endBreak() {
+  if (forced || segment.value === 'guide') return;
+  segment.value = 'guide';
+  segAge = 0;
 }
 // One tick a second drives both the segments and the pages, reading the settings as they are now.
 let segAge = 0;
@@ -84,16 +99,22 @@ let pageAge = 0;
 function step() {
   const st = data.value?.settings || {};
   segAge++;
-  if (!forced && segAge >= (segment.value === 'guide' ? st.guideFor || 300 : st.fullFor || 20)) {
-    const next = segment.value === 'guide' ? pickFull() : 'guide';
-    if (next) segment.value = next;
-    segAge = 0;
+  if (!forced) {
+    if (segment.value === 'guide') {
+      if (segAge >= (st.guideFor || 300)) {
+        nextBreak();
+        segAge = 0;
+      }
+    } else if (segAge >= breakLength(st)) endBreak();
   }
   if (++pageAge >= (st.pageHold || 10)) {
     pageAge = 0;
     nextPage();
   }
 }
+const mediaUrl = (m) => `/api/scene/media/${m.id}/file?k=${encodeURIComponent(key)}`;
+// ?show=media: the first picture or video, once the list is known.
+watch(() => data.value?.media, (list) => forced === 'media' && (media.value = list?.find((m) => m.id === media.value?.id) || list?.[0] || null));
 // Back on the guide: start the nets again from page one.
 watch(segment, (s) => s === 'guide' && restartPages());
 
@@ -390,35 +411,15 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
         <div v-if="pages.length > 1" class="pageno">Page {{ page + 1 }} of {{ pages.length }}</div>
       </section>
 
-      <!-- ============ full screen: the local forecast or the radar, wiped in over the guide ============ -->
+      <!-- ============ full screen: the radar or a picture / video, wiped in over the guide ============ -->
       <transition name="wipe">
-        <div v-if="segment === 'forecast'" key="forecast" class="full fcast">
-          <header class="fhead">
-            <img v-if="brand" :src="brand.logo" alt="" class="flogo" />
-            <div class="ftitle"><small>YOUR LOCAL FORECAST</small><b>{{ wx?.place || data?.callsign }}</b></div>
-            <div class="fclock">{{ clock }} <small>{{ zone }}</small></div>
-          </header>
-          <div v-if="wx" class="fbody">
-            <div class="fnow">
-              <div class="flabel">RIGHT NOW</div>
-              <div class="ftemp">{{ wx.now?.tempF ?? wx.forecast?.[0]?.temp ?? '--' }}<span>°F</span></div>
-              <div class="fcond">{{ wx.now?.text || wx.forecast?.[0]?.short }}</div>
-              <div class="ffacts">
-                <span v-if="wx.now?.feelsF != null && wx.now.feelsF !== wx.now.tempF">Feels like {{ wx.now.feelsF }}°</span>
-                <span v-if="wx.now?.windMph != null">Wind {{ wx.now.windDir }} {{ wx.now.windMph }} mph<template v-if="wx.now.gustMph">, gusts {{ wx.now.gustMph }}</template></span>
-                <span v-if="wx.now?.humidity != null">Humidity {{ wx.now.humidity }}%</span>
-              </div>
-            </div>
-            <div class="fdays">
-              <div v-for="p in wx.forecast.slice(0, 6)" :key="p.name" class="fday">
-                <div class="dn">{{ p.name }}</div>
-                <div class="dt" :class="p.isDay ? 'hi' : 'lo'">{{ p.temp }}°</div>
-                <div class="ds">{{ p.short }}</div>
-                <div class="fmeta"><span v-if="p.rain">{{ p.rain }}% rain</span><span v-if="p.wind">{{ p.wind }}</span></div>
-              </div>
-            </div>
-          </div>
-          <div v-if="wx?.alerts?.length" class="falert">⚠ {{ wx.alerts.map((a) => a.event).join(' · ') }}</div>
+        <div v-if="segment === 'media' && media" :key="'m' + media.id" class="full media">
+          <template v-if="media.kind === 'image'">
+            <img class="mbg" :src="mediaUrl(media)" alt="" />
+            <img class="mfg" :src="mediaUrl(media)" alt="" />
+          </template>
+          <video v-else class="mfg" :src="mediaUrl(media)" autoplay muted playsinline :loop="Boolean(media.seconds)" @ended="endBreak" @error="endBreak"></video>
+          <div class="rclock"><img v-if="brand" :src="brand.logo" alt="" class="mlogo" />{{ clock }} <small>{{ zone }}</small></div>
         </div>
         <div v-else-if="segment === 'radar'" key="radar" class="full radar">
           <div class="tiles">
@@ -542,26 +543,9 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .wipe-enter-from { transform: translateX(calc(100% + 14px)); }
 .wipe-leave-to { transform: translateX(calc(-100% - 14px)); }
 
-.fcast { display: grid; grid-template-rows: 104px minmax(0, 1fr) auto; background: radial-gradient(ellipse at 15% 20%, var(--glow) 0%, transparent 60%), linear-gradient(180deg, var(--page), var(--deep)); }
-.fhead { display: flex; align-items: center; gap: 22px; padding: 0 36px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 78%, var(--page))); color: var(--deep); }
-.flogo { height: 76px; max-width: 120px; object-fit: contain; }
-.ftitle { flex: 1; min-width: 0; display: flex; flex-direction: column; }
-.ftitle small { font-size: 20px; font-weight: 700; letter-spacing: 5px; opacity: 0.8; }
-.ftitle b { font-size: 40px; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.fclock { font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
-.fclock small { font-size: 20px; }
-.fbody { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 28px; padding: 26px 36px 28px; min-height: 0; }
-.fnow { display: flex; flex-direction: column; justify-content: center; }
-.flabel { font-size: 20px; font-weight: 700; letter-spacing: 4px; color: var(--muted); }
-.ftemp { font-size: 168px; line-height: 1; font-weight: 700; color: #fff; }
-.ftemp span { font-size: 60px; color: var(--accent); vertical-align: top; margin-left: 4px; }
-.fcond { font-size: 36px; color: var(--accent); margin-top: 6px; line-height: 1.15; }
-.ffacts { display: flex; flex-direction: column; gap: 6px; margin-top: 18px; font-size: 22px; color: var(--muted); }
-.fdays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 16px; min-height: 0; }
-.fday { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); border-top: 4px solid var(--accent); border-radius: 16px; padding: 10px 14px; overflow: hidden; }
-.fday .dn { font-size: 22px; max-width: 100%; }
-.fday .dt { font-size: 64px; margin: 2px 0; line-height: 1.05; }
-.fday .ds { font-size: 20px; -webkit-line-clamp: 2; }
-.fmeta { display: flex; gap: 14px; margin-top: 8px; font-size: 17px; color: var(--second); white-space: nowrap; }
-.falert { background: var(--liveDark); color: #fff; font-size: 26px; font-weight: 700; padding: 10px 36px; letter-spacing: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.media { background: #000; }
+.mbg { position: absolute; inset: -40px; width: calc(100% + 80px); height: calc(100% + 80px); object-fit: cover; filter: blur(28px) brightness(0.45); }
+.mfg { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.rclock { display: flex; align-items: center; gap: 10px; }
+.mlogo { height: 40px; max-width: 70px; object-fit: contain; }
 </style>

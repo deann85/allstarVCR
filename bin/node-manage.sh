@@ -289,7 +289,7 @@ DATA="$PREFIX/data"
 LOCAL_BACKUPS="$DATA/backups"
 # (paths as tar sees them under $PREFIX)
 BACKUP_EXCLUDES=(--anchored
-  --exclude=data/recordings --exclude=data/waveforms --exclude=data/voices --exclude=data/streams
+  --exclude=data/recordings --exclude=data/waveforms --exclude=data/voices --exclude=data/streams --exclude=data/scene-media
   --exclude=data/backups --exclude='data/node-request.json*' --exclude=data/node-result.json --exclude='data/update-*'
   --exclude='data/*.tmp' --exclude='data/*.corrupt-*' --exclude=data/restore-result.json)
 WG_FILES=(wg44.conf wg44-firewall.nft)
@@ -417,7 +417,7 @@ if [[ "$action" == restore ]]; then
     for e in "$work/allstarvcr/data"/* "$work/allstarvcr/data"/.[!.]*; do
       [[ -e "$e" ]] || continue
       b=$(basename "$e")
-      case "$b" in recordings | waveforms | voices | streams | backups) continue ;; esac
+      case "$b" in recordings | waveforms | voices | streams | backups | scene-media) continue ;; esac
       rm -rf -- "${DATA:?}/$b"; cp -a -- "$e" "$DATA/$b"; chown -R "$RUN_USER:$RUN_USER" "$DATA/$b"
     done
   fi

@@ -1,8 +1,9 @@
 'use strict';
 /**
  * The "Scene": one picture for the YouTube stream and for a TV. The top half is the weather
- * (forecast and temperature, now and then the radar) for the node's location; the bottom half is
- * the time and the nets, scrolling, with the net that is on the air highlighted.
+ * (forecast and temperature) for the node's location; the bottom half is the time and the nets a
+ * page at a time, the net on the air first. Every few minutes a full-screen break shows the radar or
+ * one of the operator's own pictures and videos.
  *
  * The picture is an ordinary web page (frontend /scene). For a TV it is just opened in the TV's
  * browser (or cast as HLS, see streamer.js). For YouTube a headless Chrome on a virtual screen
@@ -29,7 +30,8 @@ const DEFAULTS = {
   weather: true,
   radar: true,
   // Like an old TV guide channel: the half-and-half schedule for guideFor seconds, then a full-screen
-  // segment for fullFor seconds (the forecast, the radar the next time), then back.
+  // break (the radar and the operator's pictures and videos taking turns, see scene-media.js): the radar
+  // and pictures for fullFor seconds, a video once through or looped for its own time; then back.
   guideFor: 300,
   fullFor: 20,
   pageHold: 10, // seconds each page of nets stays before the next one rolls up
@@ -66,8 +68,8 @@ class Scene {
    * location: () => { lat, lon } | null (the node's place); statusOf(node); baseUrl: () => where Chrome
    * reaches this server (http://127.0.0.1:PORT)
    */
-  constructor({ store, cfg, branding = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
-    Object.assign(this, { store, cfg, branding, station, location, statusOf, nodes, weather });
+  constructor({ store, cfg, branding = null, media = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
+    Object.assign(this, { store, cfg, branding, media, station, location, statusOf, nodes, weather });
     this.baseUrl = baseUrl || (() => `http://127.0.0.1:${cfg.port}`);
     this.tokenFile = path.join(cfg.dataDir, 'scene-key');
     this.users = new Set(); // ids of the streams that want the browser running
@@ -138,6 +140,7 @@ class Scene {
       settings: { radar: s.radar, weather: s.weather, layout: s.layout, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
+      media: this.media ? this.media.playlist() : [],
       nets: occ.slice(0, 80).map((o) => ({
         id: o.id,
         node: o.node,
