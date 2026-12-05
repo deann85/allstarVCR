@@ -155,7 +155,8 @@ const sceneUrl = computed(() => (sc.value ? `${location.origin}/scene?k=${sc.val
 const hlsUrl = (s) => (sc.value ? `http://${location.hostname}:${sc.value.hlsPort}/scene-hls/${sc.value.key}/${s.id}/index.m3u8` : '');
 const frameAt = ref(0);
 
-// Cast to a Chromecast / TV with Chromecast built in
+// Cast to a Chromecast / TV with Chromecast built in. Hidden until it works reliably (flip CAST_READY).
+const CAST_READY = false;
 const tvs = ref(null); // null: not looked yet
 const finding = ref(false);
 const casting = ref([]);
@@ -357,7 +358,7 @@ async function removePicture(s) {
       <div v-if="s.kind === 'hls'" class="mt-3 space-y-1 rounded-md border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400">
         <div>Video address (VLC, Chromecast apps, smart TVs): <code class="select-all break-all font-mono text-zinc-200">{{ hlsUrl(s) }}</code></div>
         <div>
-          Page for a TV's web browser (the picture only, no sound; use the video address or cast for sound):
+          Page for a TV's web browser (the picture only, no sound; use the video address for sound):
           <a :href="sceneUrl" target="_blank" class="font-mono text-amber-400 hover:underline">{{ sceneUrl }}</a>
         </div>
         <div v-if="s.on">
@@ -366,7 +367,7 @@ async function removePicture(s) {
           <img v-if="frameAt" :key="frameAt" :src="`/api/scene/frame.png?t=${frameAt}`" class="mt-2 w-full max-w-md rounded border border-zinc-800" alt="No picture yet: wait a few seconds and try again" />
         </div>
         <div v-if="!s.on" class="text-zinc-500">Turn the stream on first: the video address only works while it is on.</div>
-        <div v-else class="border-t border-zinc-800 pt-2">
+        <div v-else-if="CAST_READY" class="border-t border-zinc-800 pt-2">
           <div class="flex flex-wrap items-center gap-2">
             <span class="text-zinc-300">Cast to a Chromecast or a TV with Chromecast built in:</span>
             <button class="btn btn-primary btn-xs" :disabled="finding" @click="findTvs">{{ finding ? 'Looking…' : tvs ? 'Look again' : 'Find TVs' }}</button>
