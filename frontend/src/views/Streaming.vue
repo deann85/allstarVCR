@@ -370,6 +370,8 @@ async function removePicture(s) {
           <div v-if="tvs && !tvs.length" class="mt-1 text-zinc-500">No TVs found. They must be on the same network as this computer.</div>
           <div v-if="casting.length" class="mt-2 rounded border border-zinc-800 p-2">
             <div>Sent to the TV: <code class="break-all font-mono text-zinc-300">{{ sentTo || casting[0].url?.replace(/\/scene-hls\/[a-f0-9]{32}\//, '/scene-hls/&lt;key&gt;/') }}</code></div>
+            <div v-for="c in casting" :key="c.host" class="text-zinc-400">{{ c.name }}: <b :class="c.state === 'PLAYING' ? 'text-emerald-400' : 'text-warn-300'">{{ c.state || 'waiting' }}</b><span v-if="c.idleReason"> ({{ c.idleReason }})</span>
+              <div v-for="(l, i) in c.log" :key="i" class="font-mono text-[11px] text-zinc-500">{{ l }}</div></div>
             <div v-if="viewers.length" class="text-emerald-400">The TV is fetching it: <span v-for="w in viewers" :key="w.ip">{{ w.ip }} ({{ w.requests }} requests, {{ w.agoSec }} s ago) </span></div>
             <div v-else class="text-warn-300">Nothing has fetched the stream yet. If this stays so, the TV can't reach this computer at that address (check the address above is the one on your home network, and that no firewall blocks port {{ sentTo?.match(/:(\d+)\//)?.[1] }}).</div>
           </div>

@@ -90,7 +90,7 @@ class Caster {
   }
 
   list() {
-    return [...this.sessions.entries()].map(([host, s]) => ({ host, name: s.name, url: s.url }));
+    return [...this.sessions.entries()].map(([host, s]) => ({ host, name: s.name, url: s.url, state: s.state || '', idleReason: s.idleReason || '', log: s.log || [] }));
   }
 
   async play(host, name, url) {
@@ -111,7 +111,18 @@ class Caster {
             clearTimeout(timer);
             return reject(err);
           }
-          player.load({ contentId: url, contentType: 'application/vnd.apple.mpegurl', streamType: 'LIVE' }, { autoplay: true }, (e2) => {
+          session.log = [];
+          const note = (t) => {
+            session.log.push(`${new Date().toLocaleTimeString()} ${t}`);
+            session.log = session.log.slice(-6);
+          };
+          player.on('status', (st) => {
+            note(`${st.playerState || '?'}${st.idleReason ? ` (${st.idleReason})` : ''}${st.extendedStatus ? ` ${JSON.stringify(st.extendedStatus).slice(0, 120)}` : ''}`);
+            session.state = st.playerState;
+            session.idleReason = st.idleReason || '';
+          });
+          client.on('message', () => {});
+          player.load({ contentId: url, contentType: 'application/x-mpegURL', streamType: 'LIVE', metadata: { type: 0, metadataType: 0, title: 'allstarVCR' } }, { autoplay: true }, (e2) => {
             clearTimeout(timer);
             if (e2) return reject(new Error(`${name || host} could not play it: ${e2.message || e2}`));
             session.player = player;

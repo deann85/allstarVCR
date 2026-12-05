@@ -1651,11 +1651,12 @@ function serveHls(req, res) {
   hit.n++;
   if (hit.n === 1) console.log(`[scene] ${ip} started fetching the TV stream (${file})`);
   hlsHits.set(ip, hit);
-  res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
-  res.type(file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
+  res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Expose-Headers': '*' });
+  res.type(file.endsWith('.m3u8') ? 'application/x-mpegURL' : 'video/mp2t');
   res.sendFile(path.join(streamer.hlsDir, id, file), (e) => e && !res.headersSent && res.status(404).end());
 }
 app.get('/scene-hls/:k/:id/:file', serveHls);
+app.options('/scene-hls/:k/:id/:file', (req, res) => res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' }).status(204).end());
 
 // --- static frontend (built by Vite into ./public)
 if (fs.existsSync(path.join(cfg.staticDir, 'index.html'))) {
@@ -1970,6 +1971,7 @@ if (tlsOpts) {
   tv.disable('x-powered-by');
   tv.use((req, res, next) => (onPublicAddress(req) ? res.status(403).end() : next()));
   tv.get('/scene-hls/:k/:id/:file', serveHls);
+  tv.options('/scene-hls/:k/:id/:file', (req, res) => res.set({ 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': 'GET, HEAD, OPTIONS' }).status(204).end());
   tv.use((req, res) => res.status(404).end());
   const tvServer = http.createServer(tv);
   tvServer.on('error', (e) => console.error(`[scene] TV stream port ${cfg.sceneStreamPort}: ${e.message}`));
