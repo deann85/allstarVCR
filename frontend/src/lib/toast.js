@@ -20,7 +20,7 @@ export async function attempt(fn, okMsg) {
     else if (okMsg) toast(okMsg, 'ok');
     return r ?? true;
   } catch (e) {
-    toast(e.message, 'error', 7000);
+    toast(e.message, e.cancelled ? 'info' : 'error', e.cancelled ? 4000 : 7000);
     return undefined;
   }
 }

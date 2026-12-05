@@ -47,10 +47,10 @@ const { Announcements, SCRIPTS } = require('./src/announcements');
 const announceSchedule = require('./src/announce-schedule');
 const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
-const { upcoming } = require('./src/occurrences');
+const { upcoming, netSessions, dayBounds, scheduleOverlaps } = require('./src/occurrences');
 const widget = require('./src/widget');
 const { Waveforms } = require('./src/waveform');
-const { scheduleTimesFromNet } = require('./src/schedule-utils');
+const { scheduleTimesFromNet, addDays } = require('./src/schedule-utils');
 const cron = require('node-cron');
 
 const { HttpError } = v;
@@ -885,6 +885,7 @@ function crud(name, sanitize, after, hooks = {}) {
   api.get(`/${name}`, wrap(() => list()));
   api.post(`/${name}`, wrap(async (req) => {
     const item = { id: crypto.randomUUID(), ...sanitize(req.body || {}), createdAt: new Date().toISOString() };
+    hooks.check?.(item, null, req.body || {});
     list().push(item);
     return done(item);
   }));
@@ -893,6 +894,7 @@ function crud(name, sanitize, after, hooks = {}) {
     const prev = list()[i];
     const item = { ...prev, ...sanitize({ ...prev, ...(req.body || {}) }), id: prev.id, updatedAt: new Date().toISOString() };
     if (item.enabled && !prev.enabled) delete item.completedAt;
+    hooks.check?.(item, prev, req.body || {});
     hooks.onUpdate?.(prev, item);
     list()[i] = item;
     return done(item);
@@ -1040,7 +1042,28 @@ crud('favorites', sanitizeFavorite, () => {
   refreshFavStats(); // in the background: with many favorites it takes a while
   return null;
 });
-crud('schedules', sanitizeSchedule, () => scheduler.apply());
+/**
+ * Before a schedule is saved: the same net can't be scheduled twice (409), and a schedule that would run
+ * on the main node at the same time as another one needs the operator's OK first (409 with `overlap`,
+ * then the same request again with confirmOverlap: true).
+ */
+function checkSchedule(item, prev, body) {
+  if (!prev && item.netId && !item.oneTime) {
+    const dup = store.data.schedules.find(
+      (s) => s.enabled && s.netId === item.netId && !s.oneTime && (s.localNode || '') === (item.localNode || '') && Boolean(s.recordOnly) === Boolean(item.recordOnly)
+    );
+    if (dup) throw new HttpError(409, `"${dup.label}" is already scheduled for this net.`, { duplicate: dup.id });
+  }
+  if (body.confirmOverlap) return;
+  const timing = ['connect', 'disconnect', 'days', 'oneTime', 'date', 'localNode', 'recordOnly', 'enabled'];
+  if (prev && timing.every((k) => JSON.stringify(prev[k]) === JSON.stringify(item[k]))) return; // e.g. just recording on/off
+  const overlap = scheduleOverlaps(item, store.data.schedules, store.data.nets, { tz: cfg.timezone });
+  if (overlap.length) {
+    const names = overlap.map((o) => o.label).join(', ');
+    throw new HttpError(409, `This would run at the same time as ${names}.`, { overlap });
+  }
+}
+crud('schedules', sanitizeSchedule, () => scheduler.apply(), { check: checkSchedule });
 
 // --- the node's cron jobs that linked nets, moved into the scheduler (bin/cron-import.sh)
 const cronImport = {
@@ -1278,6 +1301,25 @@ api.delete('/history', wrap(() => {
 
 // --- calendar + public widget
 api.get('/calendar', wrap((req) => {
+  // Coverage view: ?from=&to= (dates in the view's zone, node zone or UTC), up to 43 days, plus &nets=1 for
+  // the Net Guide's nets as candidates. Schedules are always in the node's zone, so one extra day each side.
+  if (req.query.from || req.query.to) {
+    const from = v.date(req.query.from);
+    const to = v.date(req.query.to);
+    const span = (Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 864e5;
+    if (span < 0 || span > 42) throw new HttpError(400, 'Pick 1 to 43 days');
+    const zone = req.query.tz === 'UTC' ? 'UTC' : cfg.timezone;
+    const lo = addDays(from, -1);
+    const hi = addDays(to, 1);
+    return {
+      now: new Date().toISOString(),
+      tz: zone,
+      nodeTz: cfg.timezone,
+      days: dayBounds(from, to, zone),
+      occurrences: upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, from: lo, to: hi }),
+      nets: req.query.nets ? netSessions(store.data.nets, { tz: cfg.timezone, from: lo, to: hi }) : undefined,
+    };
+  }
   const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 31);
   return { now: new Date().toISOString(), days, occurrences: upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, days }) };
 }));

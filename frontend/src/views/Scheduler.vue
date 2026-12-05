@@ -8,6 +8,11 @@ import Modal from '../components/Modal.vue';
 import ScheduleForm from '../components/ScheduleForm.vue';
 import AnnounceScheduleForm from '../components/AnnounceScheduleForm.vue';
 import CronImportCard from '../components/CronImportCard.vue';
+import CoverageView from '../components/CoverageView.vue';
+
+// List or Coverage (gaps and overlaps over the coming days), remembered in this browser.
+const view = ref(localStorage.getItem('asl-scheduler-view') === 'coverage' ? 'coverage' : 'list');
+watch(view, (v) => localStorage.setItem('asl-scheduler-view', v));
 
 const schedules = ref([]);
 const editing = ref(null);
@@ -72,6 +77,15 @@ const blank = () => ({
   enabled: true,
 });
 
+function editById(id) {
+  const s = schedules.value.find((x) => x.id === id);
+  if (s) editing.value = JSON.parse(JSON.stringify(s));
+}
+/** From a gap in the Coverage view: a weekly schedule at that time, the node still to be picked. */
+function addForGap(p) {
+  editing.value = { ...blank(), days: p.days, connect: p.connect, disconnect: p.disconnect };
+}
+
 async function save(draft) {
   const r = draft.id
     ? await attempt(() => api.put(`/schedules/${draft.id}`, draft), 'Schedule updated')
@@ -116,8 +130,18 @@ const actionCls = (a) =>
 
     <CronImportCard />
 
+    <div class="flex flex-wrap items-center gap-2" role="tablist">
+      <button class="btn btn-xs" :class="view === 'list' && 'border-amber-500 text-amber-300'" role="tab" :aria-selected="view === 'list'" @click="view = 'list'">List</button>
+      <button class="btn btn-xs" :class="view === 'coverage' && 'border-amber-500 text-amber-300'" role="tab" :aria-selected="view === 'coverage'" @click="view = 'coverage'">
+        Coverage
+      </button>
+      <span class="text-sm text-zinc-500">{{ schedules.length }} schedule{{ schedules.length === 1 ? '' : 's' }}</span>
+    </div>
+
+    <CoverageView v-if="view === 'coverage'" :schedules="schedules" @edit="editById" @add="addForGap" />
+
     <!-- Schedule list -->
-    <section class="panel overflow-hidden">
+    <section v-else class="panel overflow-hidden">
       <div class="panel-title px-4 pt-4"><span>Schedules</span><span class="font-mono normal-case tracking-normal text-zinc-500">{{ schedules.filter((s) => s.enabled).length }} active</span></div>
       <div v-if="!schedules.length" class="px-4 pb-8 pt-4 text-center text-sm text-zinc-500">
         No schedules yet. Create one here, or use <router-link to="/guide" class="text-amber-400 hover:underline">Auto-Tune</router-link> in the Net Guide.

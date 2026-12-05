@@ -13,9 +13,13 @@ const dowOf = (dateStr) => new Date(`${dateStr}T12:00:00Z`).getUTCDay();
  *   record, recordOnly, public, net, state }]
  *   end/endAt are null when the schedule has no disconnect time (stays connected).
  */
-function upcoming(schedules, nets, { tz, days = 7, now = new Date() } = {}) {
-  const today = ctParts(tz, now).date;
-  const last = addDays(today, days - 1);
+function upcoming(schedules, nets, { tz, days = 7, now = new Date(), from = null, to = null } = {}) {
+  // Normally today + the next days; with from/to (dates in `tz`), exactly that range and nothing dropped
+  // for being over (the Coverage view looks at whole days).
+  const range = Boolean(from && to);
+  const today = range ? from : ctParts(tz, now).date;
+  const last = range ? to : addDays(today, days - 1);
+  const span = range ? Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 864e5) + 1 : days;
   const netById = new Map((nets || []).map((n) => [n.id, n]));
   const out = [];
 
@@ -25,10 +29,10 @@ function upcoming(schedules, nets, { tz, days = 7, now = new Date() } = {}) {
     // Include yesterday so a session that started last night and is still running shows up.
     const dates = s.oneTime
       ? [s.date]
-      : Array.from({ length: days + 1 }, (_, i) => addDays(today, i - 1)).filter((d) => s.days.includes(dowOf(d)));
+      : Array.from({ length: span + 1 }, (_, i) => addDays(today, i - 1)).filter((d) => s.days.includes(dowOf(d)));
 
     for (const date of dates) {
-      if (date > last) continue;
+      if (date > last || (range && date < addDays(today, -1))) continue;
       const startAt = zonedToUtc(date, s.connect, tz);
       let endDate = null;
       let endAt = null;
@@ -38,7 +42,7 @@ function upcoming(schedules, nets, { tz, days = 7, now = new Date() } = {}) {
       }
       // Sessions without an end are treated as an hour long for "is it over" purposes.
       const effEnd = endAt || new Date(startAt.getTime() + (net?.duration || 60) * 60e3);
-      if (date < today && effEnd <= now) continue; // yesterday's, already over
+      if (!range && date < today && effEnd <= now) continue; // yesterday's, already over
       const state = now >= effEnd ? 'past' : now >= startAt ? 'live' : 'upcoming';
       out.push({
         id: `${s.id}:${date}`,
@@ -59,10 +63,98 @@ function upcoming(schedules, nets, { tz, days = 7, now = new Date() } = {}) {
           ? { id: net.id, name: net.name, category: net.category, netControl: net.netControl, hub: net.hub, website: net.website || '' }
           : null,
         state,
+        localNode: s.localNode || '',
+        openEnd: !endAt,
+        effEndAt: effEnd.toISOString(),
       });
     }
   }
   return out.sort((a, b) => a.startAt.localeCompare(b.startAt));
 }
 
-module.exports = { upcoming };
+/**
+ * Directory nets (the Net Guide) as sessions between two dates: weekly nets on their days, monthly ones on
+ * their dates. Imported nets keep their own time and zone in `origin` ("19:00 America/New_York"); they are
+ * expanded in that zone so a daylight-saving change between now and then lands on the right hour.
+ * @returns [{ netId, name, node, category, startAt, endAt }] overlapping [fromDate 00:00, toDate 24:00] in `tz`
+ */
+function netSessions(nets, { tz, from, to }) {
+  const lo = zonedToUtc(from, '00:00', tz).getTime();
+  const hi = zonedToUtc(addDays(to, 1), '00:00', tz).getTime();
+  const out = [];
+  for (const n of nets || []) {
+    const [ot, oz] = String(n.origin || '').split(' ');
+    const srcOk = /^\d\d:\d\d$/.test(ot || '') && oz && n.days?.length && !n.dates?.length;
+    let zone = tz;
+    let start = n.start;
+    let days = n.days || [];
+    if (srcOk) {
+      // The local days were worked out from the source days; get those back by mapping one week.
+      try {
+        const srcDays = new Set();
+        for (let i = 0; i < 7; i++) {
+          const d = addDays(from, i);
+          const at = zonedToUtc(d, n.start, tz);
+          if (!days.includes(dowOf(d))) continue;
+          srcDays.add(dowOf(ctParts(oz, at).date));
+        }
+        zone = oz;
+        start = ot;
+        days = [...srcDays];
+      } catch {
+        zone = tz;
+      }
+    }
+    const dates = n.dates?.length ? n.dates.filter((d) => d >= addDays(from, -1) && d <= addDays(to, 1)) : null;
+    const span = Math.round((Date.parse(`${to}T12:00:00Z`) - Date.parse(`${from}T12:00:00Z`)) / 864e5) + 3;
+    const candidates = dates || Array.from({ length: span }, (_, i) => addDays(from, i - 1)).filter((d) => days.includes(dowOf(d)));
+    for (const d of candidates) {
+      const s = zonedToUtc(d, start, dates ? tz : zone).getTime();
+      const e = s + (n.duration || 60) * 60e3;
+      if (e <= lo || s >= hi) continue;
+      out.push({ netId: n.id, name: n.name, node: n.node, category: n.category || 'general', source: n.source || 'local', startAt: new Date(s).toISOString(), endAt: new Date(e).toISOString() });
+    }
+  }
+  return out.sort((a, b) => a.startAt.localeCompare(b.startAt));
+}
+
+/** Local midnight to the next local midnight in `tz`, for each date (23 or 25 hours on DST changes). */
+function dayBounds(from, to, tz) {
+  const out = [];
+  for (let d = from; d <= to; d = addDays(d, 1)) out.push({ date: d, startAt: zonedToUtc(d, '00:00', tz).toISOString(), endAt: zonedToUtc(addDays(d, 1), '00:00', tz).toISOString() });
+  return out;
+}
+
+/** A schedule that puts audio on the main node: on, not on a recording node, not record-only. */
+const carried = (s) => s.enabled !== false && !s.localNode && !s.recordOnly;
+
+/**
+ * Which carried schedules a new or changed schedule would run at the same time as, over the next `days`
+ * days (1 minute or more). Empty when the draft itself isn't carried.
+ * @returns [{ scheduleId, label, node, times, minutes, first: { date, start, end } }]
+ */
+function scheduleOverlaps(draft, schedules, nets, { tz, now = new Date(), days = 28 } = {}) {
+  if (!carried(draft)) return [];
+  const from = ctParts(tz, now).date;
+  const to = addDays(from, days - 1);
+  const mine = upcoming([{ ...draft, id: draft.id || 'new', enabled: true }], nets, { tz, from, to });
+  const others = upcoming(schedules.filter((s) => carried(s) && s.id !== draft.id), nets, { tz, from, to });
+  const nowMs = now.getTime();
+  const hits = new Map();
+  for (const a of mine) {
+    const as = Date.parse(a.startAt);
+    const ae = Date.parse(a.effEndAt);
+    if (ae <= nowMs) continue;
+    for (const b of others) {
+      const ms = Math.min(ae, Date.parse(b.effEndAt)) - Math.max(as, Date.parse(b.startAt));
+      if (ms < 60e3) continue;
+      const h = hits.get(b.scheduleId) || { scheduleId: b.scheduleId, label: b.label, node: b.node, times: 0, minutes: 0, first: { date: b.date, start: b.start, end: b.end } };
+      h.times++;
+      h.minutes += Math.round(ms / 60e3);
+      hits.set(b.scheduleId, h);
+    }
+  }
+  return [...hits.values()];
+}
+
+module.exports = { upcoming, netSessions, dayBounds, scheduleOverlaps, carried };

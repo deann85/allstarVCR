@@ -6,6 +6,7 @@ import { attempt } from '../lib/toast';
 import { nodeActions, spareNodes, linkedOn, statusOf } from '../lib/node-actions';
 import { catOf } from '../lib/categories';
 import { fromMin, toMin, fmtTime, fmtDate, daysLabel, nextNetDate, netWhen, addDays, prefs, tz } from '../lib/ct';
+import { autoTuneBody } from '../lib/net-schedule';
 import { recordState, recordTitle, toggleRecord, toggleSeries } from '../lib/net-record';
 import FavStar from './FavStar.vue';
 
@@ -57,27 +58,7 @@ const originText = computed(() => {
 
 async function autoTune(recurring) {
   busy.value = true;
-  let c = toMin(net.value.start) - lead.value;
-  let shift = 0;
-  if (c < 0) {
-    c += 1440;
-    shift = -1;
-  }
-  const body = {
-    label: net.value.name,
-    node: net.value.node,
-    mode: mode.value,
-    connect: fromMin(c),
-    disconnect: autoDisconnect.value ? end.value : '',
-    enabled: true,
-    netId: net.value.id,
-    netLead: recurring ? lead.value : null,
-    record: record.value,
-    localNode: fromNode.value,
-    oneTime: !recurring,
-    days: recurring ? net.value.days.map((d) => (d + 7 + shift) % 7) : [],
-    date: recurring ? '' : addDays(onceDate.value, shift),
-  };
+  const body = autoTuneBody(net.value, { mode: mode.value, lead: lead.value, autoDisconnect: autoDisconnect.value, record: record.value, localNode: fromNode.value, recurring, onceDate: onceDate.value });
   const r = await attempt(
     () => api.post('/schedules', body),
     recurring ? `Auto-Tune set: ${net.value.name} every ${netWhen(net.value)}` : `Auto-Tune set for ${fmtDate(onceDate.value, { weekday: 'short', month: 'short', day: 'numeric' })}`

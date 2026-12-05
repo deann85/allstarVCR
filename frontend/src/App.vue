@@ -4,6 +4,7 @@ import { live } from './lib/live';
 import { ctParts, fmtClock, fmtDate, prefs, tz } from './lib/ct';
 import Toasts from './components/Toasts.vue';
 import BridgeGuard from './components/BridgeGuard.vue';
+import OverlapGuard from './components/OverlapGuard.vue';
 import UpdatesStatus from './components/UpdatesStatus.vue';
 import HeaderListen from './components/HeaderListen.vue';
 import HeaderTalk from './components/HeaderTalk.vue';
@@ -88,5 +89,6 @@ const reload = () => window.location.reload();
     <TalkPad />
     <div v-if="talk.armed" class="h-40" aria-hidden="true"></div>
     <BridgeGuard />
+    <OverlapGuard />
   </div>
 </template>
