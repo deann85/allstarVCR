@@ -28,10 +28,16 @@ const which = (bin) =>
 const DEFAULTS = {
   weather: true,
   radar: true,
-  radarEvery: 90, // seconds between radar showings
-  radarFor: 30, // seconds each showing lasts
-  netDays: 3, // how far ahead the scrolling list looks
-  scroll: 40, // pixels per second
+  // Like an old TV guide channel: the half-and-half schedule for guideFor seconds, then a full-screen
+  // segment for fullFor seconds (the forecast, the radar the next time), then back.
+  guideFor: 300,
+  fullFor: 20,
+  pageHold: 10, // seconds each page of nets stays before the next one rolls up
+  netDays: 3, // how far ahead the list looks
+  // No longer used (kept so older saved settings still load): radarEvery, radarFor, scroll.
+  radarEvery: 90,
+  radarFor: 30,
+  scroll: 40,
   layout: 'grid', // 'grid' (time grid like the Net Guide) or 'cards' (a list)
 };
 const clampInt = (v, lo, hi, d) => {
@@ -47,6 +53,9 @@ function sanitizeSettings(b = {}) {
     radarEvery: clampInt(b.radarEvery, 20, 900, DEFAULTS.radarEvery),
     radarFor: clampInt(b.radarFor, 10, 300, DEFAULTS.radarFor),
     netDays: clampInt(b.netDays, 1, 14, DEFAULTS.netDays),
+    guideFor: clampInt(b.guideFor, 60, 1800, DEFAULTS.guideFor),
+    fullFor: clampInt(b.fullFor, 10, 120, DEFAULTS.fullFor),
+    pageHold: clampInt(b.pageHold, 5, 60, DEFAULTS.pageHold),
     scroll: clampInt(b.scroll, 10, 120, DEFAULTS.scroll),
     layout: b.layout === 'cards' ? 'cards' : 'grid',
   };
@@ -126,7 +135,7 @@ class Scene {
       callsign: st.callsign || '',
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
-      settings: { radar: s.radar, radarEvery: s.radarEvery, radarFor: s.radarFor, scroll: s.scroll, weather: s.weather, layout: s.layout },
+      settings: { radar: s.radar, weather: s.weather, layout: s.layout, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
       nets: occ.slice(0, 80).map((o) => ({

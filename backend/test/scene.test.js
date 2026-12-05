@@ -64,6 +64,10 @@ test('scene: settings are clamped, key is stable, tokenOk', () => {
   assert.equal(s.radarEvery, 20);
   assert.equal(s.radarFor, 300);
   assert.equal(s.scroll, DEFAULTS.scroll);
+  // the TV-guide cycle: schedule for 1-30 min, full-screen weather 10-120 s, a page of nets 5-60 s
+  const c = sanitizeSettings({ guideFor: 5, fullFor: 999, pageHold: 'x' });
+  assert.deepStrictEqual([c.guideFor, c.fullFor, c.pageHold], [60, 120, DEFAULTS.pageHold]);
+  assert.deepStrictEqual([DEFAULTS.guideFor, DEFAULTS.fullFor, DEFAULTS.pageHold], [300, 20, 10]);
   assert.equal(s.netDays, 14);
   assert.equal(s.layout, 'grid');
   assert.equal(sanitizeSettings({ layout: 'cards' }).layout, 'cards');

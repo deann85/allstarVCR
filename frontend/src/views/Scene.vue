@@ -1,8 +1,10 @@
 <script setup>
 /**
- * The Scene: weather (and now and then the radar) on the top half, the time and the nets scrolling
- * on the bottom half. Meant for a screen of its own: YouTube (a browser on a virtual screen, see
- * backend/src/scene.js), a TV's browser, a kiosk. No login: the address carries a secret key (?k=).
+ * The Scene, run like an old cable TV guide channel: most of the time the "guide" (weather on the top
+ * half, the clock and the nets a page at a time on the bottom half); every few minutes a full-screen
+ * segment wipes in, the local forecast and the radar taking turns, then wipes back to the guide.
+ * Meant for a screen of its own: YouTube (a browser on a virtual screen, see backend/src/scene.js),
+ * a TV's browser, a kiosk. No login: the address carries a secret key (?k=).
  * Designed on a 1280x720 stage that is scaled to fill whatever window it is in.
  */
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
@@ -10,11 +12,13 @@ import { CATEGORIES } from '../lib/categories';
 
 const params = new URLSearchParams(location.search);
 const key = params.get('k') || '';
-const forced = ['wx', 'radar'].includes(params.get('show')) ? params.get('show') : ''; // ?show=radar: for previews, no rotation
+// ?show=guide|forecast|radar pins one segment (previews, screenshots); the old ?show=wx means the guide.
+const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'forecast', radar: 'radar' };
+const forced = SHOWS[params.get('show')] || '';
 const data = ref(null);
 const failed = ref(false);
 const nowMs = ref(Date.now());
-const view = ref(forced || 'wx'); // 'wx' | 'radar'
+const segment = ref(forced || 'guide'); // 'guide' | 'forecast' | 'radar'
 const scale = ref(1);
 
 // ---------------------------------------------------------------- data + clocks
@@ -35,13 +39,11 @@ onMounted(() => {
   window.addEventListener('resize', fit);
   load();
   timers.push(setInterval(load, 5000), setInterval(() => (nowMs.value = Date.now()), 1000));
-  rotate();
+  timers.push(setInterval(step, 1000));
 });
 onUnmounted(() => {
   window.removeEventListener('resize', fit);
   timers.forEach(clearInterval);
-  clearTimeout(rotTimer);
-  cancelAnimationFrame(raf);
 });
 
 const tzId = computed(() => data.value?.tz || undefined);
@@ -59,30 +61,46 @@ function when(iso) {
   return { day: fmt({ weekday: 'long' }).format(t), time };
 }
 
-// ---------------------------------------------------------------- weather / radar rotation
+// ---------------------------------------------------------------- the segment cycle
 const wx = computed(() => data.value?.weather || null);
 const radarOn = computed(() => Boolean(data.value?.settings?.radar && data.value?.radar?.frames?.length && data.value?.where));
-const wet = computed(() => /rain|shower|storm|thunder|snow|sleet|drizzle|flurr/i.test(`${wx.value?.now?.text || ''} ${wx.value?.forecast?.[0]?.short || ''}`));
-let rotTimer;
-function rotate() {
-  clearTimeout(rotTimer);
-  if (forced) return;
-  const st = data.value?.settings || { radarEvery: 90, radarFor: 30 };
-  if (view.value === 'radar') {
-    rotTimer = setTimeout(() => ((view.value = 'wx'), rotate()), st.radarFor * 1000);
-  } else {
-    const every = (wet.value ? Math.max(20, st.radarEvery / 2) : st.radarEvery) * 1000;
-    rotTimer = setTimeout(() => {
-      if (radarOn.value) view.value = 'radar';
-      rotate();
-    }, every);
+const alertKey = computed(() => (wx.value?.alerts || []).map((a) => a.event).join('|'));
+let nextFull = 'forecast';
+let alertSeen = '';
+/** The next full-screen segment: forecast and radar take turns; a new weather alert gets the forecast first. */
+function pickFull() {
+  if (data.value?.settings?.weather === false) return '';
+  let want = nextFull;
+  if (alertKey.value && alertKey.value !== alertSeen) want = 'forecast';
+  alertSeen = alertKey.value;
+  if (want === 'radar' && !radarOn.value) want = 'forecast';
+  if (want === 'forecast' && !wx.value) want = radarOn.value ? 'radar' : '';
+  if (want) nextFull = want === 'radar' ? 'forecast' : 'radar';
+  return want;
+}
+// One tick a second drives both the segments and the pages, reading the settings as they are now.
+let segAge = 0;
+let pageAge = 0;
+function step() {
+  const st = data.value?.settings || {};
+  segAge++;
+  if (!forced && segAge >= (segment.value === 'guide' ? st.guideFor || 300 : st.fullFor || 20)) {
+    const next = segment.value === 'guide' ? pickFull() : 'guide';
+    if (next) segment.value = next;
+    segAge = 0;
+  }
+  if (++pageAge >= (st.pageHold || 10)) {
+    pageAge = 0;
+    nextPage();
   }
 }
+// Back on the guide: start the nets again from page one.
+watch(segment, (s) => s === 'guide' && restartPages());
 
-// Radar: dark base map + RainViewer frames, drawn with plain tiles around the node's place.
+// Radar (full screen): dark base map + RainViewer frames, drawn with plain tiles around the node's place.
 const Z = 7;
 const RW = 1280;
-const RH = 360;
+const RH = 720;
 const radarTiles = computed(() => {
   const w = data.value?.where;
   if (!w) return null;
@@ -106,7 +124,7 @@ const radarTime = computed(() => {
   return f ? fmt({ hour: 'numeric', minute: '2-digit' }).format(f.time * 1000) : '';
 });
 // Walk through the frames, and rest on the newest one a little longer.
-timers.push(setInterval(() => (tick0.value = view.value === 'radar' ? (tick0.value + 1) % (frames.value.length + 3) : 0), 600));
+timers.push(setInterval(() => (tick0.value = segment.value === 'radar' ? (tick0.value + 1) % (frames.value.length + 3) : 0), 600));
 const tileUrl = (tpl, t) => tpl.replace('{z}', Z).replace('{x}', t.tx).replace('{y}', t.ty);
 // Esri's dark gray canvas (free for this kind of light use; credited on the picture)
 const baseUrl = (t) => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${Z}/${t.ty}/${t.tx}`;
@@ -172,6 +190,8 @@ const gridRows = computed(() => {
   return [...by.values()].sort((a, b) => live(a) - live(b) || (Number(a.node) || 0) - (Number(b.node) || 0) || a.name.localeCompare(b.name));
 });
 const useGrid = computed(() => data.value?.settings?.layout !== 'cards' && gridRows.value.length > 0);
+const rowKeys = computed(() => (useGrid.value ? gridRows.value.map((g) => g.key) : nets.value.map((n) => n.id)).join('|'));
+watch([rowKeys, useGrid], measure);
 
 // Day headings with the nets under them
 const rows = computed(() => {
@@ -200,30 +220,64 @@ const rows = computed(() => {
   return out;
 });
 const liveIds = computed(() => new Set(data.value?.onAir?.ids || []));
+// ---- pages: the list is drawn once and shown a screenful at a time, cut between rows, never repeated
+const scroller = ref(null);
 const list = ref(null);
-const listH = ref(0);
-let offset = 0;
-let last = 0;
-let raf = 0;
-const repeats = ref(2);
-watch(nets, async () => {
+const pages = ref([0]); // the top of each page, in px
+const ends = ref([0]); // the bottom of the last whole row of each page
+const boxH = ref(0);
+const page = ref(0);
+const instant = ref(false); // no roll animation (the jump back to page one happens while faded out)
+const fading = ref(false);
+async function measure() {
   await nextTick();
-  const one = list.value?.querySelector('.copy');
-  if (!one) return;
-  listH.value = one.offsetHeight;
-  // Short lists repeat until they fill the window, so the scroll never shows a gap.
-  repeats.value = listH.value > 0 ? Math.max(2, Math.ceil(520 / listH.value) + 1) : 2;
-});
-function tick(ts) {
-  const dt = last ? Math.min(0.1, (ts - last) / 1000) : 0;
-  last = ts;
-  if (listH.value > 0 && list.value) {
-    offset = (offset + dt * (data.value?.settings?.scroll || 40)) % listH.value;
-    list.value.style.transform = `translateY(${-offset}px)`;
+  const box = scroller.value;
+  const el = list.value;
+  if (!box || !el) return;
+  const room = box.clientHeight - 6;
+  const kids = [...el.children];
+  const out = [0];
+  for (let i = 0; i < kids.length; i++) {
+    const k = kids[i];
+    const start = out[out.length - 1];
+    if (k.offsetTop + k.offsetHeight - start > room && k.offsetTop > start) {
+      // A day heading never ends a page: it moves to the next page with its first net.
+      const prev = kids[i - 1];
+      out.push(prev?.classList.contains('dayhead') && prev.offsetTop > start ? prev.offsetTop : k.offsetTop);
+    }
   }
-  raf = requestAnimationFrame(tick);
+  const fin = out.map((top, i) => {
+    const next = out[i + 1] ?? Infinity;
+    const inside = kids.filter((k) => k.offsetTop >= top && k.offsetTop < next && k.offsetTop + k.offsetHeight - top <= room);
+    return inside.length ? Math.max(...inside.map((k) => k.offsetTop + k.offsetHeight)) - top : room;
+  });
+  boxH.value = box.clientHeight;
+  if (fin.join() !== ends.value.join()) ends.value = fin;
+  if (out.join() !== pages.value.join()) pages.value = out;
+  if (page.value >= out.length) page.value = 0;
 }
-onMounted(() => (raf = requestAnimationFrame(tick)));
+function nextPage() {
+  if (pages.value.length < 2 || segment.value !== 'guide') return;
+  if (page.value < pages.value.length - 1) page.value++;
+  else {
+    // After the last page: fade out, jump to page one, fade in. No rolling backwards.
+    fading.value = true;
+    setTimeout(() => {
+      instant.value = true;
+      page.value = 0;
+      requestAnimationFrame(() => requestAnimationFrame(() => ((instant.value = false), (fading.value = false))));
+    }, 500);
+  }
+}
+function restartPages() {
+  instant.value = true;
+  page.value = 0;
+  pageAge = -1; // page one gets its full time after the wipe
+  requestAnimationFrame(() => requestAnimationFrame(() => (instant.value = false)));
+}
+const pageY = computed(() => pages.value[page.value] || 0);
+// Rows of the next page stay hidden below the last whole row (only when there is more than one page).
+const clipStyle = computed(() => (pages.value.length > 1 && boxH.value ? { clipPath: `inset(0 0 ${Math.max(0, boxH.value - (ends.value[page.value] ?? boxH.value) - 2)}px 0)` } : {}));
 
 const brand = computed(() => data.value?.branding || null);
 // Colours: the club's, or the standard ones. Everything below paints with these variables.
@@ -256,46 +310,32 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 <template>
   <div class="viewport" :style="cssVars">
     <div class="stage" :style="{ transform: `translate(-50%, -50%) scale(${scale})` }">
-      <!-- ============ top half: weather / radar ============ -->
+      <!-- ============ top half: the weather ============ -->
       <section class="top">
-        <transition name="fade">
-          <div v-if="view === 'wx'" key="wx" class="wx">
-            <template v-if="wx">
-              <div class="now">
-                <div class="place">{{ wx.place }}</div>
-                <div class="temp">{{ wx.now?.tempF ?? wx.forecast?.[0]?.temp ?? '--' }}<span>°F</span></div>
-                <div class="cond">{{ wx.now?.text || wx.forecast?.[0]?.short }}</div>
-                <div class="facts">
-                  <span v-if="wx.now?.feelsF != null && wx.now.feelsF !== wx.now.tempF">Feels {{ wx.now.feelsF }}°</span>
-                  <span v-if="wx.now?.windMph != null">Wind {{ wx.now.windDir }} {{ wx.now.windMph }} mph<template v-if="wx.now.gustMph"> (gusts {{ wx.now.gustMph }})</template></span>
-                  <span v-if="wx.now?.humidity != null">Humidity {{ wx.now.humidity }}%</span>
-                </div>
+        <div class="wx">
+          <template v-if="wx">
+            <div class="now">
+              <div class="place">{{ wx.place }}</div>
+              <div class="temp">{{ wx.now?.tempF ?? wx.forecast?.[0]?.temp ?? '--' }}<span>°F</span></div>
+              <div class="cond">{{ wx.now?.text || wx.forecast?.[0]?.short }}</div>
+              <div class="facts">
+                <span v-if="wx.now?.feelsF != null && wx.now.feelsF !== wx.now.tempF">Feels {{ wx.now.feelsF }}°</span>
+                <span v-if="wx.now?.windMph != null">Wind {{ wx.now.windDir }} {{ wx.now.windMph }} mph<template v-if="wx.now.gustMph"> (gusts {{ wx.now.gustMph }})</template></span>
+                <span v-if="wx.now?.humidity != null">Humidity {{ wx.now.humidity }}%</span>
               </div>
-              <div class="fc">
-                <div v-for="p in wx.forecast.slice(0, 4)" :key="p.name" class="day">
-                  <div class="dn">{{ p.name }}</div>
-                  <div class="dt" :class="p.isDay ? 'hi' : 'lo'">{{ p.temp }}°</div>
-                  <div class="ds">{{ p.short }}</div>
-                  <div v-if="p.rain" class="dr">{{ p.rain }}% rain</div>
-                </div>
-              </div>
-              <div v-if="wx.alerts?.length" class="alert">⚠ {{ wx.alerts[0].event }}<template v-if="wx.alerts.length > 1"> +{{ wx.alerts.length - 1 }} more</template></div>
-            </template>
-            <div v-else class="nowx">{{ data?.weatherError || (data?.settings?.weather === false ? '' : 'Loading the weather…') }}</div>
-          </div>
-          <div v-else key="radar" class="radar">
-            <div class="tiles">
-              <img v-for="t in radarTiles" :key="`b${t.tx},${t.ty}`" :src="baseUrl(t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
-              <template v-for="(f, i) in frames" :key="f.time">
-                <img v-for="t in radarTiles" v-show="i === frameIdx" :key="`r${f.time}${t.tx},${t.ty}`" class="rv" :src="tileUrl(f.url, t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
-              </template>
-              <div class="pin"></div>
             </div>
-            <div class="credit">Map © Esri · Radar RainViewer</div>
-            <div class="rlabel">RADAR · {{ radarTime }}</div>
-            <div class="rtemp" v-if="wx">{{ wx.now?.tempF ?? '--' }}°F <small>{{ wx.now?.text }}</small></div>
-          </div>
-        </transition>
+            <div class="fc">
+              <div v-for="p in wx.forecast.slice(0, 4)" :key="p.name" class="day">
+                <div class="dn">{{ p.name }}</div>
+                <div class="dt" :class="p.isDay ? 'hi' : 'lo'">{{ p.temp }}°</div>
+                <div class="ds">{{ p.short }}</div>
+                <div v-if="p.rain" class="dr">{{ p.rain }}% rain</div>
+              </div>
+            </div>
+            <div v-if="wx.alerts?.length" class="alert">⚠ {{ wx.alerts[0].event }}<template v-if="wx.alerts.length > 1"> +{{ wx.alerts.length - 1 }} more</template></div>
+          </template>
+          <div v-else class="nowx">{{ data?.weatherError || (data?.settings?.weather === false ? '' : 'Loading the weather…') }}</div>
+        </div>
       </section>
 
       <!-- ============ bottom half: clock, on air, nets ============ -->
@@ -319,39 +359,81 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
             <span class="nowtag" :style="{ left: nowX + 'px' }">NOW</span>
           </div>
         </div>
-        <div class="scroller" :class="{ grid: useGrid }">
+        <div ref="scroller" class="scroller" :class="{ grid: useGrid }" :style="clipStyle">
           <div v-if="useGrid" class="nowline" :style="{ left: CHAN_W + nowX + 'px' }"></div>
-          <div ref="list" class="list">
-            <div v-for="n in repeats" :key="n" class="copy">
-              <template v-if="useGrid">
-                <div v-for="g in gridRows" :key="`${n}${g.key}`" class="grow">
-                  <div class="gchan"><b>{{ g.node }}</b><span>{{ g.name }}</span></div>
-                  <div class="glane">
-                    <div v-for="b in g.blocks" :key="b.id" class="gblock" :class="{ live: b.live, cutL: b.cutL, cutR: b.cutR }" :style="{ left: b.left + 'px', width: b.width + 'px', '--c': b.color }">
-                      <div class="gname"><i v-if="b.live"></i>{{ b.label }}</div>
-                      <div class="grange">{{ b.range }}</div>
-                    </div>
+          <div ref="list" class="list" :class="{ instant, fading }" :style="{ transform: `translateY(${-pageY}px)` }">
+            <template v-if="useGrid">
+              <div v-for="g in gridRows" :key="g.key" class="grow">
+                <div class="gchan"><b>{{ g.node }}</b><span>{{ g.name }}</span></div>
+                <div class="glane">
+                  <div v-for="b in g.blocks" :key="b.id" class="gblock" :class="{ live: b.live, cutL: b.cutL, cutR: b.cutR }" :style="{ left: b.left + 'px', width: b.width + 'px', '--c': b.color }">
+                    <div class="gname"><i v-if="b.live"></i>{{ b.label }}</div>
+                    <div class="grange">{{ b.range }}</div>
                   </div>
                 </div>
-              </template>
-              <template v-else v-for="r in rows" :key="`${n}${r.key}`">
-                <div v-if="r.day" class="dayhead"><span>{{ r.day }}</span><i></i></div>
-                <div v-else class="card" :class="{ live: r.live }" :style="{ '--c': r.color }">
-                  <div class="time"><b>{{ r.range }}</b><small v-if="r.soon">{{ r.soon }}</small></div>
-                  <div class="info">
-                    <div class="nm">{{ r.label }}</div>
-                    <div class="sub"><span class="chip">{{ r.cat }}</span><span v-if="r.hub">{{ r.hub }}</span><span v-if="r.netControl">Net control {{ r.netControl }}</span></div>
-                  </div>
-                  <div v-if="r.live" class="tag">LIVE NOW</div>
+              </div>
+            </template>
+            <template v-else v-for="r in rows" :key="r.key">
+              <div v-if="r.day" class="dayhead"><span>{{ r.day }}</span><i></i></div>
+              <div v-else class="card" :class="{ live: r.live }" :style="{ '--c': r.color }">
+                <div class="time"><b>{{ r.range }}</b><small v-if="r.soon">{{ r.soon }}</small></div>
+                <div class="info">
+                  <div class="nm">{{ r.label }}</div>
+                  <div class="sub"><span class="chip">{{ r.cat }}</span><span v-if="r.hub">{{ r.hub }}</span><span v-if="r.netControl">Net control {{ r.netControl }}</span></div>
                 </div>
-              </template>
-              <div v-if="!useGrid && !rows.length" class="card" style="--c: var(--muted)"><div class="info"><div class="nm">No nets are scheduled in the next days.</div></div></div>
+                <div v-if="r.live" class="tag">LIVE NOW</div>
+              </div>
+            </template>
+            <div v-if="!useGrid && !rows.length" class="card" style="--c: var(--muted)"><div class="info"><div class="nm">No nets are scheduled in the next days.</div></div></div>
+          </div>
+        </div>
+        <div v-if="pages.length > 1" class="pageno">Page {{ page + 1 }} of {{ pages.length }}</div>
+      </section>
+
+      <!-- ============ full screen: the local forecast or the radar, wiped in over the guide ============ -->
+      <transition name="wipe">
+        <div v-if="segment === 'forecast'" key="forecast" class="full fcast">
+          <header class="fhead">
+            <img v-if="brand" :src="brand.logo" alt="" class="flogo" />
+            <div class="ftitle"><small>YOUR LOCAL FORECAST</small><b>{{ wx?.place || data?.callsign }}</b></div>
+            <div class="fclock">{{ clock }} <small>{{ zone }}</small></div>
+          </header>
+          <div v-if="wx" class="fbody">
+            <div class="fnow">
+              <div class="flabel">RIGHT NOW</div>
+              <div class="ftemp">{{ wx.now?.tempF ?? wx.forecast?.[0]?.temp ?? '--' }}<span>°F</span></div>
+              <div class="fcond">{{ wx.now?.text || wx.forecast?.[0]?.short }}</div>
+              <div class="ffacts">
+                <span v-if="wx.now?.feelsF != null && wx.now.feelsF !== wx.now.tempF">Feels like {{ wx.now.feelsF }}°</span>
+                <span v-if="wx.now?.windMph != null">Wind {{ wx.now.windDir }} {{ wx.now.windMph }} mph<template v-if="wx.now.gustMph">, gusts {{ wx.now.gustMph }}</template></span>
+                <span v-if="wx.now?.humidity != null">Humidity {{ wx.now.humidity }}%</span>
+              </div>
+            </div>
+            <div class="fdays">
+              <div v-for="p in wx.forecast.slice(0, 6)" :key="p.name" class="fday">
+                <div class="dn">{{ p.name }}</div>
+                <div class="dt" :class="p.isDay ? 'hi' : 'lo'">{{ p.temp }}°</div>
+                <div class="ds">{{ p.short }}</div>
+                <div class="fmeta"><span v-if="p.rain">{{ p.rain }}% rain</span><span v-if="p.wind">{{ p.wind }}</span></div>
+              </div>
             </div>
           </div>
-          <div class="shade top-shade"></div>
-          <div class="shade bottom-shade"></div>
+          <div v-if="wx?.alerts?.length" class="falert">⚠ {{ wx.alerts.map((a) => a.event).join(' · ') }}</div>
         </div>
-      </section>
+        <div v-else-if="segment === 'radar'" key="radar" class="full radar">
+          <div class="tiles">
+            <img v-for="t in radarTiles" :key="`b${t.tx},${t.ty}`" :src="baseUrl(t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
+            <template v-for="(f, i) in frames" :key="f.time">
+              <img v-for="t in radarTiles" v-show="i === frameIdx" :key="`r${f.time}${t.tx},${t.ty}`" class="rv" :src="tileUrl(f.url, t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
+            </template>
+            <div class="pin"></div>
+          </div>
+          <div class="credit">Map © Esri · Radar RainViewer</div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />RADAR · {{ radarTime }}<small v-if="wx?.place">{{ wx.place }}</small></div>
+          <div class="rtemp" v-if="wx">{{ wx.now?.tempF ?? '--' }}°F <small>{{ wx.now?.text }}</small></div>
+          <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
+        </div>
+      </transition>
       <div v-if="failed" class="lost">Reconnecting…</div>
     </div>
   </div>
@@ -385,10 +467,14 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .tiles { position: absolute; inset: 0; overflow: hidden; }
 .tiles img { position: absolute; width: 256px; height: 256px; }
 .tiles img.rv { opacity: 0.85; }
-.pin { position: absolute; left: 632px; top: 172px; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.35); }
-.rlabel { position: absolute; left: 16px; top: 14px; background: rgba(5, 7, 11, 0.8); padding: 6px 14px; border-radius: 8px; font-size: 22px; font-weight: 700; letter-spacing: 2px; color: var(--accent); }
-.credit { position: absolute; left: 16px; bottom: 8px; font-size: 12px; color: var(--muted); background: rgba(5, 7, 11, 0.6); padding: 2px 8px; border-radius: 4px; }
-.rtemp { position: absolute; right: 16px; top: 14px; background: rgba(5, 7, 11, 0.8); padding: 6px 14px; border-radius: 8px; font-size: 34px; font-weight: 700; }
+.pin { position: absolute; left: 632px; top: 352px; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.35); }
+.rlabel { position: absolute; left: 24px; top: 22px; display: flex; align-items: center; gap: 14px; background: rgba(5, 7, 11, 0.82); padding: 10px 20px; border-radius: 12px; border-left: 6px solid var(--accent); font-size: 30px; font-weight: 700; letter-spacing: 3px; color: var(--accent); }
+.rlabel img { height: 48px; max-width: 90px; object-fit: contain; }
+.rlabel small { font-size: 19px; font-weight: 400; letter-spacing: 1px; color: var(--text); }
+.rclock { position: absolute; right: 24px; bottom: 22px; background: rgba(5, 7, 11, 0.82); padding: 8px 18px; border-radius: 12px; font-size: 34px; font-weight: 700; font-variant-numeric: tabular-nums; }
+.rclock small { font-size: 18px; color: var(--accent); }
+.credit { position: absolute; left: 24px; bottom: 14px; font-size: 12px; color: var(--muted); background: rgba(5, 7, 11, 0.6); padding: 2px 8px; border-radius: 4px; }
+.rtemp { position: absolute; right: 24px; top: 22px; background: rgba(5, 7, 11, 0.8); padding: 6px 14px; border-radius: 8px; font-size: 34px; font-weight: 700; }
 .rtemp small { font-size: 18px; font-weight: 400; color: var(--muted); margin-left: 8px; }
 
 .bar.branded { grid-template-columns: 450px 320px minmax(0, 1fr); }
@@ -407,7 +493,11 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 @keyframes pulse { 50% { opacity: 0.25; } }
 
 .scroller { position: absolute; left: 0; right: 0; top: 88px; bottom: 0; overflow: hidden; }
-.list { will-change: transform; }
+.scroller { transition: clip-path 1s cubic-bezier(0.65, 0, 0.35, 1); }
+.list { will-change: transform; transition: transform 1s cubic-bezier(0.65, 0, 0.35, 1), opacity 0.5s; }
+.list.instant { transition: none; }
+.list.fading { opacity: 0; }
+.pageno { position: absolute; right: 16px; bottom: 8px; z-index: 4; font-size: 14px; font-weight: 700; letter-spacing: 1px; color: var(--muted); background: color-mix(in srgb, var(--panel) 85%, transparent); padding: 3px 10px; border-radius: 999px; border: 1px solid var(--line); }
 .dayhead { display: flex; align-items: center; gap: 16px; height: 44px; padding: 0 28px; font-size: 19px; font-weight: 700; letter-spacing: 2px; text-transform: uppercase; color: var(--accent); }
 .dayhead i { flex: 1; height: 2px; background: linear-gradient(90deg, var(--accent), transparent); opacity: 0.55; }
 .card { display: grid; grid-template-columns: 300px minmax(0, 1fr) auto; align-items: center; gap: 20px; height: 78px; margin: 0 24px 9px; padding: 0 22px 0 18px; border-radius: 16px; border: 2px solid color-mix(in srgb, var(--c) 50%, transparent); border-left: 10px solid var(--c); background: linear-gradient(90deg, color-mix(in srgb, var(--c) 26%, var(--page)), color-mix(in srgb, var(--c) 9%, var(--page))); box-shadow: 0 3px 10px rgba(0, 0, 0, 0.35); }
@@ -440,10 +530,38 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .gname { font-size: 19px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
 .gname i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: #fff; margin-right: 8px; animation: pulse 1.2s infinite; }
 .grange { font-size: 14px; color: color-mix(in srgb, var(--text) 80%, transparent); white-space: nowrap; }
-.shade { position: absolute; left: 0; right: 0; height: 26px; pointer-events: none; }
-.top-shade { top: 0; background: linear-gradient(var(--page), transparent); }
-.bottom-shade { bottom: 0; height: 40px; background: linear-gradient(transparent, var(--page)); }
-.lost { position: absolute; right: 12px; bottom: 8px; font-size: 14px; color: #f87171; }
-.fade-enter-active, .fade-leave-active { transition: opacity 0.8s; }
-.fade-enter-from, .fade-leave-to { opacity: 0; }
+.lost { position: absolute; left: 12px; bottom: 8px; z-index: 30; font-size: 14px; color: #f87171; }
+
+/* full-screen segments and the slide wipe between them and the guide */
+.full { position: absolute; inset: 0; z-index: 20; background: var(--deep); }
+.full::before, .full::after { content: ''; position: absolute; top: 0; bottom: 0; width: 14px; background: var(--accent); box-shadow: 0 0 28px var(--accent); display: none; }
+.wipe-enter-active::before, .wipe-leave-active::after { display: block; }
+.full::before { left: -14px; }
+.full::after { right: -14px; }
+.wipe-enter-active, .wipe-leave-active { transition: transform 0.8s cubic-bezier(0.65, 0, 0.35, 1); }
+.wipe-enter-from { transform: translateX(calc(100% + 14px)); }
+.wipe-leave-to { transform: translateX(calc(-100% - 14px)); }
+
+.fcast { display: grid; grid-template-rows: 104px minmax(0, 1fr) auto; background: radial-gradient(ellipse at 15% 20%, var(--glow) 0%, transparent 60%), linear-gradient(180deg, var(--page), var(--deep)); }
+.fhead { display: flex; align-items: center; gap: 22px; padding: 0 36px; background: linear-gradient(90deg, var(--accent), color-mix(in srgb, var(--accent) 78%, var(--page))); color: var(--deep); }
+.flogo { height: 76px; max-width: 120px; object-fit: contain; }
+.ftitle { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.ftitle small { font-size: 20px; font-weight: 700; letter-spacing: 5px; opacity: 0.8; }
+.ftitle b { font-size: 40px; line-height: 1.1; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.fclock { font-size: 44px; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.fclock small { font-size: 20px; }
+.fbody { display: grid; grid-template-columns: 360px minmax(0, 1fr); gap: 28px; padding: 26px 36px 28px; min-height: 0; }
+.fnow { display: flex; flex-direction: column; justify-content: center; }
+.flabel { font-size: 20px; font-weight: 700; letter-spacing: 4px; color: var(--muted); }
+.ftemp { font-size: 168px; line-height: 1; font-weight: 700; color: #fff; }
+.ftemp span { font-size: 60px; color: var(--accent); vertical-align: top; margin-left: 4px; }
+.fcond { font-size: 36px; color: var(--accent); margin-top: 6px; line-height: 1.15; }
+.ffacts { display: flex; flex-direction: column; gap: 6px; margin-top: 18px; font-size: 22px; color: var(--muted); }
+.fdays { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 16px; min-height: 0; }
+.fday { display: flex; flex-direction: column; align-items: center; justify-content: center; text-align: center; background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.12); border-top: 4px solid var(--accent); border-radius: 16px; padding: 10px 14px; overflow: hidden; }
+.fday .dn { font-size: 22px; max-width: 100%; }
+.fday .dt { font-size: 64px; margin: 2px 0; line-height: 1.05; }
+.fday .ds { font-size: 20px; -webkit-line-clamp: 2; }
+.fmeta { display: flex; gap: 14px; margin-top: 8px; font-size: 17px; color: var(--second); white-space: nowrap; }
+.falert { background: var(--liveDark); color: #fff; font-size: 26px; font-weight: 700; padding: 10px 36px; letter-spacing: 1px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 </style>

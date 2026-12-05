@@ -298,12 +298,15 @@ async function removePicture(s) {
         </div>
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.weather" type="checkbox" /> Show the weather</label>
-          <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.radar" type="checkbox" /> Show the radar now and then</label>
-          <label class="block"><span class="label">Show the radar every (s)</span><input v-model.number="sc.settings.radarEvery" type="number" min="20" max="900" class="input mt-1" /></label>
-          <label class="block"><span class="label">…for (s)</span><input v-model.number="sc.settings.radarFor" type="number" min="10" max="300" class="input mt-1" /></label>
+          <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.radar" type="checkbox" /> Include the full-screen radar</label>
+          <label class="block"
+            ><span class="label">Schedule shows for (min)</span
+            ><input :value="Math.round((sc.settings.guideFor || 300) / 60)" type="number" min="1" max="30" class="input mt-1" @input="sc.settings.guideFor = Number($event.target.value) * 60"
+          /></label>
+          <label class="block"><span class="label">Full-screen weather for (s)</span><input v-model.number="sc.settings.fullFor" type="number" min="10" max="120" class="input mt-1" /></label>
           <label class="block"><span class="label">Nets: look ahead (days)</span><input v-model.number="sc.settings.netDays" type="number" min="1" max="14" class="input mt-1" /></label>
           <label class="block"><span class="label">Nets shown as</span><select v-model="sc.settings.layout" class="input mt-1"><option value="grid">Time grid (like the Net Guide)</option><option value="cards">Cards (a list)</option></select></label>
-          <label class="block"><span class="label">Scroll speed (pixels/s)</span><input v-model.number="sc.settings.scroll" type="number" min="10" max="120" class="input mt-1" /></label>
+          <label class="block"><span class="label">Each page of nets for (s)</span><input v-model.number="sc.settings.pageHold" type="number" min="5" max="60" class="input mt-1" /></label>
         </div>
         <button class="btn btn-primary btn-xs" @click="saveScene">Save</button>
       </div>
