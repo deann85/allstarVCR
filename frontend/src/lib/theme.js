@@ -10,7 +10,7 @@ import { watch } from 'vue';
 import { prefs } from './ct';
 import { live } from './live';
 import { THEMES, RECIPES, GROUPS } from '../themes';
-import { themeVars, cleanRecipe } from '../theme-build';
+import { themeVars, cleanRecipe, contrast } from '../theme-build';
 
 export { THEMES, RECIPES, GROUPS };
 export const themeOf = (id) => THEMES.find((t) => t.id === id) || THEMES[0];
@@ -39,7 +39,29 @@ export const cssVars = (vars) =>
 export function clubRecipe(b) {
   const k = b?.colors;
   if (!k) return null;
-  return cleanRecipe({ light: k.light, accent: k.accent, second: k.second, page: k.page, panel: k.panel, tint: k.page, tintAmount: k.light ? 0.06 : 0.14, over: { 200: k.text } });
+  return cleanRecipe({ light: k.light, accent: k.accent, second: k.second, page: k.page, panel: k.panel, tint: k.page, tintAmount: k.light ? 0.06 : 0.14, over: { 200: k.text, ...readableGreys(k) } });
+}
+
+// The small grey notes (labels, table headings, hints) are the first thing a tinted background washes
+// out. For each grey shade: the faintest mix of the text colour into the panel colour that is still
+// readable (WCAG contrast against the panel it sits on).
+const WANT = { 400: 6, 500: 4.6, 600: 3.2 };
+const toHex = (c) => `#${c.map((n) => Math.round(n).toString(16).padStart(2, '0')).join('')}`;
+const toRgb = (h) => [1, 3, 5].map((i) => parseInt(h.slice(i, i + 2), 16));
+function readableGreys(k) {
+  const text = toRgb(k.text);
+  const panel = toRgb(k.panel);
+  const out = {};
+  for (const [shade, want] of Object.entries(WANT)) {
+    let best = k.text;
+    for (let t = 0.05; t <= 0.95; t += 0.025) {
+      const c = text.map((n, i) => n + (panel[i] - n) * t);
+      if (contrast(c.map(Math.round).join(' '), panel.join(' ')) < want) break;
+      best = toHex(c);
+    }
+    out[shade] = best;
+  }
+  return out;
 }
 const clubActive = () => Boolean(live.config?.branding && !prefs.themeChosen);
 
