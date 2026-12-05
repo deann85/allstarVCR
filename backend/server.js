@@ -36,6 +36,8 @@ const { Backups, takeRestoreResult } = require('./src/backup');
 const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
+const { Scene } = require('./src/scene');
+const { Caster, addressFacing } = require('./src/cast');
 const { Nodes } = require('./src/nodes');
 const { NodeManager } = require('./src/node-manager');
 const { ReleaseCheck } = require('./src/release-check');
@@ -127,10 +129,25 @@ const prefs = () => appSettings.current(store.data.settings.app);
 const listeners = new ListenerPool({ ami, cfg, settings: prefs, statusOf: (n) => control.statusOf(n) });
 const releases = new ReleaseCheck(cfg);
 // Live streaming (Broadcastify, Icecast, YouTube, ...): taps the same per-node audio as live listening.
+// The Scene (weather + nets picture): the location comes from the map page's settings.
+let netmapRef = null; // set below, once the map exists
+const scene = new Scene({
+  store,
+  cfg,
+  station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
+  statusOf: (n) => control.statusOf(n),
+  nodes: () => nodes.numbers(),
+  location: () => {
+    const home = netmapRef?.snapshot().homes?.find((h) => h.lat != null);
+    return home ? { lat: home.lat, lon: home.lon } : null;
+  },
+  baseUrl: () => `${tlsOpts ? 'https' : 'http'}://127.0.0.1:${cfg.port}`,
+});
 const streamer = new Streamer({
   store,
   cfg,
   listeners,
+  scene,
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
   nodeStatus: (node) => control.statusOf(node),
   localNodes: () => nodes.numbers(),
@@ -154,6 +171,7 @@ const nodeManager = new NodeManager({
     if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
     // ffmpeg may have just been installed: look again, and start video streams that were waiting.
     if (nodeManager?.saved?.lastResult?.action === 'install-ffmpeg') streamer?.refreshTools().catch(() => {});
+    if (nodeManager?.saved?.lastResult?.action === 'install-scene-browser') scene.checkTools().then(() => streamer?.refreshTools()).catch(() => {});
     // A USB drive was mounted with "use it for recordings": now it is.
     const usbLast = nodeManager?.saved?.lastResult;
     if (usbLast?.action === 'usb-mount' && usbLast.ok && pendingUsbUse === usbLast.uuid) {
@@ -299,8 +317,19 @@ app.use(express.json({ limit: '2mb' }));
 
 app.get('/api/health', (req, res) => res.json({ ok: true, ami: ami.connected }));
 
+// The Scene page (Chrome on this computer, a TV, a Chromecast) has no login: the page and what it reads
+// need the secret scene key in the address instead. Its program files (/assets) hold nothing private.
+const sceneOpen = (req) => {
+  if (req.method !== 'GET' && req.method !== 'HEAD') return false;
+  const p = req.path;
+  if (p === '/scene' || p.startsWith('/assets/') || /^\/(favicon|apple-touch-icon|manifest)/.test(p)) return true;
+  // The video address has the key in its path (not after a ?) so that a player finds the segments next to the playlist.
+  const h = /^\/scene-hls\/([a-f0-9]{32})\//.exec(p);
+  if (h) return scene.tokenOk(h[1]);
+  return p === '/api/scene/data' && scene.tokenOk(req.query.k);
+};
 app.use((req, res, next) => {
-  if (!authEnabled) return next();
+  if (!authEnabled || sceneOpen(req)) return next();
   const left = cookieSecondsLeft(req);
   if (left > 0 && !remember.needsRenewal(left)) return next();
   if (basicOk(req)) {
@@ -470,6 +499,7 @@ const nodesChanged = () => {
 };
 // The network map: this station's nodes and what is linked to them, placed on the globe.
 const netmap = new NetMap({ cfg, nodedb, control, nodes, store });
+netmapRef = netmap;
 api.get('/map', wrap(() => netmap.snapshot()));
 api.put('/map/location', wrap((req) => {
   netmap.setLocation(req.body?.value);
@@ -764,6 +794,37 @@ api.post('/streams/install-ffmpeg', wrap(() => {
   return { ok: true, setup: nodeManager.info };
 }));
 api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTools() })));
+
+// --- the Scene: the weather + nets picture for YouTube and TVs
+api.get('/scene', wrap(async () => {
+  const t = await scene.checkTools();
+  return { settings: scene.settings, tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) }, key: scene.token };
+}));
+api.put('/scene', wrap((req) => scene.saveSettings(req.body || {})));
+api.post('/scene/key', wrap(() => ({ key: scene.newToken() })));
+api.post('/scene/install-browser', wrap(() => {
+  nodeManager.installSceneBrowser();
+  return { ok: true, setup: nodeManager.info };
+}));
+api.get('/scene/data', wrap(() => scene.data()));
+// Chromecast / TVs with Chromecast built in
+const caster = new Caster();
+api.get('/cast/devices', wrap(async () => ({ devices: await caster.devices(), playing: caster.list() })));
+api.post('/cast/play', wrap(async (req) => {
+  const { host, name, streamId } = req.body || {};
+  if (!/^\d{1,3}(\.\d{1,3}){3}$/.test(String(host))) throw new HttpError(400, 'Pick a TV from the list');
+  const d = streamer.defs.find((x) => x.id === streamId && x.kind === 'hls');
+  if (!d) throw new HttpError(404, 'Add a "TV / Chromecast" stream first');
+  if (!d.on) throw new HttpError(400, 'Turn the TV stream on first');
+  const me = addressFacing(host);
+  if (!me) throw new HttpError(500, 'This computer has no network address the TV could reach');
+  await caster.play(host, String(name || '').slice(0, 60), `http://${me}:${cfg.port}/scene-hls/${scene.token}/${d.id}/index.m3u8`);
+  return { playing: caster.list() };
+}));
+api.post('/cast/stop', wrap(async (req) => {
+  await caster.stop(String(req.body?.host || ''));
+  return { playing: caster.list() };
+}));
 
 api.get('/lookup/:node', wrap(async (req) => {
   const node = v.node(req.params.node);
@@ -1566,6 +1627,15 @@ api.get('/recordings/:id/audio', (req, res, next) => {
 app.use('/api', api);
 app.use('/api', (req, res) => res.status(404).json({ error: 'Not found' }));
 
+// The TV picture as HLS (see sceneOpen above for who may fetch it)
+app.get('/scene-hls/:k/:id/:file', (req, res) => {
+  const { id, file } = req.params;
+  if (!/^[a-f0-9]{12}$/.test(id) || !/^(index\.m3u8|seg\d+\.ts)$/.test(file)) return res.status(404).end();
+  res.set({ 'Cache-Control': 'no-store', 'Access-Control-Allow-Origin': '*' });
+  res.type(file.endsWith('.m3u8') ? 'application/vnd.apple.mpegurl' : 'video/mp2t');
+  res.sendFile(path.join(streamer.hlsDir, id, file), (e) => e && !res.headersSent && res.status(404).end());
+});
+
 // --- static frontend (built by Vite into ./public)
 if (fs.existsSync(path.join(cfg.staticDir, 'index.html'))) {
   app.use(express.static(cfg.staticDir, { index: false, maxAge: '1h' }));
@@ -1919,6 +1989,8 @@ for (const sig of ['SIGINT', 'SIGTERM']) {
     console.log(`[app] ${sig}, shutting down`);
     ami.stop?.();
     streamer.close();
+    scene.close();
+    caster.close();
     listeners.close();
     nodeManager.stop();
     netmap.stop();

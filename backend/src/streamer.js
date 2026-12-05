@@ -35,6 +35,8 @@ const PRESETS = {
   facebook: { kind: 'rtmp', label: 'Facebook Live', url: 'rtmps://live-api-s.facebook.com:443/rtmp' },
   twitch: { kind: 'rtmp', label: 'Twitch', url: 'rtmp://live.twitch.tv/app' },
   rtmp: { kind: 'rtmp', label: 'Other (RTMP)', url: '' },
+  // The weather + nets picture as an HLS stream any TV, Chromecast or player can open (no key needed).
+  tv: { kind: 'hls', label: 'TV / Chromecast (HLS)' },
 };
 const BITRATES = [16, 24, 32, 48, 64];
 const SAMPLE_RATES = [11025, 22050, 44100];
@@ -152,9 +154,10 @@ class Streamer extends EventEmitter {
    * station: () => ({ callsign, node }) for captions and stream names
    * nodeStatus: (node) => status of a local node (connections, keyed) for the "now talking" caption
    */
-  constructor({ store, cfg, listeners, station = () => ({}), nodeStatus = () => null, localNodes = () => [] }) {
+  constructor({ store, cfg, listeners, scene = null, station = () => ({}), nodeStatus = () => null, localNodes = () => [] }) {
     super();
-    Object.assign(this, { store, cfg, listeners, station, nodeStatus, localNodes });
+    Object.assign(this, { store, cfg, listeners, scene, station, nodeStatus, localNodes });
+    this.hlsDir = path.join(cfg.dataDir, 'scene-hls');
     this.dir = path.join(cfg.dataDir, 'streams');
     this.secretsFile = path.join(cfg.dataDir, 'stream-secrets.json');
     this.lameBin = cfg.lameBin || 'lame';
@@ -231,10 +234,13 @@ class Streamer extends EventEmitter {
         public: Boolean(body.public),
         description: clean(body.description, 200),
       });
+    } else if (p.kind === 'hls') {
+      d.video = 'scene';
+      d.caption = false;
     } else {
       const url = clean(body.url, 300) || p.url;
       if (!/^rtmps?:\/\/[A-Za-z0-9.-]+(:\d+)?(\/[^\s]*)?$/i.test(url)) throw bad('Server URL: starts with rtmp:// or rtmps://');
-      Object.assign(d, { url: url.replace(/\/+$/, ''), caption: body.caption !== false });
+      Object.assign(d, { url: url.replace(/\/+$/, ''), caption: body.caption !== false, video: body.video === 'scene' ? 'scene' : 'card' });
     }
     let secret = body.secret == null ? null : String(body.secret).trim();
     // A whole stream URL pasted as the key (rtmp://a.rtmp.youtube.com/live2/abcd-...): keep the key.
@@ -242,7 +248,7 @@ class Streamer extends EventEmitter {
     if (secret && p.kind === 'rtmp' && /\s/.test(secret)) throw bad('The stream key has a space in it: copy just the key');
     if (secret !== null && secret !== '' && /[\r\n\0]/.test(secret)) throw bad('The password or stream key has an invalid character');
     const have = prev ? Boolean(this._secrets()[prev.id]) : false;
-    if (!secret && !have) throw bad(p.kind === 'icecast' ? 'Enter the password' : 'Enter the stream key');
+    if (p.kind !== 'hls' && !secret && !have) throw bad(p.kind === 'icecast' ? 'Enter the password' : 'Enter the stream key');
     return { d, secret: secret || null };
   }
 
@@ -252,8 +258,9 @@ class Streamer extends EventEmitter {
     const { id, name, preset, kind, node, on, createdAt } = d;
     const out = { id, name, preset, kind, node, on, createdAt, label: PRESETS[preset]?.label || preset };
     if (kind === 'icecast') Object.assign(out, { host: d.host, port: d.port, mount: d.mount, tls: d.tls, user: d.user, bitrate: d.bitrate, sampleRate: d.sampleRate, public: d.public, description: d.description });
-    else Object.assign(out, { url: d.url, caption: d.caption });
-    out.hasSecret = Boolean(this._secrets()[id]);
+    else if (kind === 'hls') Object.assign(out, { video: 'scene' });
+    else Object.assign(out, { url: d.url, caption: d.caption, video: d.video || 'card' });
+    out.hasSecret = kind === 'hls' || Boolean(this._secrets()[id]);
     out.hasImage = fs.existsSync(this._imageFile(id));
     out.status = {
       state: r.state || (on ? 'starting' : 'off'),
@@ -363,7 +370,7 @@ class Streamer extends EventEmitter {
 
   async turnOn(id) {
     const d = this.find(id);
-    if (!this._secrets()[id]) throw bad('This stream has no password or stream key yet');
+    if (d.kind !== 'hls' && !this._secrets()[id]) throw bad('This stream has no password or stream key yet');
     d.on = true;
     this._changed();
     if (!this.run.has(id)) this._launch(d);
@@ -400,6 +407,8 @@ class Streamer extends EventEmitter {
     r.pump?.stop();
     r.pump = null;
     clearInterval(r.captionTimer);
+    if (r.sceneUser) this.scene?.release(r.sceneUser);
+    r.sceneUser = null;
     for (const k of ['sock', 'enc']) {
       try {
         if (k === 'enc') r.enc?.kill('SIGKILL');
@@ -431,7 +440,7 @@ class Streamer extends EventEmitter {
 
   async _attempt(d, r) {
     if (r.stopped) return;
-    const secret = this._secrets()[d.id];
+    const secret = d.kind === 'hls' ? 'hls' : this._secrets()[d.id];
     if (!secret) return this._status(d.id, { state: 'error', message: 'No password or stream key saved for this stream.' });
     try {
       if (d.kind === 'icecast') await this._startIcecast(d, r, secret);
@@ -530,7 +539,16 @@ class Streamer extends EventEmitter {
 
   async _startRtmp(d, r, key) {
     if (this.tools.ffmpeg === false) throw Object.assign(new Error('Video streaming needs ffmpeg, which is not installed yet.'), { needs: 'ffmpeg' });
-    this._status(d.id, { state: 'starting', message: `Connecting to ${d.url.replace(/^rtmps?:\/\//, '').split('/')[0]}`, needs: null });
+    const hls = d.kind === 'hls';
+    const sceneVideo = hls || d.video === 'scene';
+    const host = hls ? 'the TV playlist' : d.url.replace(/^rtmps?:\/\//, '').split('/')[0];
+    this._status(d.id, { state: 'starting', message: hls ? 'Starting the TV picture' : `Connecting to ${host}`, needs: null });
+    let display = null;
+    if (sceneVideo) {
+      if (!this.scene) throw Object.assign(new Error('The weather picture is not available.'), { needs: 'scene-browser' });
+      r.sceneUser = d.id;
+      display = await this.scene.acquire(d.id); // throws {needs} when Chrome/Xvfb are missing
+    }
     const image = fs.existsSync(this._imageFile(d.id)) ? this._imageFile(d.id) : this.defaultImage;
     const font = FONTS.find((f) => fs.existsSync(f));
     // 1280x720 at 10 frames/s, a keyframe every 2 s, constant 1500 kbit/s: what YouTube expects (with
@@ -541,7 +559,7 @@ class Streamer extends EventEmitter {
     const frame = 'scale=1280:720:force_original_aspect_ratio=decrease,pad=1280:720:(ow-iw)/2:(oh-ih)/2:color=0x09090b,format=yuv420p';
     const safePath = /^[A-Za-z0-9/._-]+$/.test(image);
     let vf = safePath ? '' : frame;
-    if (d.caption && font) {
+    if (d.caption && font && !sceneVideo) {
       this._writeCaption(d);
       r.captionTimer = setInterval(() => {
         try {
@@ -553,21 +571,35 @@ class Streamer extends EventEmitter {
       const esc = (p) => p.replace(/\\/g, '/').replace(/:/g, '\\:');
       vf += `${vf ? ',' : ''}drawbox=x=0:y=ih-64:w=iw:h=64:color=0x09090b@0.78:t=fill,drawtext=fontfile=${esc(font)}:textfile=${esc(this._captionFile(d))}:reload=1:fontcolor=0xfbbf24:fontsize=30:x=28:y=h-46`;
     }
-    const video = safePath
+    const { width, height } = this.scene?.size || { width: 1280, height: 720 };
+    const video = sceneVideo
+      ? ['-f', 'x11grab', '-framerate', '15', '-video_size', `${width}x${height}`, '-draw_mouse', '0', '-i', `${display}.0`]
+      : safePath
       ? ['-re', '-f', 'lavfi', '-i', `movie=${image},${frame},loop=loop=-1:size=1:start=0,fps=10`]
       : ['-re', '-loop', '1', '-framerate', '10', '-i', image];
-    const target = `${d.url}/${key}`;
+    const target = hls ? path.join(this.hlsDir, d.id, 'index.m3u8') : `${d.url}/${key}`;
+    if (hls) {
+      fs.rmSync(path.join(this.hlsDir, d.id), { recursive: true, force: true });
+      fs.mkdirSync(path.join(this.hlsDir, d.id), { recursive: true });
+    }
+    const videoEnc = sceneVideo
+      ? ['-c:v', 'libx264', '-preset', 'veryfast', '-tune', 'zerolatency', '-pix_fmt', 'yuv420p', '-r', '15', '-g', '30', '-keyint_min', '30',
+         ...(hls ? ['-b:v', '1800k', '-maxrate', '2200k', '-bufsize', '4000k'] : ['-b:v', '2500k', '-minrate', '2500k', '-maxrate', '2500k', '-bufsize', '5000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1'])]
+      : ['-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
+         '-b:v', '1500k', '-minrate', '1500k', '-maxrate', '1500k', '-bufsize', '3000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1'];
+    const outFmt = hls
+      ? ['-f', 'hls', '-hls_time', '2', '-hls_list_size', '6', '-hls_flags', 'delete_segments+omit_endlist+independent_segments', '-hls_segment_filename', path.join(this.hlsDir, d.id, 'seg%d.ts')]
+      : ['-f', 'flv'];
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
       '-thread_queue_size', '1024', '-f', 's16le', '-ar', String(SAMPLE_RATE), '-ac', '1', '-i', 'pipe:0',
       ...video,
       '-map', '1:v', '-map', '0:a',
       ...(vf ? ['-vf', vf] : []),
-      '-c:v', 'libx264', '-preset', 'ultrafast', '-tune', 'stillimage', '-r', '10', '-g', '20', '-keyint_min', '20',
-      '-b:v', '1500k', '-minrate', '1500k', '-maxrate', '1500k', '-bufsize', '3000k', '-x264-params', 'nal-hrd=cbr:force-cfr=1',
+      ...videoEnc,
       '-c:a', 'aac', '-b:a', '128k', '-ar', '44100', '-ac', '2',
       '-progress', 'pipe:1', '-stats_period', '5',
-      '-f', 'flv', target,
+      ...outFmt, target,
     ];
     const enc = spawn(this.ffmpegBin, args, { stdio: ['pipe', 'pipe', 'pipe'] });
     // Encoding speed (1.00x = real time). Below about 0.9x the node can't keep up and the site warns
@@ -581,11 +613,10 @@ class Streamer extends EventEmitter {
       if (last == null || r.enc !== enc) return;
       r.speed = last;
       if (r.state === 'live') {
-        const host = d.url.replace(/^rtmps?:\/\//, '').split('/')[0];
         const slow = last < 0.9;
         const message = slow
-          ? `Streaming to ${host}, but this node encodes the video at only ${last.toFixed(2)}x real time: viewers will see buffering`
-          : `Streaming to ${host}`;
+          ? `${hls ? 'Producing the TV picture' : `Streaming to ${host}`}, but this node encodes the video at only ${last.toFixed(2)}x real time: viewers will see buffering`
+          : hls ? 'TV picture is ready' : `Streaming to ${host}`;
         if (message !== r.message) this._status(d.id, { message });
       }
     });
@@ -596,13 +627,13 @@ class Streamer extends EventEmitter {
     enc.on('error', (e) => this._retry(d, r, `Could not run ffmpeg (${e.message}).`));
     enc.on('exit', (code) => {
       if (r.enc !== enc || r.stopped) return;
-      const why = errText.replace(new RegExp(key.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '<key>').trim().split('\n').pop() || `exit ${code}`;
+      const why = errText.replace(new RegExp((key || '\u0000').replace(/[.*+?^${}()|[\]\\]/g, '\\$&'), 'g'), '<key>').trim().split('\n').pop() || `exit ${code}`;
       // The server took the connection, then refused the stream (YouTube: "Input/output error").
       const refused = /input\/output error|401|403|unauthorized|forbidden|invalid.*key/i.test(why) && !/connection refused|timed out|resolve|network is unreachable/i.test(errText);
-      const msg = refused
+      const msg = hls ? `The TV picture stopped: ${why.slice(0, 160)}.` : refused
         ? `${PRESETS[d.preset]?.label || 'The server'} refused the stream (${why.slice(0, 80)}). Check the stream key${d.preset === 'youtube' ? ', and that live streaming is enabled on the channel: the first time, YouTube makes you wait up to 24 hours' : ''}.`
         : `The video stream stopped: ${why.slice(0, 160)}.`;
-      this._retry(d, r, msg, { auth: refused });
+      this._retry(d, r, msg, { auth: refused && !hls });
     });
     this._tap(d, r, (pcm) => {
       r.bytes += pcm.length;
@@ -613,7 +644,7 @@ class Streamer extends EventEmitter {
     await new Promise((res) => setTimeout(res, 6000));
     if (r.enc === enc && !r.stopped && enc.exitCode === null) {
       r.attempt = 0;
-      this._status(d.id, { state: 'live', message: `Streaming to ${d.url.replace(/^rtmps?:\/\//, '').split('/')[0]}` });
+      this._status(d.id, { state: 'live', message: hls ? 'TV picture is ready' : `Streaming to ${host}` });
     }
   }
 

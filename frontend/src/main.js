@@ -22,6 +22,11 @@ import { initTheme } from './lib/theme';
 
 initTheme();
 
+// The Scene (weather + nets picture for a stream or a TV) is a page of its own: no menu, no login, no socket.
+if (location.pathname === '/scene') {
+  import('./views/Scene.vue').then(({ default: Scene }) => createApp(Scene).mount('#app'));
+} else start();
+function start() {
 const router = createRouter({
   history: createWebHistory(),
   routes: [
@@ -67,3 +72,4 @@ fetch('/api/config')
   .then((c) => c && setTimeZone(c.timezone))
   .catch(() => {})
   .finally(() => createApp(App).use(router).mount('#app'));
+}

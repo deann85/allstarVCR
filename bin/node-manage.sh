@@ -15,6 +15,7 @@
 #    nodes register with AllStarLink, see bin/asl-regmode.sh. beta-join: "code": a beta tester's
 #    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only.
 #    install-ffmpeg: apt-get install ffmpeg, for video live streams.
+#    install-scene-browser: apt-get install xvfb and chromium, for the weather + nets picture.
 #    sa818: "radio": JSON {port, frequency, bw, squelch, ctcss | dcs, tail}: programs an SA818 radio
 #    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818. install-tts: installs ASL3's
 #    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support.
@@ -83,7 +84,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -454,6 +455,22 @@ if [[ "$action" == install-ffmpeg ]]; then
     exit 0
   fi
   fail "Could not install ffmpeg: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"
+fi
+
+# ---------------------------------------------------------------- browser for the weather picture
+# A virtual screen (Xvfb) and a browser that draws the picture for the stream. Only needed for that.
+if [[ "$action" == install-scene-browser ]]; then
+  have_chrome() { command -v google-chrome >/dev/null 2>&1 || command -v chromium >/dev/null 2>&1 || command -v chromium-browser >/dev/null 2>&1; }
+  if command -v Xvfb >/dev/null 2>&1 && have_chrome; then result true "Xvfb and a browser are already installed."; exit 0; fi
+  export DEBIAN_FRONTEND=noninteractive
+  if ! timeout 300 apt-get update -qq >/dev/null 2>&1; then log "apt-get update failed; trying the install anyway"; fi
+  pkgs=(xvfb fonts-dejavu-core)
+  have_chrome || pkgs+=(chromium)
+  if out=$(timeout 840 apt-get install -y -q --no-install-recommends "${pkgs[@]}" 2>&1) && command -v Xvfb >/dev/null 2>&1 && have_chrome; then
+    result true "The weather picture can now be streamed."
+    exit 0
+  fi
+  fail "Could not install the browser for the weather picture: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300). On Ubuntu, install Google Chrome from google.com/chrome."
 fi
 
 # ---------------------------------------------------------------- cron jobs -> scheduler

@@ -1,0 +1,301 @@
+'use strict';
+/**
+ * The "Scene": one picture for the YouTube stream and for a TV. The top half is the weather
+ * (forecast and temperature, now and then the radar) for the node's location; the bottom half is
+ * the time and the nets, scrolling, with the net that is on the air highlighted.
+ *
+ * The picture is an ordinary web page (frontend /scene). For a TV it is just opened in the TV's
+ * browser (or cast as HLS, see streamer.js). For YouTube a headless Chrome on a virtual screen
+ * (Xvfb) shows the page and ffmpeg grabs that screen. Chrome and Xvfb are only needed for that,
+ * and are started when a stream wants the picture and stopped when the last one stops.
+ *
+ * The page is not behind the dashboard login (Chrome, a TV and a Chromecast have none): it, and
+ * the data it reads, need the secret "scene key" that is part of its address.
+ */
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+const { spawn, execFile } = require('child_process');
+const { upcoming } = require('./occurrences');
+const { Weather } = require('./weather');
+
+const SIZE = { width: 1280, height: 720 };
+const CHROME_BINS = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
+
+const which = (bin) =>
+  new Promise((resolve) => execFile('which', [bin], { timeout: 5000 }, (e, out) => resolve(e ? null : String(out).trim() || null)));
+
+const DEFAULTS = {
+  weather: true,
+  radar: true,
+  radarEvery: 90, // seconds between radar showings
+  radarFor: 30, // seconds each showing lasts
+  netDays: 3, // how far ahead the scrolling list looks
+  scroll: 40, // pixels per second
+};
+const clampInt = (v, lo, hi, d) => {
+  const n = Math.round(Number(v));
+  return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
+};
+
+/** Checks what the browser sent for the Scene settings. */
+function sanitizeSettings(b = {}) {
+  return {
+    weather: b.weather !== false,
+    radar: b.radar !== false,
+    radarEvery: clampInt(b.radarEvery, 20, 900, DEFAULTS.radarEvery),
+    radarFor: clampInt(b.radarFor, 10, 300, DEFAULTS.radarFor),
+    netDays: clampInt(b.netDays, 1, 14, DEFAULTS.netDays),
+    scroll: clampInt(b.scroll, 10, 120, DEFAULTS.scroll),
+  };
+}
+
+class Scene {
+  /**
+   * location: () => { lat, lon } | null (the node's place); statusOf(node); baseUrl: () => where Chrome
+   * reaches this server (http://127.0.0.1:PORT)
+   */
+  constructor({ store, cfg, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
+    Object.assign(this, { store, cfg, station, location, statusOf, nodes, weather });
+    this.baseUrl = baseUrl || (() => `http://127.0.0.1:${cfg.port}`);
+    this.tokenFile = path.join(cfg.dataDir, 'scene-key');
+    this.users = new Set(); // ids of the streams that want the browser running
+    this.proc = { xvfb: null, chrome: null };
+    this.display = null;
+    this.tools = { chrome: null, xvfb: null };
+    this.error = '';
+    this._token = null;
+  }
+
+  // ------------------------------------------------------------ the secret in the address
+
+  get token() {
+    if (this._token) return this._token;
+    try {
+      this._token = fs.readFileSync(this.tokenFile, 'utf8').trim();
+    } catch {
+      /* first time */
+    }
+    if (!/^[a-f0-9]{32}$/.test(this._token || '')) this.newToken();
+    return this._token;
+  }
+  newToken() {
+    this._token = crypto.randomBytes(16).toString('hex');
+    fs.mkdirSync(path.dirname(this.tokenFile), { recursive: true });
+    fs.writeFileSync(this.tokenFile, this._token, { mode: 0o600 });
+    this.restartBrowser(); // the running Chrome has the old key in its address
+    return this._token;
+  }
+  tokenOk(t) {
+    const a = Buffer.from(String(t || ''));
+    const b = Buffer.from(this.token);
+    return a.length === b.length && crypto.timingSafeEqual(a, b);
+  }
+
+  get settings() {
+    return { ...DEFAULTS, ...(this.store.data.settings.scene || {}) };
+  }
+  saveSettings(body) {
+    this.store.data.settings.scene = sanitizeSettings({ ...this.settings, ...body });
+    this.store.save();
+    return this.settings;
+  }
+
+  // ------------------------------------------------------------ what the page shows
+
+  /** Everything the page needs in one answer (it asks every few seconds). */
+  async data(now = new Date()) {
+    const s = this.settings;
+    const tz = this.cfg.timezone;
+    const st = this.station() || {};
+    const occ = upcoming(this.store.data.schedules, this.store.data.nets, { tz, days: s.netDays, now }).filter((o) => o.public !== false && o.state !== 'past');
+
+    // On the air: the session that's running now, and who is talking on the nodes.
+    const live = occ.filter((o) => o.state === 'live');
+    const talking = [];
+    for (const n of this.nodes()) {
+      const ns = this.statusOf(String(n));
+      for (const c of ns?.connections || []) if (c.keyed) talking.push({ callsign: c.callsign || '', node: c.node });
+      if (ns?.rxKeyed && !talking.length) talking.push({ callsign: st.callsign || '', node: String(n), local: true });
+    }
+    const out = {
+      now: now.toISOString(),
+      tz,
+      callsign: st.callsign || '',
+      node: this.cfg.localNode,
+      settings: { radar: s.radar, radarEvery: s.radarEvery, radarFor: s.radarFor, scroll: s.scroll, weather: s.weather },
+      onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
+      talking: talking.slice(0, 2),
+      nets: occ.slice(0, 40).map((o) => ({
+        id: o.id,
+        label: o.net?.name || o.label,
+        category: o.net?.category || '',
+        hub: o.net?.hub || '',
+        netControl: o.net?.netControl || '',
+        startAt: o.startAt,
+        endAt: o.endAt,
+        state: o.state,
+      })),
+      weather: null,
+      radar: null,
+      where: null,
+    };
+    if (s.weather) {
+      const loc = this.location();
+      if (!loc) out.weatherError = 'Set the station location (Map page) to show the weather';
+      else {
+        out.where = { lat: loc.lat, lon: loc.lon };
+        try {
+          out.weather = await this.weather.conditions(loc.lat, loc.lon);
+        } catch (e) {
+          out.weatherError = 'Weather is not available right now';
+          console.warn(`[scene] weather: ${e.message}`);
+        }
+        if (s.radar) out.radar = await this.weather.radar().catch(() => null);
+      }
+    }
+    return out;
+  }
+
+  // ------------------------------------------------------------ the browser on a virtual screen
+
+  async checkTools() {
+    let chrome = null;
+    for (const b of CHROME_BINS) if ((chrome = await which(b))) break;
+    this.tools = { chrome, xvfb: await which('Xvfb') };
+    return this.tools;
+  }
+  get ready() {
+    return Boolean(this.tools.chrome && this.tools.xvfb);
+  }
+  get size() {
+    return SIZE;
+  }
+  get url() {
+    return `${this.baseUrl()}/scene?k=${this.token}&mode=stream`;
+  }
+
+  /** A stream asks for the picture. Returns the X display ffmpeg grabs once it is up. */
+  async acquire(id) {
+    if (!this.tools.chrome) await this.checkTools();
+    if (!this.ready) {
+      throw Object.assign(new Error('The weather picture needs Chrome (or Chromium) and Xvfb on this computer.'), { needs: 'scene-browser' });
+    }
+    this.users.add(id);
+    if (!this.display) await this._startScreen();
+    return this.display;
+  }
+  release(id) {
+    this.users.delete(id);
+    if (!this.users.size) this._stopScreen();
+  }
+
+  async _startScreen() {
+    if (this._starting) return this._starting;
+    this._starting = (async () => {
+      // A free X display number: Xvfb refuses one that's taken (a lock file in /tmp).
+      let n = 90;
+      while (fs.existsSync(`/tmp/.X${n}-lock`) && n < 140) {
+        // A lock left by an Xvfb that was killed: nobody owns it any more, so reuse the number.
+        let alive = true;
+        try {
+          process.kill(parseInt(fs.readFileSync(`/tmp/.X${n}-lock`, 'utf8'), 10), 0);
+        } catch (e) {
+          alive = e.code === 'EPERM';
+        }
+        if (!alive) {
+          fs.rmSync(`/tmp/.X${n}-lock`, { force: true });
+          fs.rmSync(`/tmp/.X11-unix/X${n}`, { force: true });
+          break;
+        }
+        n++;
+      }
+      const display = `:${n}`;
+      const x = spawn('Xvfb', [display, '-screen', '0', `${SIZE.width}x${SIZE.height}x24`, '-nolisten', 'tcp', '-ac'], { stdio: 'ignore' });
+      this.proc.xvfb = x;
+      x.on('exit', () => {
+        if (this.proc.xvfb === x) this._stopScreen();
+      });
+      // Wait for the socket
+      for (let i = 0; i < 50 && !fs.existsSync(`/tmp/.X11-unix/X${n}`); i++) await new Promise((r) => setTimeout(r, 100));
+      if (!fs.existsSync(`/tmp/.X11-unix/X${n}`)) {
+        this._stopScreen();
+        throw new Error('The virtual screen (Xvfb) did not start.');
+      }
+      this.display = display;
+      this._startChrome();
+    })();
+    try {
+      await this._starting;
+    } finally {
+      this._starting = null;
+    }
+  }
+
+  _startChrome() {
+    if (!this.display || this.proc.chrome) return;
+    const profile = path.join(this.cfg.dataDir, 'scene-chrome');
+    fs.mkdirSync(profile, { recursive: true });
+    const args = [
+      `--user-data-dir=${profile}`,
+      `--app=${this.url}`,
+      `--window-size=${SIZE.width},${SIZE.height}`,
+      '--window-position=0,0',
+      '--kiosk',
+      '--force-device-scale-factor=1',
+      '--no-first-run',
+      '--no-default-browser-check',
+      '--password-store=basic',
+      '--noerrdialogs',
+      '--disable-infobars',
+      '--disable-translate',
+      '--disable-session-crashed-bubble',
+      '--disable-background-timer-throttling',
+      '--disable-renderer-backgrounding',
+      '--disable-backgrounding-occluded-windows',
+      '--autoplay-policy=no-user-gesture-required',
+      '--hide-scrollbars',
+      '--mute-audio',
+      '--ignore-certificate-errors',
+    ];
+    if (typeof process.getuid === 'function' && process.getuid() === 0) args.push('--no-sandbox');
+    const c = spawn(this.tools.chrome, args, { stdio: 'ignore', env: { ...process.env, DISPLAY: this.display } });
+    this.proc.chrome = c;
+    c.on('exit', () => {
+      if (this.proc.chrome !== c) return;
+      this.proc.chrome = null;
+      // Chrome gone while a stream still wants it: start it again in a few seconds.
+      if (this.users.size && this.display) setTimeout(() => this._startChrome(), 3000);
+    });
+  }
+
+  restartBrowser() {
+    const c = this.proc.chrome;
+    if (!c) return;
+    try {
+      c.kill('SIGTERM'); // its exit handler starts it again with the new address
+    } catch {
+      /* gone */
+    }
+  }
+
+  _stopScreen() {
+    const { chrome, xvfb } = this.proc;
+    this.proc = { xvfb: null, chrome: null };
+    this.display = null;
+    for (const p of [chrome, xvfb]) {
+      try {
+        p?.kill('SIGTERM'); // Xvfb removes its lock and socket when asked politely
+      } catch {
+        /* gone */
+      }
+    }
+  }
+
+  close() {
+    this.users.clear();
+    this._stopScreen();
+  }
+}
+
+module.exports = { Scene, sanitizeSettings, DEFAULTS, SIZE };

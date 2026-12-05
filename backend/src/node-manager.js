@@ -161,6 +161,9 @@ class NodeManager {
   }
 
   /** Installs ffmpeg (needed for video streams: YouTube, Facebook, ...) with apt. */
+  installSceneBrowser() {
+    return this._request({ action: 'install-scene-browser' });
+  }
   installFfmpeg() {
     return this._request({ action: 'install-ffmpeg' });
   }
@@ -297,7 +300,7 @@ class NodeManager {
     // install WireGuard first, then waits up to ~1 minute for the server and the address check.
     // Leaving beta may install the current release; installing ffmpeg downloads ~50-100 MB of packages.
     const limit =
-      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' ? 900 : r.action === 'backup' || r.action === 'restore' ? 600 : 120) * 1000;
+      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' || r.action === 'install-scene-browser' ? 900 : r.action === 'backup' || r.action === 'restore' ? 600 : 120) * 1000;
     this.timer = setInterval(() => {
       let res = null;
       try {

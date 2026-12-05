@@ -43,7 +43,7 @@ const nodes = computed(() => live.config?.nodes || []);
 // Destinations tried on a real node so far; the rest are marked "untested" (in the picker and on
 // each saved stream). Add a destination here once it has been confirmed working.
 const TESTED = new Set(['youtube']);
-const PRESET_ORDER = ['broadcastify', 'youtube', 'facebook', 'twitch', 'icecast', 'rtmp'];
+const PRESET_ORDER = ['broadcastify', 'youtube', 'facebook', 'twitch', 'icecast', 'rtmp', 'tv'];
 const HELP = {
   broadcastify:
     'Needs an approved Broadcastify feed. On broadcastify.com open your feed (My Feeds) and its Technicals: copy the Server, Port, Mount and Password here. Broadcastify asks for 16 kbps mono, which is already set.',
@@ -52,11 +52,13 @@ const HELP = {
   facebook: 'In Facebook Live Producer pick "Streaming software" and copy the Stream key. The server URL is already filled in.',
   twitch: 'In the Twitch Creator Dashboard open Settings > Stream and copy the Primary Stream key.',
   icecast: 'Any Icecast 2 server: its host name, port, mount point and the source password.',
+  tv: 'The weather and nets picture, with the audio of your node, as a video stream that a TV, a Chromecast or a player on your network can open. No key needed. After saving, turn it on and use the links shown on the stream.',
   rtmp: 'Any service that takes an RTMP stream (Restream, Owncast, Kick, your own server): the server URL and the stream key.',
 };
 
 const presetOf = (p) => v.value?.presets?.[p] || {};
 const isVideo = (s) => s.kind === 'rtmp';
+const hasCardPicture = (s) => s.kind === 'rtmp' && s.video !== 'scene';
 const needFfmpeg = computed(() => v.value?.tools?.ffmpeg === false && (v.value?.streams || []).some(isVideo));
 const installing = computed(() => setup.value?.busy?.action === 'install-ffmpeg');
 const lastInstall = computed(() => (setup.value?.lastResult?.action === 'install-ffmpeg' ? setup.value.lastResult : null));
@@ -76,7 +78,7 @@ function liveFor(s) {
   const m = Math.floor((sec % 3600) / 60);
   return h ? `${h} h ${m} min` : m ? `${m} min` : `${sec} s`;
 }
-const target = (s) => (s.kind === 'icecast' ? `${s.host}:${s.port}${s.mount}` : s.url?.replace(/^rtmps?:\/\//, ''));
+const target = (s) => (s.kind === 'hls' ? 'Weather + nets picture for TVs' : s.kind === 'icecast' ? `${s.host}:${s.port}${s.mount}` : s.url?.replace(/^rtmps?:\/\//, ''));
 
 // ------------------------------------------------------------ add / edit
 
@@ -98,6 +100,7 @@ function startNew(preset) {
     description: '',
     url: p.url || '',
     caption: true,
+    video: 'card',
     secret: '',
     hasSecret: false,
     advanced: false,
@@ -139,6 +142,54 @@ async function installFfmpeg() {
   const r = await attempt(() => api.post('/streams/install-ffmpeg'), 'Installing ffmpeg: this can take a few minutes');
   if (r) setup.value = r.setup;
 }
+
+// ------------------------------------------------------------ the weather + nets picture
+const sc = ref(null); // { settings, tools, key }
+const loadScene = async () => {
+  sc.value = await api.get('/scene').catch(() => sc.value);
+};
+onMounted(loadScene);
+watch(() => setup.value?.lastResult, loadScene);
+const sceneUrl = computed(() => (sc.value ? `${location.origin}/scene?k=${sc.value.key}` : ''));
+const hlsUrl = (s) => (sc.value ? `${location.origin}/scene-hls/${sc.value.key}/${s.id}/index.m3u8` : '');
+
+// Cast to a Chromecast / TV with Chromecast built in
+const tvs = ref(null); // null: not looked yet
+const finding = ref(false);
+const casting = ref([]);
+async function findTvs() {
+  finding.value = true;
+  const r = await attempt(() => api.get('/cast/devices'));
+  finding.value = false;
+  if (r) {
+    tvs.value = r.devices;
+    casting.value = r.playing;
+  }
+}
+const castingTo = (t) => casting.value.some((c) => c.host === t.host);
+async function castTo(s, t) {
+  const r = await attempt(() => api.post('/cast/play', { host: t.host, name: t.name, streamId: s.id }), `Sent to ${t.name}`);
+  if (r) casting.value = r.playing;
+}
+async function stopCast(t) {
+  const r = await attempt(() => api.post('/cast/stop', { host: t.host }), 'Stopped');
+  if (r) casting.value = r.playing;
+}
+const sceneOpen = ref(true);
+async function saveScene() {
+  const r = await attempt(() => api.put('/scene', sc.value.settings), 'Saved');
+  if (r) sc.value.settings = r;
+}
+async function newKey() {
+  if (!confirm('Make a new key? The old picture address stops working: TVs and streams using it need the new one.')) return;
+  const r = await attempt(() => api.post('/scene/key'), 'New key made');
+  if (r) sc.value.key = r.key;
+}
+async function installBrowser() {
+  const r = await attempt(() => api.post('/scene/install-browser'), 'Installing the browser: this can take a few minutes');
+  if (r) setup.value = r.setup;
+}
+const copy = (t) => navigator.clipboard?.writeText(t).then(() => toast('Copied'), () => {});
 
 // Picture shown on video streams (instead of the default allstarVCR card)
 const fileInput = ref(null);
@@ -206,6 +257,42 @@ async function removePicture(s) {
       </div>
     </div>
 
+    <section v-if="sc" class="panel p-4">
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 class="font-semibold text-zinc-100">Weather picture</h2>
+          <p class="mt-1 max-w-3xl text-xs text-zinc-400">
+            Forecast and temperature for your station's place on the top half (and the radar now and then), the time and the nets
+            scrolling on the bottom half, with the net on the air highlighted. Pick it as the picture of a YouTube stream, or add a
+            "TV / Chromecast" stream. Your place comes from the Map page.
+          </p>
+        </div>
+        <button class="btn btn-ghost btn-xs" @click="sceneOpen = !sceneOpen">{{ sceneOpen ? 'Hide' : 'Settings' }}</button>
+      </div>
+      <div v-if="!sc.tools.chrome || !sc.tools.xvfb" class="mt-3 flex flex-wrap items-center gap-2 rounded-md border border-warn-700/60 bg-warn-950/30 p-3 text-xs text-warn-200">
+        <span class="flex-1">Streaming this picture needs {{ !sc.tools.chrome ? 'Chrome or Chromium' : '' }}{{ !sc.tools.chrome && !sc.tools.xvfb ? ' and ' : '' }}{{ !sc.tools.xvfb ? 'Xvfb' : '' }} on this computer. (Opening the page in a TV's browser needs nothing.)</span>
+        <button v-if="setup?.helperInstalled" class="btn btn-primary btn-xs" :disabled="!!setup?.busy" @click="installBrowser">{{ setup?.busy?.action === 'install-scene-browser' ? 'Installing…' : 'Install' }}</button>
+        <span v-else>On the node: <code class="font-mono">sudo apt install xvfb chromium</code></span>
+      </div>
+      <div v-if="sceneOpen" class="mt-3 space-y-3 text-sm">
+        <div class="flex flex-wrap items-center gap-2 text-xs">
+          <a :href="sceneUrl" target="_blank" class="btn btn-primary btn-xs">Preview</a>
+          <button class="btn btn-ghost btn-xs" @click="copy(sceneUrl)">Copy the TV address</button>
+          <button class="btn btn-ghost btn-xs" @click="newKey">New key</button>
+          <span class="text-zinc-500">Anyone with this address can see the picture (nothing else), so keep it to your network.</span>
+        </div>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.weather" type="checkbox" /> Show the weather</label>
+          <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.radar" type="checkbox" /> Show the radar now and then</label>
+          <label class="block"><span class="label">Show the radar every (s)</span><input v-model.number="sc.settings.radarEvery" type="number" min="20" max="900" class="input mt-1" /></label>
+          <label class="block"><span class="label">…for (s)</span><input v-model.number="sc.settings.radarFor" type="number" min="10" max="300" class="input mt-1" /></label>
+          <label class="block"><span class="label">Nets: look ahead (days)</span><input v-model.number="sc.settings.netDays" type="number" min="1" max="14" class="input mt-1" /></label>
+          <label class="block"><span class="label">Scroll speed (pixels/s)</span><input v-model.number="sc.settings.scroll" type="number" min="10" max="120" class="input mt-1" /></label>
+        </div>
+        <button class="btn btn-primary btn-xs" @click="saveScene">Save</button>
+      </div>
+    </section>
+
     <div v-if="!v" class="text-sm text-zinc-500">Loading…</div>
     <div v-else-if="!v.streams.length" class="panel p-8 text-center text-sm text-zinc-500">
       No streams yet. <button class="text-amber-400 hover:underline" @click="choosing = true">Add one</button> to put your node
@@ -243,9 +330,36 @@ async function removePicture(s) {
       <p v-if="s.on && s.status.message && s.status.state !== 'live'" class="mt-2 text-xs" :class="s.status.state === 'error' ? 'text-red-400' : 'text-warn-300'">
         {{ s.status.message }}
       </p>
+      <div v-if="s.status.needs === 'scene-browser'" class="mt-2 flex flex-wrap items-center gap-2 text-xs text-warn-200">
+        <span class="flex-1">The weather picture needs Chrome (or Chromium) and Xvfb on this computer.</span>
+        <button v-if="setup?.helperInstalled" class="btn btn-primary btn-xs" :disabled="!!setup?.busy" @click="installBrowser">{{ setup?.busy?.action === 'install-scene-browser' ? 'Installing…' : 'Install them' }}</button>
+        <span v-else>On the node: <code class="font-mono">sudo apt install xvfb chromium</code>, then <button class="text-warn-400 hover:underline" @click="recheck">check again</button></span>
+      </div>
+      <div v-if="s.kind === 'hls'" class="mt-3 space-y-1 rounded-md border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400">
+        <div>Video address (VLC, Chromecast apps, smart TVs): <code class="select-all break-all font-mono text-zinc-200">{{ hlsUrl(s) }}</code></div>
+        <div>
+          Page for a TV's web browser (the picture only, no sound; use the video address or cast for sound):
+          <a :href="sceneUrl" target="_blank" class="font-mono text-amber-400 hover:underline">{{ sceneUrl }}</a>
+        </div>
+        <div v-if="!s.on" class="text-zinc-500">Turn the stream on first: the video address only works while it is on.</div>
+        <div v-else class="border-t border-zinc-800 pt-2">
+          <div class="flex flex-wrap items-center gap-2">
+            <span class="text-zinc-300">Cast to a Chromecast or a TV with Chromecast built in:</span>
+            <button class="btn btn-primary btn-xs" :disabled="finding" @click="findTvs">{{ finding ? 'Looking…' : tvs ? 'Look again' : 'Find TVs' }}</button>
+          </div>
+          <div v-if="tvs && !tvs.length" class="mt-1 text-zinc-500">No TVs found. They must be on the same network as this computer.</div>
+          <ul v-if="tvs?.length" class="mt-2 space-y-1">
+            <li v-for="t in tvs" :key="t.host" class="flex items-center gap-2">
+              <span class="flex-1 text-zinc-200">{{ t.name }} <span class="text-zinc-500">{{ t.model }}</span></span>
+              <button v-if="!castingTo(t)" class="btn btn-ghost btn-xs" @click="castTo(s, t)">Show on this TV</button>
+              <button v-else class="btn btn-danger btn-xs" @click="stopCast(t)">Stop</button>
+            </li>
+          </ul>
+        </div>
+      </div>
       <div class="mt-3 flex flex-wrap items-center gap-2 border-t border-zinc-800 pt-3">
         <button class="btn btn-ghost btn-xs" @click="startEdit(s)">Edit</button>
-        <template v-if="isVideo(s)">
+        <template v-if="hasCardPicture(s)">
           <button class="btn btn-ghost btn-xs" @click="pickPicture(s)">{{ s.hasImage ? 'Change picture' : 'Use my own picture' }}</button>
           <button v-if="s.hasImage" class="btn btn-ghost btn-xs" @click="removePicture(s)">Default picture</button>
         </template>
@@ -277,7 +391,7 @@ async function removePicture(s) {
             <span v-if="TESTED.has(p)" class="badge ml-1 bg-emerald-500/15 text-emerald-400">tested</span>
             <span v-else class="badge ml-1 bg-warn-500/15 text-warn-300" title="Not tried on a real node yet">untested</span>
           </div>
-          <div class="text-xs text-zinc-500">{{ presetOf(p).kind === 'icecast' ? 'Audio stream' : 'Video stream (audio + picture)' }}</div>
+          <div class="text-xs text-zinc-500">{{ presetOf(p).kind === 'icecast' ? 'Audio stream' : presetOf(p).kind === 'hls' ? 'For a TV: weather + nets + audio' : 'Video stream (audio + picture)' }}</div>
         </button>
       </div>
     </Modal>
@@ -354,7 +468,7 @@ async function removePicture(s) {
           </div>
         </template>
 
-        <template v-else>
+        <template v-else-if="formKind === 'rtmp'">
           <label class="block">
             <span class="label">Stream key</span>
             <input
@@ -373,11 +487,20 @@ async function removePicture(s) {
           <label class="flex items-center gap-2 text-zinc-300">
             <input v-model="form.caption" type="checkbox" /> Show the station and who's talking under the picture
           </label>
+          <label class="block">
+            <span class="label">Picture</span>
+            <select v-model="form.video" class="input mt-1">
+              <option value="card">The allstarVCR card (light: works on any node)</option>
+              <option value="scene">Weather, radar and scrolling nets (needs a PC-class node)</option>
+            </select>
+          </label>
           <p class="text-xs text-zinc-500">
-            Viewers see the allstarVCR "Live audio" picture. After saving you can use your own (PNG or JPEG, 16:9 looks best).
+            <template v-if="form.video === 'scene'">Viewers see the forecast and radar on top, the time and the nets scrolling below. Set it up in "Weather picture" on this page.</template>
+            <template v-else>Viewers see the allstarVCR "Live audio" picture. After saving you can use your own (PNG or JPEG, 16:9 looks best).</template>
           </p>
         </template>
 
+        <p v-if="formKind === 'hls'" class="text-xs text-zinc-500">It needs Chrome (or Chromium) and Xvfb, like the weather picture on YouTube.</p>
         <div class="flex justify-end gap-2 pt-2">
           <button type="button" class="btn btn-ghost" @click="editing = null">Cancel</button>
           <button class="btn btn-primary">{{ form.isNew ? 'Add stream' : 'Save' }}</button>

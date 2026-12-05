@@ -14,7 +14,9 @@
     "test": "node --test test/*.test.js"
   },
   "dependencies": {
+    "castv2-client": "^1.2.0",
     "express": "^4.22.3",
+    "multicast-dns": "^7.2.5",
     "node-cron": "^4.6.0",
     "ws": "^8.23.0"
   }
