@@ -130,6 +130,49 @@ function soonOf(n) {
   if (m <= 0 || m > 180) return '';
   return m < 60 ? `in ${m} min` : `in ${Math.floor(m / 60)} h${m % 60 ? ` ${m % 60} min` : ''}`;
 }
+// ---- the time grid (channels down the side, time across, like the Net Guide)
+const GRID_H = 4; // hours shown
+const PX_H = 255; // pixels per hour
+const CHAN_W = 250;
+const gridStart = computed(() => Math.floor((nowMs.value - 30 * 60e3) / 1800e3) * 1800e3);
+const nowX = computed(() => ((nowMs.value - gridStart.value) / 3600e3) * PX_H);
+const ticks = computed(() =>
+  Array.from({ length: GRID_H * 2 + 1 }, (_, i) => {
+    const t = gridStart.value + i * 1800e3;
+    const parts = clockOf(t);
+    const m = parts.find((p) => p.type === 'minute')?.value;
+    return { x: i * (PX_H / 2), hour: m === '00', text: m === '00' ? parts.map((p) => p.value).join('') : `:${m}` };
+  })
+);
+const gridRows = computed(() => {
+  const end = gridStart.value + GRID_H * 3600e3;
+  const by = new Map();
+  for (const n of nets.value) {
+    const s = new Date(n.startAt).getTime();
+    const e = n.endAt ? new Date(n.endAt).getTime() : s + 3600e3;
+    if (e <= gridStart.value || s >= end) continue;
+    const key = n.node || n.label;
+    if (!by.has(key)) by.set(key, { key, node: n.node || '', name: n.hub || n.label, blocks: [] });
+    const left = (Math.max(s, gridStart.value) - gridStart.value) / 3600e3 * PX_H;
+    const right = (Math.min(e, end) - gridStart.value) / 3600e3 * PX_H;
+    by.get(key).blocks.push({
+      id: n.id,
+      label: n.label,
+      range: rangeOf(n),
+      color: CAT_COLOR[n.category] || CAT_COLOR.general,
+      left,
+      width: Math.max(40, right - left - 4),
+      live: n.state === 'live',
+      cutL: s < gridStart.value,
+      cutR: e > end,
+    });
+  }
+  // The channel with a net on the air comes first, so it is in view when the list starts; then by channel number.
+  const live = (g) => (g.blocks.some((b) => b.live) ? 0 : 1);
+  return [...by.values()].sort((a, b) => live(a) - live(b) || (Number(a.node) || 0) - (Number(b.node) || 0) || a.name.localeCompare(b.name));
+});
+const useGrid = computed(() => data.value?.settings?.layout !== 'cards' && gridRows.value.length > 0);
+
 // Day headings with the nets under them
 const rows = computed(() => {
   const out = [];
@@ -269,10 +312,29 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
             <template v-else>Nets &amp; schedule</template>
           </div>
         </div>
-        <div class="scroller">
+        <div v-if="useGrid" class="gridhead">
+          <div class="gh-chan">CHANNEL <small>{{ zone }}</small></div>
+          <div class="gh-time">
+            <span v-for="t in ticks" :key="t.x" class="tick" :class="{ hour: t.hour }" :style="{ left: t.x + 'px' }">{{ t.text }}</span>
+            <span class="nowtag" :style="{ left: nowX + 'px' }">NOW</span>
+          </div>
+        </div>
+        <div class="scroller" :class="{ grid: useGrid }">
+          <div v-if="useGrid" class="nowline" :style="{ left: CHAN_W + nowX + 'px' }"></div>
           <div ref="list" class="list">
             <div v-for="n in repeats" :key="n" class="copy">
-              <template v-for="r in rows" :key="`${n}${r.key}`">
+              <template v-if="useGrid">
+                <div v-for="g in gridRows" :key="`${n}${g.key}`" class="grow">
+                  <div class="gchan"><b>{{ g.node }}</b><span>{{ g.name }}</span></div>
+                  <div class="glane">
+                    <div v-for="b in g.blocks" :key="b.id" class="gblock" :class="{ live: b.live, cutL: b.cutL, cutR: b.cutR }" :style="{ left: b.left + 'px', width: b.width + 'px', '--c': b.color }">
+                      <div class="gname"><i v-if="b.live"></i>{{ b.label }}</div>
+                      <div class="grange">{{ b.range }}</div>
+                    </div>
+                  </div>
+                </div>
+              </template>
+              <template v-else v-for="r in rows" :key="`${n}${r.key}`">
                 <div v-if="r.day" class="dayhead"><span>{{ r.day }}</span><i></i></div>
                 <div v-else class="card" :class="{ live: r.live }" :style="{ '--c': r.color }">
                   <div class="time"><b>{{ r.range }}</b><small v-if="r.soon">{{ r.soon }}</small></div>
@@ -283,7 +345,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
                   <div v-if="r.live" class="tag">LIVE NOW</div>
                 </div>
               </template>
-              <div v-if="!rows.length" class="card" style="--c: var(--muted)"><div class="info"><div class="nm">No nets are scheduled in the next days.</div></div></div>
+              <div v-if="!useGrid && !rows.length" class="card" style="--c: var(--muted)"><div class="info"><div class="nm">No nets are scheduled in the next days.</div></div></div>
             </div>
           </div>
           <div class="shade top-shade"></div>
@@ -356,6 +418,28 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .chip { flex: none; font-size: 14px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; padding: 2px 10px; border-radius: 999px; color: var(--c); background: color-mix(in srgb, var(--c) 18%, transparent); border: 1px solid color-mix(in srgb, var(--c) 60%, transparent); }
 .card.live { border-color: var(--live); border-left-color: var(--live); background: linear-gradient(90deg, color-mix(in srgb, var(--live) 42%, var(--page)), color-mix(in srgb, var(--live) 14%, var(--page))); box-shadow: 0 0 18px color-mix(in srgb, var(--live) 55%, transparent); }
 .tag { background: var(--live); color: #fff; font-size: 18px; font-weight: 700; letter-spacing: 1px; padding: 7px 16px; border-radius: 999px; animation: pulse 1.6s infinite; }
+/* time grid */
+.gridhead { position: absolute; left: 0; right: 0; top: 88px; height: 32px; display: flex; background: var(--panel); border-bottom: 1px solid var(--line); font-size: 15px; z-index: 3; }
+.gh-chan { width: 250px; flex: none; padding: 0 16px; line-height: 32px; font-weight: 700; letter-spacing: 2px; color: var(--muted); display: flex; justify-content: space-between; }
+.gh-chan small { color: var(--accent); letter-spacing: 0; }
+.gh-time { position: relative; flex: 1; overflow: hidden; }
+.tick { position: absolute; top: 0; height: 32px; line-height: 32px; padding-left: 8px; border-left: 1px solid var(--line); color: var(--muted); white-space: nowrap; }
+.tick.hour { color: var(--text); font-weight: 700; border-left-color: color-mix(in srgb, var(--muted) 60%, transparent); }
+.nowtag { position: absolute; top: 5px; transform: translateX(-50%); background: var(--live); color: #fff; font-size: 12px; font-weight: 700; padding: 2px 8px; border-radius: 4px; letter-spacing: 1px; }
+.scroller.grid { top: 120px; }
+.nowline { position: absolute; top: 0; bottom: 0; width: 3px; margin-left: -1px; background: var(--live); box-shadow: 0 0 10px var(--live); z-index: 2; pointer-events: none; }
+.grow { display: flex; height: 62px; border-bottom: 1px solid var(--line); }
+.gchan { width: 250px; flex: none; padding: 0 16px; display: flex; flex-direction: column; justify-content: center; background: color-mix(in srgb, var(--panel) 80%, var(--page)); border-right: 1px solid var(--line); }
+.gchan b { font: 700 22px/1.1 ui-monospace, Menlo, Consolas, monospace; color: var(--accent); }
+.gchan span { font-size: 16px; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.glane { position: relative; flex: 1; background-image: repeating-linear-gradient(90deg, transparent 0, transparent 126px, var(--line) 127px, transparent 128px); }
+.gblock { position: absolute; top: 5px; height: 52px; box-sizing: border-box; padding: 4px 10px; border-radius: 10px; border: 2px solid color-mix(in srgb, var(--c) 65%, transparent); background: linear-gradient(180deg, color-mix(in srgb, var(--c) 38%, var(--page)), color-mix(in srgb, var(--c) 20%, var(--page))); overflow: hidden; box-shadow: 0 2px 6px rgba(0, 0, 0, 0.4); }
+.gblock.cutL { border-top-left-radius: 0; border-bottom-left-radius: 0; border-left-style: dashed; }
+.gblock.cutR { border-top-right-radius: 0; border-bottom-right-radius: 0; border-right-style: dashed; }
+.gblock.live { border-color: var(--live); background: linear-gradient(180deg, color-mix(in srgb, var(--live) 55%, var(--page)), color-mix(in srgb, var(--live) 30%, var(--page))); box-shadow: 0 0 14px color-mix(in srgb, var(--live) 60%, transparent); }
+.gname { font-size: 19px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.25; }
+.gname i { display: inline-block; width: 11px; height: 11px; border-radius: 50%; background: #fff; margin-right: 8px; animation: pulse 1.2s infinite; }
+.grange { font-size: 14px; color: color-mix(in srgb, var(--text) 80%, transparent); white-space: nowrap; }
 .shade { position: absolute; left: 0; right: 0; height: 26px; pointer-events: none; }
 .top-shade { top: 0; background: linear-gradient(var(--page), transparent); }
 .bottom-shade { bottom: 0; height: 40px; background: linear-gradient(transparent, var(--page)); }

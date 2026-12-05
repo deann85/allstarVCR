@@ -302,6 +302,7 @@ async function removePicture(s) {
           <label class="block"><span class="label">Show the radar every (s)</span><input v-model.number="sc.settings.radarEvery" type="number" min="20" max="900" class="input mt-1" /></label>
           <label class="block"><span class="label">…for (s)</span><input v-model.number="sc.settings.radarFor" type="number" min="10" max="300" class="input mt-1" /></label>
           <label class="block"><span class="label">Nets: look ahead (days)</span><input v-model.number="sc.settings.netDays" type="number" min="1" max="14" class="input mt-1" /></label>
+          <label class="block"><span class="label">Nets shown as</span><select v-model="sc.settings.layout" class="input mt-1"><option value="grid">Time grid (like the Net Guide)</option><option value="cards">Cards (a list)</option></select></label>
           <label class="block"><span class="label">Scroll speed (pixels/s)</span><input v-model.number="sc.settings.scroll" type="number" min="10" max="120" class="input mt-1" /></label>
         </div>
         <button class="btn btn-primary btn-xs" @click="saveScene">Save</button>

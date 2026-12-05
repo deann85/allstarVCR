@@ -32,6 +32,7 @@ const DEFAULTS = {
   radarFor: 30, // seconds each showing lasts
   netDays: 3, // how far ahead the scrolling list looks
   scroll: 40, // pixels per second
+  layout: 'grid', // 'grid' (time grid like the Net Guide) or 'cards' (a list)
 };
 const clampInt = (v, lo, hi, d) => {
   const n = Math.round(Number(v));
@@ -47,6 +48,7 @@ function sanitizeSettings(b = {}) {
     radarFor: clampInt(b.radarFor, 10, 300, DEFAULTS.radarFor),
     netDays: clampInt(b.netDays, 1, 14, DEFAULTS.netDays),
     scroll: clampInt(b.scroll, 10, 120, DEFAULTS.scroll),
+    layout: b.layout === 'cards' ? 'cards' : 'grid',
   };
 }
 
@@ -124,11 +126,12 @@ class Scene {
       callsign: st.callsign || '',
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
-      settings: { radar: s.radar, radarEvery: s.radarEvery, radarFor: s.radarFor, scroll: s.scroll, weather: s.weather },
+      settings: { radar: s.radar, radarEvery: s.radarEvery, radarFor: s.radarFor, scroll: s.scroll, weather: s.weather, layout: s.layout },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
-      nets: occ.slice(0, 40).map((o) => ({
+      nets: occ.slice(0, 80).map((o) => ({
         id: o.id,
+        node: o.node,
         label: o.net?.name || o.label,
         category: o.net?.category || '',
         hub: o.net?.hub || '',

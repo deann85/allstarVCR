@@ -65,6 +65,9 @@ test('scene: settings are clamped, key is stable, tokenOk', () => {
   assert.equal(s.radarFor, 300);
   assert.equal(s.scroll, DEFAULTS.scroll);
   assert.equal(s.netDays, 14);
+  assert.equal(s.layout, 'grid');
+  assert.equal(sanitizeSettings({ layout: 'cards' }).layout, 'cards');
+  assert.equal(sanitizeSettings({ layout: 'x' }).layout, 'grid');
   assert.equal(s.radar, false);
   const { scene, dir } = sceneFixture();
   const k = scene.token;
@@ -91,6 +94,8 @@ test('scene: data shows the net on the air and who is talking', async () => {
   assert.equal(d.onAir.label, 'Friday Social');
   assert.deepEqual(d.talking, [{ callsign: 'K1ABC', node: '555' }]);
   assert.equal(d.nets[0].state, 'live');
+  assert.equal(d.nets[0].node, '555', 'the channel (node) is sent for the time grid');
+  assert.equal(d.settings.layout, 'grid');
   assert.equal(d.nets.find((n) => n.label === 'Late DX').state, 'upcoming');
   assert.equal(d.weather, null);
   assert.match(d.weatherError, /location/i);
