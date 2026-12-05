@@ -17,6 +17,12 @@ body {
 @layer components {
   .panel {
     @apply rounded-xl border border-zinc-800 bg-zinc-900/60;
+    /* A club pack's picture, laid over the panel and covered by the panel colour so only a faint watermark
+       shows (--ov-cover is 1 minus the pack's strength). Unset = plain panel. */
+    background-image: linear-gradient(rgb(var(--c-zinc-900) / var(--ov-cover, 0)), rgb(var(--c-zinc-900) / var(--ov-cover, 0))), var(--ov-img, none);
+    background-size: cover;
+    background-position: center;
+    background-attachment: fixed; /* every panel is a window onto one picture */
   }
   .panel-title {
     @apply mb-3 flex items-center justify-between gap-2 text-[11px] font-semibold uppercase tracking-[0.2em] text-zinc-400;

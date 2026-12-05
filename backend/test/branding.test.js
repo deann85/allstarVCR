@@ -146,3 +146,39 @@ test('club code: fetched from the allstarVCR server, must be signed, bad codes a
   await assert.rejects(b.importCode('tarc', ok), /turned off/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+// ---- panel picture (overlay)
+test('a pack with a panel picture validates and keeps its strength', () => {
+  const png = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), Buffer.alloc(40)]);
+  const base = basePack();
+  base.overlay = { type: 'png', data: png.toString('base64'), strength: 18 };
+  const v = validate(base);
+  assert.equal(v.overlay.type, 'png');
+  assert.equal(v.overlay.strength, 18);
+  base.overlay.strength = 99;
+  assert.equal(validate(base).overlay.strength, 40, 'strength is capped');
+  base.overlay.data = Buffer.from('not a picture').toString('base64');
+  assert.throws(() => validate(base), /not a real PNG/);
+  base.overlay = { type: 'svg', data: png.toString('base64'), strength: 10 };
+  assert.throws(() => validate(base), /PNG, JPG or WebP/);
+  delete base.overlay;
+  assert.equal(validate(base).overlay, null);
+});
+
+test('a signed pack with a panel picture is stored, served as a path, and removed with the pack', () => {
+  const { b, dir } = fixture();
+  const none = b.import(bytes(sign(basePack(), priv)));
+  assert.equal(none.overlay, null);
+  assert.equal(b.overlayFile(), null);
+  const v = b.import(bytes(sign(basePack({ overlay: { type: 'png', data: PNG.toString('base64'), strength: 15 } }), priv)));
+  assert.match(v.overlay.url, /^\/branding\/overlay\?v=/);
+  assert.equal(v.overlay.strength, 15);
+  assert.ok(fs.existsSync(path.join(dir, 'branding', 'overlay.png')));
+  assert.equal(b.overlayFile().type, 'image/png');
+  // changing the picture after signing breaks the signature
+  const signed = sign(basePack({ overlay: { type: 'png', data: PNG.toString('base64'), strength: 15 } }), priv);
+  signed.overlay.strength = 40;
+  assert.throws(() => b.import(bytes(signed)), /changed after it was signed/);
+  b.remove();
+  assert.ok(!fs.existsSync(path.join(dir, 'branding')));
+});

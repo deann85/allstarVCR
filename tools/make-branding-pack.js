@@ -6,7 +6,7 @@
  *   node tools/make-branding-pack.js --club "Nashville ARC" --logo logo.png \
  *        --accent "#e11d48" --page "#0b1220" [--second "#38bdf8"] [--panel "#121b2e"] [--text "#f1f5f9"] \
  *        [--live "#ef4444"] [--light] [--short NARC] [--tagline "Serving Middle Tennessee"] \
- *        [--website https://narc.example] [--card card.png] [--issued-to "NARC treasurer"] \
+ *        [--website https://narc.example] [--card card.png] [--overlay picture.(png|jpg|webp)] [--overlay-strength 12] [--issued-to "NARC treasurer"] \
  *        [--key publisher-1] [--out narc.aslpack]
  *
  * Needs the private key made by tools/branding-keygen.js. Only --club, --logo, --accent and --page are
@@ -76,6 +76,9 @@ const pack = sign(
     colors,
     logo: { type: logoType, data: logoBuf.toString('base64') },
     card: args.card ? { data: fs.readFileSync(path.resolve(args.card)).toString('base64') } : null,
+    overlay: args.overlay
+      ? { type: ({ '.png': 'png', '.jpg': 'jpg', '.jpeg': 'jpg', '.webp': 'webp' })[path.extname(String(args.overlay)).toLowerCase()] || die('--overlay must be a PNG, JPG or WebP'), data: fs.readFileSync(path.resolve(args.overlay)).toString('base64'), strength: Number(args['overlay-strength'] ?? 12) }
+      : null,
     keyId,
   },
   fs.readFileSync(keyFile)

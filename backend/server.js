@@ -1672,6 +1672,14 @@ app.get('/branding/logo', (req, res) => {
   res.sendFile(l.file);
 });
 
+// The club picture shown faintly on dashboard panels (behind the dashboard login like the rest of the app).
+app.get('/branding/overlay', (req, res) => {
+  const o = branding.overlayFile();
+  if (!o || !fs.existsSync(o.file)) return res.status(404).end();
+  res.set({ 'Content-Type': o.type, 'Cache-Control': 'public, max-age=3600', 'X-Content-Type-Options': 'nosniff' });
+  res.sendFile(o.file);
+});
+
 // The TV picture as HLS (see sceneOpen above for who may fetch it)
 function serveHls(req, res) {
   const { k, id, file } = req.params;
