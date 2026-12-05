@@ -12,6 +12,7 @@ import Qso1Panel from '../components/Qso1Panel.vue';
 import RecDot from '../components/RecDot.vue';
 import PlayNetButton from '../components/PlayNetButton.vue';
 import { useRecordings } from '../lib/recordings';
+import { branding } from '../lib/branding';
 
 // Grid geometry
 const SLOT_W = 150; // px per 30 minutes
@@ -264,6 +265,16 @@ async function doImport(replace) {
 
 <template>
   <div class="space-y-4">
+    <!-- Club banner (branding pack) -->
+    <div v-if="branding" class="panel flex flex-wrap items-center gap-4 border-t-4 border-t-amber-500 p-4">
+      <img :src="branding.logo" :alt="branding.name" class="h-16 max-w-[10rem] object-contain" />
+      <div class="min-w-0 flex-1">
+        <div class="text-xl font-bold text-zinc-100">{{ branding.name }} <span class="font-normal text-amber-400">Net Guide</span></div>
+        <div v-if="branding.tagline" class="text-sm text-zinc-400">{{ branding.tagline }}</div>
+      </div>
+      <a v-if="branding.website" :href="branding.website" target="_blank" rel="noopener" class="text-sm text-amber-400 hover:underline">{{ branding.website.replace(/^https?:\/\//, '') }}</a>
+    </div>
+
     <!-- Toolbar -->
     <div class="flex flex-wrap items-center gap-3">
       <h1 class="mr-1 text-lg font-semibold text-zinc-100">Net Guide</h1>
