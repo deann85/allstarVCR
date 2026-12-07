@@ -39,6 +39,7 @@ const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
 const { Scene } = require('./src/scene');
 const { SceneMedia, limits: mediaLimits } = require('./src/scene-media');
+const { YouTube } = require('./src/youtube');
 const { TvStation, ARM } = require('./src/tv');
 const { Branding } = require('./src/branding');
 const { Caster, addressFacing } = require('./src/cast');
@@ -146,6 +147,8 @@ const probeLength = (file) =>
   );
 let tvStation = null;
 const sceneMedia = new SceneMedia({ store, dataDir: cfg.dataDir, probe: probeLength, onRemove: (id) => tvStation?.forgetMedia(id) });
+// Videos from YouTube links, downloaded into that library (yt-dlp).
+const youtube = new YouTube({ media: sceneMedia, dataDir: cfg.dataDir, ffmpegBin: cfg.ffmpegBin });
 // TV station: ads, programs, lower thirds, ticker, slates, the as-run log, the picture's size.
 tvStation = new TvStation({ store, dataDir: cfg.dataDir, media: sceneMedia, tz: () => cfg.timezone });
 const scene = new Scene({
@@ -854,6 +857,10 @@ api.get('/scene/data', wrap(() => scene.data()));
 // The operator's pictures and videos for the Scene's full-screen breaks.
 api.get('/scene/media', wrap(() => sceneMedia.list));
 api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name, { breaks: req.query.breaks !== '0' })));
+// A YouTube link: downloaded in the background; the dashboard watches the jobs.
+api.get('/scene/media/youtube', wrap(() => youtube.list()));
+api.post('/scene/media/youtube', wrap((req) => youtube.start({ url: req.body?.url, name: req.body?.name, breaks: req.body?.breaks !== false })));
+api.delete('/scene/media/youtube/:id', wrap((req) => youtube.cancel(req.params.id)));
 api.put('/scene/media/order', wrap((req) => sceneMedia.order(req.body?.ids)));
 api.put('/scene/media/:id', wrap((req) => sceneMedia.update(req.params.id, req.body || {})));
 api.delete('/scene/media/:id', wrap((req) => sceneMedia.remove(req.params.id)));

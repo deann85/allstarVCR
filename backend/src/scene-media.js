@@ -5,7 +5,8 @@
  * the list (names, order, on/off, how long) in the store as `sceneMedia`.
  *
  * Uploads are streamed to disk (a video can be large; a Pi has little memory) and the type is taken
- * from the file's first bytes, not from what the browser says.
+ * from the file's first bytes, not from what the browser says. Videos can also come from a YouTube
+ * link (youtube.js downloads them, then hands the file to adopt()).
  */
 const fs = require('fs');
 const path = require('path');
@@ -80,12 +81,9 @@ class SceneMedia {
 
   /** Streams the request body to disk, checks it, and adds it at the end of the list. */
   async add(req, name, { breaks = true } = {}) {
-    if (this.list.length >= MAX_ITEMS) throw new HttpError(400, `Up to ${MAX_ITEMS} pictures and videos`);
-    const used = this.list.reduce((t, x) => t + (x.size || 0), 0);
-    const room = Math.min(MAX_FILE, MAX_TOTAL - used);
+    const room = this.room();
     const all = sizeText(MAX_TOTAL);
     const one = sizeText(MAX_FILE);
-    if (room <= 0) throw new HttpError(400, `No room left (${all} in all): delete something first`);
     const declared = Number(req.headers['content-length']);
     if (declared > room) throw new HttpError(413, declared > MAX_FILE ? `That file is larger than ${one}` : `Not enough room left (${all} in all): delete something first`);
     fs.mkdirSync(this.dir, { recursive: true });
@@ -112,27 +110,74 @@ class SceneMedia {
         req.pipe(out);
       });
       const type = sniff(Buffer.concat(head).subarray(0, 16));
-      const it = {
-        id,
-        name: String(name || '').trim().slice(0, 60) || (type.startsWith('video') ? 'Video' : 'Picture'),
-        kind: type.startsWith('video') ? 'video' : 'image',
-        type,
-        size,
-        seconds: null, // pictures: the Scene's full-screen time; videos: once through
-        enabled: Boolean(breaks), // in the breaks' rotation (ads and programs pick from the library too)
-        sound: false, // a video's own sound goes out on the stream (the node's audio turned down under it)
-        duration: null, // a video's length in seconds, measured after the upload
-        createdAt: new Date().toISOString(),
-      };
-      fs.renameSync(tmp, this.fileOf(it));
-      this.list.push(it);
-      this.store.save();
-      if (it.kind === 'video') await this._measure(it);
-      return this.list.find((x) => x.id === it.id) || it;
+      return await this._keep(tmp, { id, type, size, name, breaks });
     } catch (e) {
       fs.rmSync(tmp, { force: true });
       throw e;
     }
+  }
+
+  /** Room for one more file: how many bytes it may have (throws when the library is full). */
+  room() {
+    if (this.list.length >= MAX_ITEMS) throw new HttpError(400, `Up to ${MAX_ITEMS} pictures and videos`);
+    const used = this.list.reduce((t, x) => t + (x.size || 0), 0);
+    const room = Math.min(MAX_FILE, MAX_TOTAL - used);
+    if (room <= 0) throw new HttpError(400, `No room left (${sizeText(MAX_TOTAL)} in all): delete something first`);
+    return room;
+  }
+
+  /**
+   * Takes in a file that is already on disk (a YouTube download, see youtube.js): checks its type and
+   * size like an upload, then moves it into the library. The file is gone afterwards either way.
+   * source: where it came from ({ type: 'youtube', id, url, title }), shown in the library.
+   */
+  async adopt(file, { name, breaks = true, source = null } = {}) {
+    try {
+      const room = this.room();
+      const size = fs.statSync(file).size;
+      if (size > room) throw new HttpError(413, size > MAX_FILE ? `That video is larger than ${sizeText(MAX_FILE)}` : `Not enough room left (${sizeText(MAX_TOTAL)} in all): delete something first`);
+      const head = Buffer.alloc(16);
+      const fd = fs.openSync(file, 'r');
+      try {
+        fs.readSync(fd, head, 0, 16, 0);
+      } finally {
+        fs.closeSync(fd);
+      }
+      const type = sniff(head);
+      fs.mkdirSync(this.dir, { recursive: true });
+      const id = crypto.randomUUID();
+      const tmp = path.join(this.dir, `.${id}.part`);
+      fs.renameSync(file, tmp); // same disk (DATA_DIR): instant
+      try {
+        return await this._keep(tmp, { id, type, size, name, breaks, source });
+      } catch (e) {
+        fs.rmSync(tmp, { force: true });
+        throw e;
+      }
+    } finally {
+      fs.rmSync(file, { force: true });
+    }
+  }
+
+  async _keep(tmp, { id, type, size, name, breaks, source = null }) {
+    const it = {
+      id,
+      name: String(name || '').trim().slice(0, 60) || (type.startsWith('video') ? 'Video' : 'Picture'),
+      kind: type.startsWith('video') ? 'video' : 'image',
+      type,
+      size,
+      seconds: null, // pictures: the Scene's full-screen time; videos: once through
+      enabled: Boolean(breaks), // in the breaks' rotation (ads and programs pick from the library too)
+      sound: false, // a video's own sound goes out on the stream (the node's audio turned down under it)
+      duration: null, // a video's length in seconds, measured after the upload
+      ...(source ? { source } : {}),
+      createdAt: new Date().toISOString(),
+    };
+    fs.renameSync(tmp, this.fileOf(it));
+    this.list.push(it);
+    this.store.save();
+    if (it.kind === 'video') await this._measure(it);
+    return this.list.find((x) => x.id === it.id) || it;
   }
 
   update(id, b = {}) {

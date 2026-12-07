@@ -1,9 +1,10 @@
 <script setup>
 /**
  * The operator's pictures and videos for the Scene's full-screen breaks (taking turns with the radar):
- * upload, name, order, on/off, how long. See backend/src/scene-media.js.
+ * upload (or download from a YouTube link), name, order, on/off, how long. See backend/src/scene-media.js
+ * and backend/src/youtube.js.
  */
-import { ref, computed, onMounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { api } from '../lib/api';
 import { attempt, toast } from '../lib/toast';
 
@@ -88,6 +89,50 @@ async function move(i, d) {
   items.value = list;
   await attempt(() => api.put('/scene/media/order', { ids: list.map((m) => m.id) }));
 }
+// ------------------------------------------------------------ from a YouTube link
+const ytUrl = ref('');
+const ytJobs = ref([]);
+const ytBusy = ref(false);
+let ytTimer = null;
+const ytActive = (j) => !['done', 'failed', 'cancelled'].includes(j.state);
+async function ytPoll() {
+  clearTimeout(ytTimer);
+  const before = new Set(ytJobs.value.filter((j) => j.state === 'done').map((j) => j.id));
+  ytJobs.value = (await api.get('/scene/media/youtube').catch(() => null)) || ytJobs.value;
+  const finished = ytJobs.value.filter((j) => j.state === 'done' && !before.has(j.id));
+  if (finished.length) {
+    finished.forEach((j) => toast(`${j.name} added from YouTube`));
+    load();
+  }
+  if (ytJobs.value.some(ytActive)) ytTimer = setTimeout(ytPoll, 1500);
+}
+onMounted(ytPoll);
+onUnmounted(() => clearTimeout(ytTimer));
+async function ytAdd() {
+  const url = ytUrl.value.trim();
+  if (!url) return;
+  ytBusy.value = true;
+  const r = await attempt(() => api.post('/scene/media/youtube', { url }));
+  ytBusy.value = false;
+  if (r) {
+    ytUrl.value = '';
+    ytPoll();
+  }
+}
+async function ytCancel(j) {
+  if (await attempt(() => api.del(`/scene/media/youtube/${j.id}`))) ytPoll();
+}
+const ytStatus = (j) =>
+  ({
+    queued: 'Waiting for the one before it',
+    preparing: j.step || 'Starting',
+    downloading: `${j.step || 'Downloading'} ${j.pct}%`,
+    saving: j.step || 'Adding it to the library',
+    done: 'Added to the library',
+    cancelled: 'Cancelled',
+    failed: j.error || 'Failed',
+  })[j.state] || j.state;
+
 const confirmDel = ref('');
 async function remove(m) {
   const uses = (await api.get(`/tv/media-uses/${m.id}`).catch(() => null))?.uses || [];
@@ -110,6 +155,26 @@ async function remove(m) {
       1280×720 looks best. A video plays once through unless you give it a time; then it loops for that long. Tick Sound to put a video's own
       sound on the stream (your node's audio is turned down under it, and back up when a station talks). These files are not in backups.
     </p>
+    <form class="flex flex-wrap items-center gap-2" @submit.prevent="ytAdd">
+      <input v-model="ytUrl" type="url" inputmode="url" class="input min-w-[16rem] flex-1 py-1 text-sm" placeholder="Paste a YouTube link: https://www.youtube.com/watch?v=… or https://youtu.be/…" />
+      <button class="btn btn-primary btn-xs" :disabled="ytBusy || !ytUrl.trim()">{{ ytBusy ? 'Adding…' : '+ Add from YouTube' }}</button>
+    </form>
+    <p class="text-xs text-zinc-500">
+      The video is downloaded to this node as an MP4 (up to {{ limits?.file > 1073741824 ? '1080p' : '720p' }}) and kept in the library, so it plays
+      smoothly with no YouTube ads. The first time, the downloader (yt-dlp) is fetched from GitHub. Only add videos you may rebroadcast (your
+      own, your club's, or with the owner's permission): YouTube and other sites can take down a stream that carries someone else's video.
+    </p>
+    <ul v-if="ytJobs.length" class="space-y-1">
+      <li v-for="j in ytJobs" :key="j.id" class="rounded-md border border-zinc-800 p-2 text-xs">
+        <div class="flex flex-wrap items-center gap-2">
+          <span class="badge" :class="j.state === 'failed' ? 'bg-red-500/20 text-red-200' : j.state === 'done' ? 'bg-emerald-500/20 text-emerald-200' : 'bg-zinc-700/50 text-zinc-300'">YouTube</span>
+          <span class="min-w-0 flex-1 truncate text-zinc-200" :title="j.url">{{ j.name || j.title || j.url }}</span>
+          <span :class="j.state === 'failed' ? 'text-red-300' : 'text-zinc-400'">{{ ytStatus(j) }}</span>
+          <button class="btn btn-ghost btn-xs text-zinc-500" @click="ytCancel(j)">{{ ytActive(j) ? 'Cancel' : '✕' }}</button>
+        </div>
+        <div v-if="j.state === 'downloading'" class="mt-1 h-1 overflow-hidden rounded bg-zinc-800"><div class="h-full bg-amber-500 transition-all" :style="{ width: j.pct + '%' }"></div></div>
+      </li>
+    </ul>
     <div v-if="upload" class="h-1.5 overflow-hidden rounded bg-zinc-800"><div class="h-full bg-amber-500 transition-all" :style="{ width: upload.pct + '%' }"></div></div>
     <div v-if="!items.length" class="rounded-md border border-dashed border-zinc-700 p-4 text-center text-xs text-zinc-500">None yet: the breaks show only the radar.</div>
     <ul v-else class="divide-y divide-zinc-800 rounded-md border border-zinc-800">
@@ -120,7 +185,7 @@ async function remove(m) {
         </div>
         <div class="min-w-[10rem] flex-1">
           <input :value="m.name" class="input py-1 text-sm" maxlength="60" @change="save(m, { name: $event.target.value })" />
-          <div class="mt-0.5 text-xs text-zinc-500">{{ m.kind === 'video' ? 'Video' : 'Picture' }}<template v-if="m.duration"> · {{ mmss(m.duration) }}</template> · {{ sizeOf(m.size) }}</div>
+          <div class="mt-0.5 text-xs text-zinc-500">{{ m.kind === 'video' ? 'Video' : 'Picture' }}<template v-if="m.duration"> · {{ mmss(m.duration) }}</template> · {{ sizeOf(m.size) }}<template v-if="m.source?.type === 'youtube'"> · from <a :href="m.source.url" target="_blank" rel="noopener noreferrer" class="text-amber-400 hover:underline" :title="m.source.title">YouTube</a></template></div>
         </div>
         <label class="block text-xs">
           <span class="text-zinc-400">{{ m.kind === 'video' ? 'Loop for (s)' : 'Show for (s)' }}</span>
