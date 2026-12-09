@@ -35,6 +35,18 @@ wipe_disk() {
   d=$1; n=$(basename "$d")
   [ -b "$d" ] && [ "$d" != "$mdisk" ] || return 0
   logger -t allstarvcr "clearing old partitions, LVM, RAID and ZFS labels on $d"
+  # The installer may already be using parts of the old disk: its firmware search mounts old
+  # partitions on /media (an old EFI or root partition, say) and old swap can be on. Zeroing a
+  # partition that is still mounted leaves the kernel holding the old file system, so partitioning
+  # fails ("efi file system creation ... failed") or the install hangs later. Let go of all of it first.
+  for m in $(awk -v d="$d" '$1 == d || $1 ~ ("^" d "p?[0-9]+$") { print $2 }' /proc/mounts | sort -r); do
+    umount "$m" 2>/dev/null || umount -l "$m" 2>/dev/null || true
+    logger -t allstarvcr "unmounted $m (on $d)"
+  done
+  for s in $(awk -v d="$d" '$1 == d || $1 ~ ("^" d "p?[0-9]+$") { print $1 }' /proc/swaps); do
+    swapoff "$s" 2>/dev/null || true
+    logger -t allstarvcr "swap off on $s"
+  done
   if command -v vgchange >/dev/null; then vgchange -an >/dev/null 2>&1 || true
   elif command -v lvm >/dev/null; then lvm vgchange -an >/dev/null 2>&1 || true; fi
   command -v mdadm >/dev/null && { mdadm --stop --scan >/dev/null 2>&1 || true; }
