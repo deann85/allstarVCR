@@ -5,6 +5,7 @@ import ConnectedNodes from '../components/ConnectedNodes.vue';
 import FavoritesGrid from '../components/FavoritesGrid.vue';
 import RecorderCard from '../components/RecorderCard.vue';
 import RecordingNodes from '../components/RecordingNodes.vue';
+import WeatherCard from '../components/WeatherCard.vue';
 </script>
 
 <template>
@@ -16,8 +17,9 @@ import RecordingNodes from '../components/RecordingNodes.vue';
         <QuickConnect />
         <ConnectedNodes />
       </div>
-      <div>
+      <div class="space-y-4">
         <RecorderCard />
+        <WeatherCard />
       </div>
     </div>
     <FavoritesGrid />

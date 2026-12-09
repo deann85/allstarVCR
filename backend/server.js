@@ -863,6 +863,11 @@ api.post('/scene/install-browser', wrap(() => {
 api.get('/scene/data', wrap(() => scene.data()));
 // The weather station: settings, the console's upload address, the last reading.
 api.get('/wx-station', wrap(() => wxStations.view()));
+// The Dashboard's weather card (the same weather as the picture).
+api.get('/weather', wrap(async () => {
+  const w = await scene.currentWeather();
+  return { weather: w.weather, error: w.error };
+}));
 api.put('/wx-station', wrap((req) => wxStations.save(req.body || {})));
 api.post('/wx-station/key', wrap(() => wxStations.newKey()));
 // The operator's pictures and videos for the Scene's full-screen breaks.

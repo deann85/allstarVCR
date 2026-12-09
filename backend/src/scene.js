@@ -190,24 +190,35 @@ class Scene {
       where: null,
     };
     if (s.weather) {
-      const loc = this.location();
-      const mine = this.wxStation?.current() || null; // the operator's own weather station, when it reports
-      if (!loc && !mine) out.weatherError = 'Set the station location (Map page) to show the weather';
-      else {
-        if (loc) {
-          out.where = { lat: loc.lat, lon: loc.lon };
-          try {
-            out.weather = await this.weather.conditions(loc.lat, loc.lon);
-          } catch (e) {
-            if (!mine) out.weatherError = 'Weather is not available right now';
-            console.warn(`[scene] weather: ${e.message}`);
-          }
-          if (s.radar) out.radar = await this.weather.radar().catch(() => null);
-        }
-        if (mine) out.weather = withStation(out.weather, mine);
-      }
+      const w = await this.currentWeather();
+      Object.assign(out, { weather: w.weather, where: w.where });
+      if (w.error) out.weatherError = w.error;
+      if (s.radar && w.where) out.radar = await this.weather.radar().catch(() => null);
     }
     return out;
+  }
+
+  /**
+   * The weather now, for the picture and the dashboard's card: the NWS for the station's place (Map
+   * page), with the operator's own weather station as the current conditions when it reports.
+   * @returns {{ weather, where, error }}
+   */
+  async currentWeather() {
+    const loc = this.location();
+    const mine = this.wxStation?.current() || null;
+    if (!loc && !mine) return { weather: null, where: null, error: 'Set the station location (Map page) to show the weather' };
+    let weather = null;
+    let error = '';
+    if (loc) {
+      try {
+        weather = await this.weather.conditions(loc.lat, loc.lon);
+      } catch (e) {
+        if (!mine) error = 'Weather is not available right now';
+        console.warn(`[scene] weather: ${e.message}`);
+      }
+    }
+    if (mine) weather = withStation(weather, mine);
+    return { weather, where: loc ? { lat: loc.lat, lon: loc.lon } : null, error };
   }
 
   // ------------------------------------------------------------ the browser on a virtual screen

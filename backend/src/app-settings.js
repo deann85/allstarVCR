@@ -51,6 +51,10 @@ const RECOMMENDED = {
     // allow the microphone. Each device warns once about the certificate. Off: plain http.
     https: false,
   },
+  weather: {
+    // The weather card on the Dashboard (the station's own weather station, or the NWS).
+    card: true,
+  },
   announce: {
     // A scheduled announcement plays once the channel (receiver, transmitter and every link) has
     // been quiet this long, so it never cuts into a conversation...

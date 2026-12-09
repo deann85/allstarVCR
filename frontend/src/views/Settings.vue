@@ -91,6 +91,13 @@ const SECTIONS = [
     ],
   },
   {
+    key: 'weather',
+    title: 'Weather',
+    fields: [
+      { key: 'card', label: 'Weather card on the Dashboard', help: 'Current conditions (your own weather station when one is set up in Streaming → Weather picture, otherwise the National Weather Service), alerts and the next forecast. Needs the station location on the Map page, or a weather station.', type: 'toggle' },
+    ],
+  },
+  {
     key: 'dashboard',
     title: 'Secure address (https)',
     fields: [
