@@ -5,6 +5,7 @@ const tabs = [
   { to: '/settings/announcements', label: 'Announcements' },
   { to: '/settings/streaming', label: 'Streaming', beta: true },
   { to: '/settings/tv', label: 'TV Station', beta: true },
+  { to: '/settings/weather', label: 'Weather', beta: true },
   { to: '/settings/radio', label: 'Radio' },
   { to: '/settings/backup', label: 'Backup' },
 ];

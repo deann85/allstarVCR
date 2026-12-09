@@ -51,7 +51,7 @@ const source = computed(() => (now.value?.own ? now.value.station : now.value?.s
         </div>
       </div>
       <div v-if="now" class="mt-2 grid grid-cols-2 gap-x-3 gap-y-1 text-xs text-zinc-400">
-        <span v-if="now.windMph != null">Wind {{ now.windDir }} {{ now.windMph }} mph<template v-if="now.gustMph"> · gusts {{ now.gustMph }}</template></span>
+        <span v-if="now.windMph != null" class="col-span-2">Wind {{ now.windDir }} {{ now.windMph }} mph<template v-if="now.gustMph"> · gusts {{ now.gustMph }}</template></span>
         <span v-if="now.humidity != null">Humidity {{ now.humidity }}%</span>
         <span v-if="now.rainTodayIn != null">Rain today {{ now.rainTodayIn.toFixed(2) }}″</span>
         <span v-if="now.pressureInHg != null">{{ now.pressureInHg.toFixed(2) }} inHg</span>

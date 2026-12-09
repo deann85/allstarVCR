@@ -14,6 +14,7 @@ import TvStation from './views/TvStation.vue';
 import Radio from './views/Radio.vue';
 import Backup from './views/Backup.vue';
 import Announcements from './views/Announcements.vue';
+import Weather from './views/Weather.vue';
 import SettingsLayout from './views/SettingsLayout.vue';
 import { watch } from 'vue';
 import { connectLive, live } from './lib/live';
@@ -48,6 +49,7 @@ const router = createRouter({
         { path: 'announcements', component: Announcements, meta: { title: 'Announcements' } },
         { path: 'streaming', component: Streaming, meta: { title: 'Streaming' } },
         { path: 'tv', component: TvStation, meta: { title: 'TV Station' } },
+        { path: 'weather', component: Weather, meta: { title: 'Weather' } },
         { path: 'radio', component: Radio, meta: { title: 'Radio' } },
         { path: 'backup', component: Backup, meta: { title: 'Backup' } },
       ],

@@ -1,6 +1,6 @@
 <script setup>
 /**
- * Weather station settings (Streaming → Weather picture): a station's console uploading to this
+ * Weather station settings (Settings → Weather): a station's console uploading to this
  * node, or an APRS weather station by callsign. Its readings replace the NWS "current conditions"
  * on the picture (backend/src/wx-station.js).
  */
