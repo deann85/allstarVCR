@@ -7,6 +7,7 @@ import { ref, onMounted } from 'vue';
 import { api } from '../lib/api';
 import { attempt } from '../lib/toast';
 import WeatherStation from '../components/WeatherStation.vue';
+import AprsPresence from '../components/AprsPresence.vue';
 
 const card = ref(null);
 onMounted(async () => {
@@ -37,5 +38,6 @@ async function saveCard(on) {
       </label>
     </section>
     <WeatherStation />
+    <AprsPresence />
   </div>
 </template>

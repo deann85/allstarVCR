@@ -45,6 +45,41 @@ const ago = computed(() => {
   return m < 1 ? 'just now' : m < 60 ? `${m} min ago` : `${Math.round(m / 60)} h ago`;
 });
 const saved = computed(() => st.value && form.value.type === st.value.type);
+
+// Finding APRS weather stations near the station's place (the node listens on APRS-IS for 15 minutes).
+const scan = ref(null);
+let scanTimer = null;
+async function loadScan() {
+  scan.value = await api.get('/wx-station/scan').catch(() => scan.value);
+  if (!scan.value?.running) {
+    clearInterval(scanTimer);
+    scanTimer = null;
+  }
+}
+async function startScan() {
+  const r = await attempt(() => api.post('/wx-station/scan'));
+  if (!r) return;
+  scan.value = r;
+  clearInterval(scanTimer);
+  scanTimer = setInterval(loadScan, 5000);
+}
+async function stopScan() {
+  scan.value = await api.del('/wx-station/scan').catch(() => scan.value);
+  clearInterval(scanTimer);
+  scanTimer = null;
+}
+async function pick(s) {
+  form.value = { ...form.value, type: 'aprs', aprsCall: s.call, name: form.value.name || s.call };
+  await save();
+  if (scan.value?.running) stopScan();
+}
+onMounted(loadScan);
+onUnmounted(() => clearInterval(scanTimer));
+const minutesLeft = computed(() => (scan.value?.running ? Math.max(0, Math.ceil((Date.parse(scan.value.endsAt) - Date.now()) / 60000)) : 0));
+const heard = (at) => {
+  const m = Math.round((Date.now() - Date.parse(at)) / 60000);
+  return m < 1 ? 'just now' : `${m} min ago`;
+};
 </script>
 
 <template>
@@ -100,10 +135,39 @@ const saved = computed(() => st.value && form.value.type === st.value.type);
         <template v-if="!st.addresses?.length"> This node's local address wasn't found: use the address you reach the dashboard at, as a number (not a .local name).</template>
       </p>
     </div>
-    <p v-if="saved && st.type === 'aprs'" class="text-zinc-500">
-      Weather stations send every 5 to 15 minutes, so the first reading can take that long. Find stations near you on aprs.fi (the
-      ones with a blue weather icon).
-    </p>
+    <p v-if="saved && st.type === 'aprs'" class="text-zinc-500">Weather stations send every 5 to 15 minutes, so the first reading can take that long.</p>
+
+    <div v-if="form.type === 'aprs'" class="space-y-2 rounded-md border border-zinc-800 p-3 text-zinc-300">
+      <div class="flex flex-wrap items-center gap-2">
+        <button v-if="!scan?.running" class="btn btn-ghost btn-xs" @click="startScan">Find stations near me</button>
+        <button v-else class="btn btn-ghost btn-xs" @click="stopScan">Stop looking</button>
+        <span class="text-zinc-500">
+          <template v-if="scan?.running">{{ scan.status }} · {{ minutesLeft }} min left. Stations appear as they report (every 5 to 15 minutes).</template>
+          <template v-else-if="scan?.status">{{ scan.status }}.</template>
+          <template v-else>Listens on APRS for weather stations within about 50 miles of your place (Map page) for 15 minutes.</template>
+        </span>
+      </div>
+      <table v-if="scan?.stations?.length" class="w-full text-left">
+        <thead class="text-zinc-500">
+          <tr><th class="py-1 font-normal">Station</th><th class="font-normal">Distance</th><th class="font-normal">Now</th><th class="font-normal">Heard</th><th></th></tr>
+        </thead>
+        <tbody>
+          <tr v-for="s in scan.stations" :key="s.call" class="border-t border-zinc-800">
+            <td class="py-1 font-mono">
+              <a :href="`https://aprs.fi/info/a/${encodeURIComponent(s.call)}`" target="_blank" rel="noopener" class="text-amber-400 hover:underline" title="This station on aprs.fi">{{ s.call }}</a>
+            </td>
+            <td>{{ s.miles }} mi {{ s.dir }}</td>
+            <td><template v-if="s.tempF != null">{{ s.tempF }}°F</template><template v-if="s.humidity != null"> · {{ s.humidity }}%</template><template v-if="s.windMph != null"> · {{ s.windMph }} mph</template></td>
+            <td class="text-zinc-500">{{ heard(s.heardAt) }}</td>
+            <td class="text-right">
+              <span v-if="st.type === 'aprs' && st.aprsCall === s.call" class="text-emerald-400">In use</span>
+              <button v-else class="btn btn-primary btn-xs" @click="pick(s)">Use this one</button>
+            </td>
+          </tr>
+        </tbody>
+      </table>
+      <p class="text-[11px] text-zinc-600">Station details: <a href="https://aprs.fi" target="_blank" rel="noopener" class="hover:underline">aprs.fi</a></p>
+    </div>
 
     <div v-if="saved && st.type !== 'none'" class="rounded-md border border-zinc-800 p-3">
       <div class="text-zinc-400">
@@ -111,7 +175,7 @@ const saved = computed(() => st.value && form.value.type === st.value.type);
           Last reading {{ ago }}<template v-if="!st.fresh"> (too old: the picture shows the NWS conditions until a new one comes)</template>:
         </template>
         <template v-else>No reading yet.</template>
-        <span v-if="st.status" class="text-zinc-500"> {{ st.status }}</span>
+        <span v-if="st.status" class="text-zinc-500">{{ " " + st.status }}</span>
       </div>
       <div v-if="st.last" class="mt-1 flex flex-wrap gap-x-4 gap-y-1 text-sm text-zinc-200">
         <span v-if="st.last.tempF != null">{{ st.last.tempF }}°F</span>

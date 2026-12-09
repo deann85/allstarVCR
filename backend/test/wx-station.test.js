@@ -138,3 +138,117 @@ test('the picture: the station is "now" (NWS sky text kept); alone without NWS w
   const alone = withStation(null, mine);
   assert.deepStrictEqual([alone.place, alone.now.tempF, alone.forecast, alone.now.text], ['Club station', 55, [], '']);
 });
+
+const { parsePosition, aprsPasscode, aprsWxPacket, aprsNodePacket, distance } = require('../src/wx-station');
+
+test('positions: plain, timestamped, compressed; distance and bearing', () => {
+  assert.deepStrictEqual(parsePosition('!3609.76N/08646.90W_220/004'), { lat: 36 + 9.76 / 60, lon: -(86 + 46.9 / 60) });
+  const c = parsePosition('!/5L!!<*e7_7P[');
+  assert.ok(Math.abs(c.lat - 49.5) < 1e-6 && Math.abs(c.lon + 72.75) < 1e-4);
+  assert.equal(parsePosition('_10090556c220s004t077'), null);
+  const d = distance({ lat: 36.16, lon: -86.78 }, { lat: 36.5, lon: -86.5 });
+  assert.equal(Math.round(d.miles), 28);
+  assert.equal(d.dir, 'NNE');
+});
+
+test('APRS-IS passcode, weather and AllStar node packets', () => {
+  assert.equal(aprsPasscode('N0CALL'), 13023);
+  assert.equal(aprsPasscode('n0call-13'), 13023);
+  const pos = { lat: 36.1627, lon: -86.7816 };
+  const wx = aprsWxPacket('N0CALL-13', pos, { windDeg: 310, windMph: 7.6, gustMph: 12.3, tempF: 48.2, humidity: 71, pressureInHg: 30.05, rainTodayIn: 0.04, rainHourIn: 0 });
+  assert.equal(wx, 'N0CALL-13>APZAVC,TCPIP*:!3609.76N/08646.90W_310/008g012t048r000P004h71b10176allstarVCR');
+  const back = parseAprsWx(wx.slice(wx.indexOf(':') + 1));
+  assert.deepStrictEqual([back.tempF, back.humidity, back.windDeg, back.pressureInHg], [48, 71, 310, 30.05]);
+  assert.match(aprsWxPacket('N0CALL-13', { lat: -33.5, lon: 151.25 }, { tempF: -5, humidity: 100 }), /!3330\.00S\/15115\.00E_\.\.\.\/\.\.\.g\.\.\.t-05h00allstarVCR$/);
+  assert.equal(aprsNodePacket('N0CALL-10', pos, { node: '12345', freq: '146.52', tone: '100', offset: '-0.6' }), 'N0CALL-10>APZAVC,TCPIP*:!3609.76NA08646.90W0146.520MHz T100 -060 AllStar 12345');
+  assert.equal(aprsNodePacket('N0CALL-10', pos, { node: '12345' }), 'N0CALL-10>APZAVC,TCPIP*:!3609.76NA08646.90W0AllStar 12345');
+});
+
+test('APRS settings: passcode checked, SSIDs, weather only for an uploading station; the passcode never goes back to the page', () => {
+  const { wx } = fresh();
+  wx.location = () => ({ lat: 36.16, lon: -86.78 });
+  assert.throws(() => wx.save({ type: 'none', aprs: { call: 'N0CALL', passcode: '12345', node: { on: true } } }), /passcode is not the one/);
+  assert.throws(() => wx.save({ type: 'none', aprs: { call: 'N0CALL', passcode: '13023', wx: { on: true } } }), /your own station/);
+  assert.throws(() => wx.save({ type: 'upload', aprs: { call: 'N0CALL', passcode: '13023', node: { on: true, ssid: 13 }, wx: { on: true, ssid: 13 } } }), /different SSIDs/);
+  assert.throws(() => wx.save({ type: 'none', aprs: { call: 'N0CALL', passcode: '13023', node: { on: true, freq: 'abc' } } }), /frequency/);
+  const v = wx.save({ type: 'upload', aprs: { call: 'n0call', passcode: '13023', node: { on: true, freq: '146.52' }, wx: { on: true } } });
+  assert.deepStrictEqual([v.aprs.call, v.aprs.passcode, v.aprs.hasPasscode, v.aprs.node.ssid, v.aprs.wx.ssid], ['N0CALL', '', true, 10, 13]);
+  // Saving again without retyping the passcode keeps it.
+  const again = wx.save({ type: 'upload', aprs: { call: 'N0CALL', passcode: '', node: { on: true }, wx: { on: false } } });
+  assert.equal(again.aprs.hasPasscode, true);
+});
+
+test('posting: waits for a verified login, sends the node beacon, then hangs up', () => {
+  const { wx, sockets, tick } = fresh();
+  wx.location = () => ({ lat: 36.1627, lon: -86.7816 });
+  wx.nodeNumber = () => '12345';
+  wx.save({ type: 'none', aprs: { call: 'N0CALL', passcode: '13023', node: { on: true } } });
+  wx._postTick();
+  const s = sockets.at(-1);
+  s.end = () => {};
+  s.emit('connect');
+  assert.equal(s.written[0], 'user N0CALL-10 pass 13023 vers allstarVCR 1.2.3\r\n');
+  s.emit('data', '# aprsc 2.1\r\n');
+  assert.equal(s.written.length, 1); // nothing before the login answer
+  s.emit('data', '# logresp N0CALL-10 verified, server T2TEST\r\n');
+  assert.equal(s.written[1], 'N0CALL-10>APZAVC,TCPIP*:!3609.76NA08646.90W0AllStar 12345\r\n');
+  assert.match(wx.view().aprs.node.status, /Sent/);
+  // Not again until 30 minutes have passed.
+  const n = sockets.length;
+  tick(10 * 60e3);
+  wx._postTick();
+  assert.equal(sockets.length, n);
+  tick(21 * 60e3);
+  wx._postTick();
+  assert.equal(sockets.length, n + 1);
+  clearInterval(wx.postTimer);
+});
+
+test('posting: an unverified login sends nothing', () => {
+  const { wx, sockets } = fresh();
+  wx.location = () => ({ lat: 36.1627, lon: -86.7816 });
+  wx.save({ type: 'none', aprs: { call: 'N0CALL', passcode: '13023', node: { on: true } } });
+  wx._postTick();
+  const s = sockets.at(-1);
+  s.end = () => {};
+  s.emit('connect');
+  s.emit('data', '# logresp N0CALL-10 unverified, server T2TEST\r\n');
+  assert.equal(s.written.length, 1);
+  assert.match(wx.view().aprs.node.status, /unverified/);
+  clearInterval(wx.postTimer);
+});
+
+test('finding stations: range filter around the place; weather stations with a position, nearest first', () => {
+  const { wx, sockets } = fresh();
+  assert.throws(() => wx.startScan(), /Map page/);
+  wx.location = () => ({ lat: 36.16, lon: -86.78 });
+  wx.startScan();
+  const s = sockets.at(-1);
+  s.emit('connect');
+  assert.equal(s.written[0], 'user N0CALL pass -1 vers allstarVCR 1.2.3 filter r/36.160/-86.780/80\r\n');
+  s.emit('data', [
+    'FAR-13>APRS,TCPIP*:!3630.00N/08630.00W_090/005g010t050h60b10150', // ~28 miles NNE
+    'NEAR-13>APRS,TCPIP*:!3610.00N/08647.00W_000/000g000t052', // ~0.5 mile
+    'CAR-9>APRS,TCPIP*:!3610.00N/08647.00W>moving', // not weather
+    'POSLESS-13>APRS,TCPIP*:!3611.00N/08648.00W_', // position first...
+    'POSLESS-13>APRS,TCPIP*:_12090556c220s004g005t044h80', // ...then positionless weather
+    '',
+  ].join('\r\n'));
+  const v = wx.scanView();
+  assert.equal(v.running, true);
+  assert.deepStrictEqual(v.stations.map((x) => x.call), ['NEAR-13', 'POSLESS-13', 'FAR-13']);
+  assert.equal(v.stations[2].tempF, 50);
+  wx.stopScan();
+  assert.equal(wx.scanView().running, false);
+  clearInterval(wx.postTimer);
+});
+
+test('saving only the APRS section keeps the station', () => {
+  const { wx } = fresh();
+  wx.location = () => ({ lat: 36.16, lon: -86.78 });
+  wx.save({ type: 'aprs', aprsCall: 'N0CALL-13', name: 'Hilltop' });
+  const v = wx.save({ aprs: { call: 'N0CALL', passcode: '13023', node: { on: true } } });
+  assert.deepStrictEqual([v.type, v.aprsCall, v.name, v.aprs.node.on], ['aprs', 'N0CALL-13', 'Hilltop', true]);
+  wx.stop();
+  clearInterval(wx.postTimer);
+});

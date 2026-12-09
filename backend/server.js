@@ -153,7 +153,7 @@ const youtube = new YouTube({ media: sceneMedia, dataDir: cfg.dataDir, ffmpegBin
 // TV station: ads, programs, lower thirds, ticker, slates, the as-run log, the picture's size.
 tvStation = new TvStation({ store, dataDir: cfg.dataDir, media: sceneMedia, tz: () => cfg.timezone });
 // The operator's own weather station (console upload or APRS), shown instead of the NWS conditions.
-const wxStations = new WxStations({ store, dataDir: cfg.dataDir, port: cfg.port, login: () => stationCallsign(), version: cfg.version });
+const wxStations = new WxStations({ store, dataDir: cfg.dataDir, port: cfg.port, location: () => scene.location(), login: () => stationCallsign(), nodeNumber: () => cfg.localNode, version: cfg.version });
 const scene = new Scene({
   wxStation: wxStations,
   branding,
@@ -870,6 +870,10 @@ api.get('/weather', wrap(async () => {
 }));
 api.put('/wx-station', wrap((req) => wxStations.save(req.body || {})));
 api.post('/wx-station/key', wrap(() => wxStations.newKey()));
+// Finding APRS weather stations near the station's place (APRS-IS, 15 minutes).
+api.get('/wx-station/scan', wrap(() => wxStations.scanView()));
+api.post('/wx-station/scan', wrap(() => wxStations.startScan()));
+api.delete('/wx-station/scan', wrap(() => wxStations.stopScan()));
 // The operator's pictures and videos for the Scene's full-screen breaks.
 api.get('/scene/media', wrap(() => sceneMedia.list));
 api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name, { breaks: req.query.breaks !== '0' })));
