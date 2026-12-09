@@ -7,7 +7,7 @@ const os = require('os');
 const path = require('path');
 const { EventEmitter, PassThrough } = require('stream');
 const { SceneMedia } = require('../src/scene-media');
-const { YouTube, videoIdOf, formatFor, explain, releaseAsset } = require('../src/youtube');
+const { YouTube, videoIdOf, formatFor, explain } = require('../src/youtube');
 
 const MP4 = Buffer.concat([Buffer.from([0, 0, 0, 0x20]), Buffer.from('ftypisom'), Buffer.alloc(64)]);
 const ID = 'dQw4w9WgXcQ';
@@ -53,11 +53,23 @@ test('explain: readable sentences', () => {
   assert.equal(explain('ERROR: [youtube] dQw4w9WgXcQ: Something new'), 'Something new');
 });
 
-test('releaseAsset: the right yt-dlp for the computer', () => {
-  assert.equal(releaseAsset('linux', 'x64'), 'yt-dlp_linux');
-  assert.equal(releaseAsset('linux', 'arm64'), 'yt-dlp_linux_aarch64');
-  assert.equal(releaseAsset('linux', 'arm'), 'yt-dlp_linux_armv7l');
-  assert.equal(releaseAsset('win32', 'x64'), '');
+test('command: the packaged yt-dlp on python3, with its solver and our Node.js; YTDLP_BIN wins; else the PATH', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ytbin-'));
+  const media = { room: () => 1e9 };
+  const missing = new YouTube({ media, dataDir: dir, bin: '', bundled: path.join(dir, 'none') });
+  assert.deepStrictEqual([missing.command().bin, missing.command().pre], ['yt-dlp', []]);
+  fs.writeFileSync(path.join(dir, 'yt-dlp'), '#!/usr/bin/env python3\n');
+  const packaged = new YouTube({ media, dataDir: dir, bin: '', bundled: dir, nodeBin: '/opt/allstarvcr/node/bin/node' }).command();
+  assert.equal(packaged.bin, 'python3');
+  assert.deepStrictEqual(packaged.pre, [path.join(dir, 'yt-dlp'), '--js-runtimes', 'node:/opt/allstarvcr/node/bin/node']);
+  assert.equal(packaged.env.PYTHONPATH.split(path.delimiter)[0], path.join(dir, 'python'));
+  const fixed = new YouTube({ media, dataDir: dir, bin: '/usr/local/bin/yt-dlp', bundled: dir }).command();
+  assert.deepStrictEqual([fixed.bin, fixed.pre], ['/usr/local/bin/yt-dlp', []]);
+});
+
+test('explain: a missing or too-old downloader says how to fix it', () => {
+  assert.match(explain('ImportError: You are using an unsupported version of Python.'), /Python 3\.11/);
+  assert.match(explain('ERROR: [youtube] x: Signature extraction failed'), /allstarVCR updates/);
 });
 
 /** A fake yt-dlp: -J answers `info`; the download writes `write` (or nothing) and exits with `code`. */

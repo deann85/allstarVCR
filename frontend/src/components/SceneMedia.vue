@@ -161,7 +161,7 @@ async function remove(m) {
     </form>
     <p class="text-xs text-zinc-500">
       The video is downloaded to this node as an MP4 (up to {{ limits?.file > 1073741824 ? '1080p' : '720p' }}) and kept in the library, so it plays
-      smoothly with no YouTube ads. The first time, the downloader (yt-dlp) is fetched from GitHub. Only add videos you may rebroadcast (your
+      smoothly with no YouTube ads. The downloader (yt-dlp) comes with allstarVCR and is updated with it. Only add videos you may rebroadcast (your
       own, your club's, or with the owner's permission): YouTube and other sites can take down a stream that carries someone else's video.
     </p>
     <ul v-if="ytJobs.length" class="space-y-1">

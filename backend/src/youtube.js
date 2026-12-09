@@ -6,9 +6,12 @@
  * programs, with its sound on the stream if ticked. Nothing plays from YouTube on the air, so
  * YouTube's own ads, player and buffering never reach the stream.
  *
- * yt-dlp: YTDLP_BIN if set; otherwise its single-file release, fetched from GitHub into
- * DATA_DIR/bin the first time it is needed and updated (yt-dlp -U) when it is a week old or a
- * download fails (YouTube changes often, and an old yt-dlp stops working). No Python, no apt.
+ * yt-dlp comes with the allstarvcr package (packaging/build-deb.sh puts a pinned, checksum-verified
+ * copy in /usr/lib/allstarvcr/yt-dlp: the zipapp plus yt-dlp-ejs, YouTube's challenge solver), so
+ * it is installed and updated by apt like the rest of allstarVCR and never fetched by the node itself.
+ * It runs on the system's python3 (3.11+, as on Debian 12 and Raspberry Pi OS bookworm) and solves
+ * YouTube's JavaScript challenges with the Node.js allstarVCR itself runs on. YTDLP_BIN overrides it;
+ * without either, a yt-dlp on the PATH is tried.
  *
  * Downloads take a while, so each link is a job: queued, run one at a time, watched by the
  * dashboard (list()), and can be cancelled. Jobs are kept in memory only.
@@ -17,24 +20,14 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
-const { Readable } = require('stream');
-const { pipeline } = require('stream/promises');
 const { HttpError } = require('./validate');
 
 const ARM = /^arm/.test(process.arch);
 const MAX_HEIGHT = ARM ? 720 : 1080;
 const MAX_QUEUE = 10;
 const KEEP_FINISHED_MS = 30 * 60e3;
-const UPDATE_EVERY_MS = 7 * 864e5;
-const RELEASE = 'https://github.com/yt-dlp/yt-dlp/releases/latest/download/';
+const BUNDLED = '/usr/lib/allstarvcr/yt-dlp';
 const ID = /^[A-Za-z0-9_-]{11}$/;
-
-/** The single-file yt-dlp for this computer, or '' (then a yt-dlp on the PATH is tried). */
-function releaseAsset(platform = process.platform, arch = process.arch) {
-  if (platform === 'linux') return { x64: 'yt-dlp_linux', arm64: 'yt-dlp_linux_aarch64', arm: 'yt-dlp_linux_armv7l' }[arch] || '';
-  if (platform === 'darwin') return 'yt-dlp_macos';
-  return '';
-}
 
 /**
  * The video's id from a YouTube link (watch, youtu.be, shorts, live, embed; a bare id too).
@@ -79,6 +72,8 @@ function explain(err) {
   if (/members[- ]only|join this channel/i.test(e)) return 'That video is for channel members only';
   if (/premieres? in|is_upcoming|upcoming/i.test(e)) return 'That video has not premiered yet';
   if (/video unavailable|removed|does not exist|no longer available/i.test(e)) return 'That video is unavailable (removed, blocked here or never existed)';
+  if (/unsupported version of Python|No module named/i.test(e)) return 'The YouTube downloader needs Python 3.11 or newer (Debian 12 / Raspberry Pi OS bookworm)';
+  if (/signature|nsig|n challenge|challenge solv|js runtime|PO Token/i.test(e)) return 'YouTube changed something this copy of the downloader cannot handle yet. A newer one comes with allstarVCR updates';
   if (/requested format is not available/i.test(e)) return 'YouTube has no MP4 version of that video that can be used';
   if (/getaddrinfo|network is unreachable|timed out|connection refused|name resolution/i.test(e)) return 'Could not reach YouTube: check this computer\'s internet connection';
   const line = e.split('\n').map((l) => l.trim()).filter((l) => /^ERROR:/.test(l)).pop() || e.trim().split('\n').pop() || 'The download failed';
@@ -93,20 +88,20 @@ const run = (bin, args, opts = {}) =>
 class YouTube {
   /**
    * media: the SceneMedia library (room(), adopt()); ffmpegBin: to join the picture and the sound;
-   * bin: a yt-dlp to use instead of our own (YTDLP_BIN).
+   * bin: a yt-dlp to use instead of the packaged one (YTDLP_BIN); bundled: where the package put it.
    */
-  constructor({ media, dataDir, ffmpegBin = 'ffmpeg', bin = process.env.YTDLP_BIN || '', fetchImpl = globalThis.fetch, spawnImpl = spawn, runImpl = run }) {
+  constructor({ media, dataDir, ffmpegBin = 'ffmpeg', bin = process.env.YTDLP_BIN || '', bundled = BUNDLED, python = 'python3', nodeBin = process.execPath, spawnImpl = spawn, runImpl = run }) {
     this.media = media;
     this.ffmpegBin = ffmpegBin;
     this.fixedBin = bin;
-    this.ownBin = path.join(dataDir, 'bin', process.platform === 'win32' ? 'yt-dlp.exe' : 'yt-dlp');
+    this.bundled = bundled;
+    this.python = python;
+    this.nodeBin = nodeBin;
     this.work = path.join(dataDir, 'scene-media', '.youtube');
-    this.fetch = fetchImpl;
     this.spawn = spawnImpl;
     this.run = runImpl;
     this.jobs = [];
     this.queue = Promise.resolve();
-    this.updatedAt = 0;
     fs.rmSync(this.work, { recursive: true, force: true }); // half downloads from before a restart
   }
 
@@ -166,16 +161,7 @@ class YouTube {
     if (job.cancelled || job.endedAt) return;
     job.state = 'preparing';
     try {
-      const bin = await this._bin();
-      try {
-        await this._download(bin, job);
-      } catch (e) {
-        // YouTube changes often: an out-of-date yt-dlp is the usual cause. Update it, then try once more.
-        if (job.cancelled || e.final || e instanceof HttpError || bin !== this.ownBin || !(await this._update(true))) throw e;
-        job.state = 'preparing';
-        job.pct = 0;
-        await this._download(bin, job);
-      }
+      await this._download(this.command(), job);
       if (job.cancelled) throw new Error('cancelled');
       job.state = 'saving';
       job.step = 'Adding it to the library';
@@ -201,14 +187,34 @@ class YouTube {
     return f ? path.join(this.work, f) : '';
   }
 
-  async _download(bin, job) {
+  /**
+   * How to run yt-dlp: { bin, pre (arguments before ours), env }. YTDLP_BIN as is; else the packaged
+   * zipapp on python3, with its challenge solver (PYTHONPATH) and our Node.js as the JavaScript
+   * runtime; else "yt-dlp" from the PATH.
+   */
+  command() {
+    if (this.fixedBin) return { bin: this.fixedBin, pre: [], env: process.env };
+    const app = path.join(this.bundled, 'yt-dlp');
+    if (fs.existsSync(app)) {
+      const lib = path.join(this.bundled, 'python');
+      return {
+        bin: this.python,
+        pre: [app, '--js-runtimes', `node:${this.nodeBin}`],
+        env: { ...process.env, PYTHONPATH: [lib, process.env.PYTHONPATH].filter(Boolean).join(path.delimiter) },
+      };
+    }
+    return { bin: 'yt-dlp', pre: [], env: process.env };
+  }
+
+  async _download(cmd, job) {
     // What it is first: a live stream can't be downloaded, and the title names it in the library.
     job.step = 'Looking up the video';
     let info;
     try {
-      info = JSON.parse(await this.run(bin, ['-J', '--no-playlist', '--no-warnings', '--', job.url], { timeout: 90000 }));
+      info = JSON.parse(await this.run(cmd.bin, [...cmd.pre, '-J', '--no-playlist', '--no-warnings', '--', job.url], { timeout: 90000, env: cmd.env }));
     } catch (e) {
-      throw Object.assign(e, { friendly: e instanceof SyntaxError ? 'yt-dlp gave an answer that could not be read' : undefined });
+      const missing = e.code === 'ENOENT' && 'The YouTube downloader (yt-dlp) is not installed: update allstarVCR, or install python3';
+      throw Object.assign(e, { friendly: missing || (e instanceof SyntaxError ? 'yt-dlp gave an answer that could not be read' : undefined) });
     }
     job.title = String(info.title || '').slice(0, 200);
     job.duration = Number(info.duration) || null;
@@ -240,7 +246,7 @@ class YouTube {
     job.state = 'downloading';
     job.step = 'Downloading';
     await new Promise((resolve, reject) => {
-      const child = this.spawn(bin, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+      const child = this.spawn(cmd.bin, [...cmd.pre, ...args], { stdio: ['ignore', 'pipe', 'pipe'], env: cmd.env });
       job.child = child;
       let err = '';
       let buf = '';
@@ -268,47 +274,6 @@ class YouTube {
     if (!this._fileOf(job) && !job.cancelled) throw Object.assign(new Error('max-filesize'), { friendly: explain('max-filesize'), final: true });
   }
 
-  /** The yt-dlp to run: YTDLP_BIN, else our own (fetched the first time), else one on the PATH. */
-  async _bin() {
-    if (this.fixedBin) return this.fixedBin;
-    if (fs.existsSync(this.ownBin)) {
-      await this._update(false);
-      return this.ownBin;
-    }
-    const asset = releaseAsset();
-    if (!asset) return 'yt-dlp';
-    const job = this.jobs.find((j) => j.state === 'preparing');
-    if (job) job.step = 'Getting the YouTube downloader (one time)';
-    fs.mkdirSync(path.dirname(this.ownBin), { recursive: true });
-    const tmp = `${this.ownBin}.part`;
-    try {
-      const res = await this.fetch(RELEASE + asset, { redirect: 'follow', signal: AbortSignal.timeout(300000) });
-      if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
-      await pipeline(Readable.fromWeb(res.body), fs.createWriteStream(tmp, { mode: 0o755 }));
-      fs.chmodSync(tmp, 0o755);
-      await this.run(tmp, ['--version'], { timeout: 60000 });
-      fs.renameSync(tmp, this.ownBin);
-      this.updatedAt = Date.now();
-      console.log(`[youtube] installed yt-dlp (${asset}) in ${this.ownBin}`);
-      return this.ownBin;
-    } catch (e) {
-      fs.rmSync(tmp, { force: true });
-      throw Object.assign(new Error(e.message), { friendly: `Could not get the YouTube downloader (yt-dlp) from GitHub: ${e.message}`, final: true });
-    }
-  }
-
-  /** yt-dlp -U on our own copy: when forced (a download failed) or a week after the last time. */
-  async _update(force) {
-    const age = Date.now() - Math.max(this.updatedAt, fs.statSync(this.ownBin).mtimeMs);
-    if (force ? Date.now() - this.updatedAt < 3600e3 : age < UPDATE_EVERY_MS) return false;
-    this.updatedAt = Date.now();
-    const out = await this.run(this.ownBin, ['-U'], { timeout: 180000 }).catch((e) => `failed: ${e.message}`);
-    const now = new Date();
-    fs.utimesSync(this.ownBin, now, now);
-    const updated = /updated yt-dlp to|Updating to/i.test(out);
-    console.log(`[youtube] yt-dlp -U: ${updated ? 'updated' : String(out).trim().split('\n').pop()}`);
-    return force ? updated : true;
-  }
 }
 
-module.exports = { YouTube, videoIdOf, formatFor, explain, releaseAsset };
+module.exports = { YouTube, videoIdOf, formatFor, explain, BUNDLED };
