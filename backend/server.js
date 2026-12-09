@@ -40,6 +40,7 @@ const { Streamer } = require('./src/streamer');
 const { Scene } = require('./src/scene');
 const { SceneMedia, limits: mediaLimits } = require('./src/scene-media');
 const { YouTube } = require('./src/youtube');
+const { WxStations } = require('./src/wx-station');
 const { TvStation, ARM } = require('./src/tv');
 const { Branding } = require('./src/branding');
 const { Caster, addressFacing } = require('./src/cast');
@@ -151,7 +152,10 @@ const sceneMedia = new SceneMedia({ store, dataDir: cfg.dataDir, probe: probeLen
 const youtube = new YouTube({ media: sceneMedia, dataDir: cfg.dataDir, ffmpegBin: cfg.ffmpegBin });
 // TV station: ads, programs, lower thirds, ticker, slates, the as-run log, the picture's size.
 tvStation = new TvStation({ store, dataDir: cfg.dataDir, media: sceneMedia, tz: () => cfg.timezone });
+// The operator's own weather station (console upload or APRS), shown instead of the NWS conditions.
+const wxStations = new WxStations({ store, dataDir: cfg.dataDir, port: cfg.port, login: () => stationCallsign(), version: cfg.version });
 const scene = new Scene({
+  wxStation: wxStations,
   branding,
   media: sceneMedia,
   tv: tvStation,
@@ -338,6 +342,9 @@ app.use((req, res, next) => {
         '(The public schedule widget is on its own port and is not affected.)\n'
     );
 });
+// A weather station's console uploading its readings (wx-station.js): no login (consoles have none),
+// the secret in the address instead. Before the JSON parser: the handler reads the body itself.
+app.use((req, res, next) => (req.path.startsWith('/wx/') ? wxStations.handleUpload(req, res) : next()));
 app.use(express.json({ limit: '2mb' }));
 
 app.get('/api/health', (req, res) => res.json({ ok: true, ami: ami.connected }));
@@ -854,6 +861,10 @@ api.post('/scene/install-browser', wrap(() => {
   return { ok: true, setup: nodeManager.info };
 }));
 api.get('/scene/data', wrap(() => scene.data()));
+// The weather station: settings, the console's upload address, the last reading.
+api.get('/wx-station', wrap(() => wxStations.view()));
+api.put('/wx-station', wrap((req) => wxStations.save(req.body || {})));
+api.post('/wx-station/key', wrap(() => wxStations.newKey()));
 // The operator's pictures and videos for the Scene's full-screen breaks.
 api.get('/scene/media', wrap(() => sceneMedia.list));
 api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name, { breaks: req.query.breaks !== '0' })));
@@ -1926,9 +1937,13 @@ function sniffing(tlsServer, plain) {
     sock.on('error', () => {});
   });
 }
+// Weather station consoles upload over plain http only, so their address is answered on the plain-http
+// side of an https dashboard too (on the local network only, like the rest).
+const wxUploadHere = (req) => String(req.url || '').startsWith('/wx/') && !onPublicAddress(req);
 const cleanHost = (req) => String(req.headers.host || `localhost:${cfg.port}`).replace(/[^\w.:\[\]-]/g, '');
 if (tlsOpts) {
   const redirect = http.createServer((req, res) => {
+    if (wxUploadHere(req)) return wxStations.handleUpload(req, res);
     const host = cleanHost(req);
     res.writeHead(301, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain' });
     res.end(`This dashboard uses https: https://${host}${req.url}\n`);
@@ -1949,6 +1964,7 @@ if (tlsOpts) {
     });
     toHttp.on('upgrade', (req, sock) => sock.destroy());
     const toHttps = http.createServer((req, res) => {
+      if (wxUploadHere(req)) return wxStations.handleUpload(req, res);
       const host = cleanHost(req);
       res.writeHead(302, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       res.end(`This dashboard uses https: https://${host}${req.url}\n`);
@@ -2149,6 +2165,7 @@ scheduler.apply().then((r) => console.log(`[scheduler] ${r.armed} jobs armed`));
 refreshFavStats();
 setInterval(refreshFavStats, 120e3);
 
+wxStations.start(); // APRS-IS, when an APRS weather station is set
 listener.listen(cfg.port, cfg.host, () => {
   console.log(`[http] ASL dashboard for ${cfg.callsign ? `${cfg.callsign} ` : ''}node ${cfg.localNode} on ${tlsOpts ? 'https' : 'http'}://${cfg.host}:${cfg.port} (scheduler TZ ${cfg.timezone})`);
   if (!authEnabled) console.warn('[http] DASHBOARD_ADMIN_USER/DASHBOARD_ADMIN_PASSWORD not set: anyone who can reach this port can key your node.');

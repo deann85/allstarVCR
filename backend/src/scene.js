@@ -43,6 +43,35 @@ const DEFAULTS = {
   scroll: 40,
   layout: 'grid', // 'grid' (time grid like the Net Guide) or 'cards' (a list)
 };
+/**
+ * The NWS weather with the operator's own station as "now" (its readings; the NWS sky text and any
+ * reading the station lacks fill in). Without NWS weather (outside the US, or offline): the station alone.
+ */
+function withStation(w, mine) {
+  const nws = w?.now || {};
+  const pick = (k) => (mine[k] != null ? mine[k] : nws[k] ?? null);
+  return {
+    place: w?.place || mine.station,
+    forecast: w?.forecast || [],
+    alerts: w?.alerts || [],
+    updatedAt: w?.updatedAt || mine.receivedAt,
+    now: {
+      tempF: pick('tempF'),
+      feelsF: pick('feelsF'),
+      text: nws.text || '',
+      humidity: pick('humidity'),
+      windMph: pick('windMph'),
+      windDir: mine.windMph != null ? mine.windDir : nws.windDir || '',
+      gustMph: pick('gustMph'),
+      pressureInHg: mine.pressureInHg,
+      rainTodayIn: mine.rainTodayIn,
+      at: mine.receivedAt,
+      station: mine.station,
+      own: true,
+    },
+  };
+}
+
 const clampInt = (v, lo, hi, d) => {
   const n = Math.round(Number(v));
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
@@ -69,8 +98,8 @@ class Scene {
    * location: () => { lat, lon } | null (the node's place); statusOf(node); baseUrl: () => where Chrome
    * reaches this server (http://127.0.0.1:PORT)
    */
-  constructor({ store, cfg, branding = null, media = null, tv = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
-    Object.assign(this, { store, cfg, branding, media, tv, station, location, statusOf, nodes, weather });
+  constructor({ store, cfg, wxStation = null, branding = null, media = null, tv = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
+    Object.assign(this, { store, cfg, wxStation, branding, media, tv, station, location, statusOf, nodes, weather });
     this.baseUrl = baseUrl || (() => `http://127.0.0.1:${cfg.port}`);
     this.tokenFile = path.join(cfg.dataDir, 'scene-key');
     this.users = new Set(); // ids of the streams that want the browser running
@@ -162,16 +191,20 @@ class Scene {
     };
     if (s.weather) {
       const loc = this.location();
-      if (!loc) out.weatherError = 'Set the station location (Map page) to show the weather';
+      const mine = this.wxStation?.current() || null; // the operator's own weather station, when it reports
+      if (!loc && !mine) out.weatherError = 'Set the station location (Map page) to show the weather';
       else {
-        out.where = { lat: loc.lat, lon: loc.lon };
-        try {
-          out.weather = await this.weather.conditions(loc.lat, loc.lon);
-        } catch (e) {
-          out.weatherError = 'Weather is not available right now';
-          console.warn(`[scene] weather: ${e.message}`);
+        if (loc) {
+          out.where = { lat: loc.lat, lon: loc.lon };
+          try {
+            out.weather = await this.weather.conditions(loc.lat, loc.lon);
+          } catch (e) {
+            if (!mine) out.weatherError = 'Weather is not available right now';
+            console.warn(`[scene] weather: ${e.message}`);
+          }
+          if (s.radar) out.radar = await this.weather.radar().catch(() => null);
         }
-        if (s.radar) out.radar = await this.weather.radar().catch(() => null);
+        if (mine) out.weather = withStation(out.weather, mine);
       }
     }
     return out;
@@ -352,4 +385,4 @@ class Scene {
   }
 }
 
-module.exports = { Scene, sanitizeSettings, DEFAULTS, SIZE };
+module.exports = { withStation, Scene, sanitizeSettings, DEFAULTS, SIZE };

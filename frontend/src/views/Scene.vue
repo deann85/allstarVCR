@@ -566,13 +566,15 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
         <div class="wx">
           <template v-if="wx">
             <div class="now">
-              <div class="place">{{ wx.place }}</div>
+              <div class="place">{{ wx.place }}<span v-if="wx.now?.own && wx.now.station !== wx.place" class="own"> · {{ wx.now.station }}</span></div>
               <div class="temp">{{ wx.now?.tempF ?? wx.forecast?.[0]?.temp ?? '--' }}<span>°F</span></div>
               <div class="cond">{{ wx.now?.text || wx.forecast?.[0]?.short }}</div>
               <div class="facts">
                 <span v-if="wx.now?.feelsF != null && wx.now.feelsF !== wx.now.tempF">Feels {{ wx.now.feelsF }}°</span>
                 <span v-if="wx.now?.windMph != null">Wind {{ wx.now.windDir }} {{ wx.now.windMph }} mph<template v-if="wx.now.gustMph"> (gusts {{ wx.now.gustMph }})</template></span>
                 <span v-if="wx.now?.humidity != null">Humidity {{ wx.now.humidity }}%</span>
+                <span v-if="wx.now?.rainTodayIn">Rain today {{ wx.now.rainTodayIn.toFixed(2) }}″</span>
+                <span v-if="wx.now?.pressureInHg != null">{{ wx.now.pressureInHg.toFixed(2) }} inHg</span>
               </div>
             </div>
             <div class="fc">
@@ -741,6 +743,10 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .wx, .radar { position: absolute; inset: 0; }
 .wx { display: grid; grid-template-columns: 500px 1fr; gap: 24px; padding: 22px 34px 46px; background: radial-gradient(ellipse at 20% 0%, var(--glow) 0%, transparent 70%); }
 .place { font-size: 22px; letter-spacing: 2px; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.place .own {
+  opacity: 0.7;
+  font-weight: 400;
+}
 .temp { font-size: 118px; line-height: 1.05; font-weight: 700; color: #fff; }
 .temp span { font-size: 46px; color: var(--accent); vertical-align: top; margin-left: 4px; }
 .cond { font-size: 32px; color: var(--accent); margin-top: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
