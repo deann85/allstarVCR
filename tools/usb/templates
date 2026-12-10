@@ -36,7 +36,7 @@ Description: The computer will turn off now
 
 Template: allstarvcr/progress-install
 Type: text
-Description: Installing AllStarLink and allstarVCR (this takes several minutes)...
+Description: Installing AllStarLink and allstarVCR: 10-20 minutes, the bar may not move (Alt+F4 shows the log)...
 
 Template: allstarvcr/progress-finish
 Type: text

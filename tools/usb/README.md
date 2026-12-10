@@ -1,17 +1,30 @@
 # allstarVCR PC installer (USB drive)
 
-A USB drive image that turns an old 64-bit PC into an AllStarLink node with allstarVCR:
+A USB drive image that turns an old 64-bit PC into an AllStarLink node with allstarVCR.
+
+Before you start, in the PC's BIOS/UEFI setup (usually F2, Del or F10 right after switching on):
+
+- **Storage / SATA mode: AHCI**, not RAID, Intel RST or Optane. In RAID/RST mode the installer
+  can't see the PC's own disk (many Dell, HP and Lenovo PCs ship this way).
+- **Secure Boot: off** if the PC won't start from the USB drive or stops right after the menu.
+- **TPM** (Intel PTT, AMD fTPM, "Security Chip"): **off** if the PC still has trouble starting the
+  installer. The node doesn't use it.
+
+Then:
 
 1. Write `allstarvcr-pc-installer-<version>.iso` to a USB drive (4 GB or larger) with
    [balenaEtcher](https://etcher.balena.io/) or Rufus (choose "DD image" if Rufus asks).
 2. Boot the PC from the drive (usually F12, F11, F10, F8 or Esc for the boot menu) and choose
    **Install allstarVCR node**. It works with both UEFI and older BIOS computers.
-3. Confirm the one question: which disk will be erased (model and size). **No** turns the
-   computer off and nothing is changed. **Yes** clears what the old system left on that disk
+3. Confirm the one question: which disk will be erased (model and size). **No** changes nothing
+   and offers another disk or switching the computer off (if the PC's own disk isn't listed, set
+   the storage mode to AHCI). **Yes** clears what the old system left on that disk
    (partitions, LVM, RAID and ZFS labels, so a disk from Proxmox or a NAS works too) and installs Debian 12, AllStarLink 3 (as on the ASL
    Raspberry Pi appliance: Cockpit, Allmon3, firewalld, `.local` names), text to speech and
    allstarVCR. Everything comes from the drive: no internet is needed to install. Allow 15-30
-   minutes; the computer restarts when it's done (remove the USB drive then).
+   minutes; the computer restarts when it's done (remove the USB drive then). The bar can sit at
+   about 14% on "Installing AllStarLink and allstarVCR" for a long time: that's normal. Alt+F4
+   shows the live log, Alt+F1 goes back.
 4. On the computer's own screen, a setup asks for: a password for logging in to the computer (user
    `allstar`), call sign, node number and password, node type, time zone, the dashboard login, and
    a name for the computer on your network. The computer must be online for this part (Ethernet,
@@ -19,8 +32,9 @@ A USB drive image that turns an old 64-bit PC into an AllStarLink node with alls
    `node-setup` and starts allstarVCR, exactly like a Raspberry Pi card made by the Node Builder.
 5. Open `http://<name>.local:8080` (or the address the setup screen shows) from another computer.
 
-Requirements: a 64-bit (x86-64) PC, 2 GB RAM or more, a disk of 8 GB or more. The installer uses
-the first internal disk that isn't the USB drive (USB-attached disks are never chosen).
+Requirements: a 64-bit (x86-64) PC, 2 GB RAM or more, a disk of 8 GB or more. The installer
+offers the first internal disk that isn't the USB drive (USB-attached disks are never picked on
+their own, but can be chosen from the disk list).
 
 Updates afterwards come from the internet as on any node: Debian, AllStarLink
 (repo.allstarlink.org) and allstarVCR (apt.allstarvcr.com, nightly if left on).
