@@ -9,22 +9,30 @@ Description: Erase ${DISK} and install the allstarVCR node?
  Debian 12, AllStarLink 3 and allstarVCR will be installed on it. Other files, programs and
  operating systems on this disk (Windows, photos, documents) will be gone.
  .
- Choose "No" to turn the computer off without changing anything.
+ Choose "No" to stop here without changing anything (you can then pick another disk or turn the
+ computer off).
 
-Template: allstarvcr/no-disk
-Type: note
-Description: No disk to install to was found
- This installer looks for one internal disk of 8 GB or more (not a USB drive). It didn't find one,
- so nothing was changed and the computer turns off when you continue.
+Template: allstarvcr/next-step
+Type: select
+Choices: ${CHOICES}
+Description: Nothing was changed. What next?
+ No disk has been erased. Choose what to do next.
+
+Template: allstarvcr/choose-disk
+Type: select
+Choices: ${CHOICES}
+Description: Which disk should allstarVCR be installed on?
+ ${WHY} These are the disks this computer has (the USB drive this installer runs from is
+ not listed).
  .
- Check that the computer's disk is connected and shows in its BIOS/UEFI setup. To install on a
- USB-attached disk instead, use the regular Debian "Install" entry and AllStarLink's instructions.
+ If the computer's own disk isn't listed: restart into its BIOS/UEFI setup and set the SATA or
+ storage mode to AHCI (not RAID, Intel RST or Optane), then start this installer again. The disk
+ you choose here is erased after one more question.
 
-Template: allstarvcr/cancelled
+Template: allstarvcr/off-now
 Type: note
-Description: Nothing was changed
- The disk was not touched. The computer turns off when you continue. Remove the USB drive to start
- the computer normally.
+Description: The computer will turn off now
+ Nothing was changed. Remove the USB drive to start the computer normally.
 
 Template: allstarvcr/progress-install
 Type: text
