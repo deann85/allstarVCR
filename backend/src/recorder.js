@@ -57,6 +57,8 @@ class Recorder extends EventEmitter {
     this.moveJob = null; // { to, total, done, failed, current }
     this.spool = cfg.recordSpoolDir;
     this.active = new Map(); // id -> { watchdog, open: Map(key -> segment) }
+    this.stopping = new Map(); // id -> promise of a stop already under way
+    this.finalizing = new Map(); // id -> promise of a finalize already under way
     fs.mkdirSync(this.dir, { recursive: true });
     control.on('status', (s) => this._onStatus(s));
   }
@@ -184,10 +186,25 @@ class Recorder extends EventEmitter {
     this.active.set(rec.id, { watchdog, open: new Map(), seen: false, missingSince: null });
   }
 
-  async stop(id, reason = 'stopped') {
+  /**
+   * Stops a recording. More than one caller can ask at once (at a net's end time the schedule's
+   * record-stop step and its disconnect both do, and a node drop or the watchdog can too): they all
+   * share the one stop, so the recording is finalized once. A second finalize used to find the MP3
+   * already moved away and mark a good recording "failed" (ENOENT on the spool file).
+   */
+  stop(id, reason = 'stopped') {
+    const pending = this.stopping.get(id);
+    if (pending) return pending;
     const rec = this.find(id);
-    if (!rec) throw Object.assign(new Error('Recording not found'), { status: 404 });
-    if (rec.status !== 'recording') return rec;
+    if (!rec) return Promise.reject(Object.assign(new Error('Recording not found'), { status: 404 }));
+    if (rec.status !== 'recording') return Promise.resolve(rec);
+    const p = this._stop(rec, reason).finally(() => this.stopping.delete(id));
+    this.stopping.set(id, p);
+    return p;
+  }
+
+  async _stop(rec, reason) {
+    const id = rec.id;
     rec.stopReason = reason;
     try {
       await this.ami.send({ Action: 'Hangup', Channel: `/^Local\\/${Recorder.exten(rec)}@${CONTEXT}-/` });
@@ -204,7 +221,16 @@ class Recorder extends EventEmitter {
     return Promise.all(recs.map((r) => this.stop(r.id, 'schedule ended')));
   }
 
-  async _finalize(rec, error = null) {
+  /** Finalizes a recording once; a call while one is running waits for that one. */
+  _finalize(rec, error = null) {
+    const pending = this.finalizing.get(rec.id);
+    if (pending) return pending;
+    const p = this._doFinalize(rec, error).finally(() => this.finalizing.delete(rec.id));
+    this.finalizing.set(rec.id, p);
+    return p;
+  }
+
+  async _doFinalize(rec, error = null) {
     const a = this.active.get(rec.id);
     if (a) {
       clearTimeout(a.watchdog);
@@ -342,6 +368,20 @@ class Recorder extends EventEmitter {
   /** After a dashboard restart: re-attach to calls still running, finalize the rest. */
   async recover() {
     for (const rec of this.list) {
+      // Recordings hit by the double-finalize bug: the audio was saved (rec.file is only set once
+      // the file is in place) but a second finalize then marked it failed. Put them back.
+      if (rec.status === 'failed' && rec.file && this.online(rec)) {
+        try {
+          const f = path.join(this._base(rec), rec.file);
+          rec.sizeBytes = fs.statSync(f).size;
+          rec.status = 'ready';
+          delete rec.error;
+          this._save(rec);
+          console.log(`[rec] ${rec.id}: recovered a recording wrongly marked failed`);
+        } catch {
+          /* file really is gone */
+        }
+      }
       if (rec.status === 'processing') await this._finalize(rec);
       if (rec.status !== 'recording') continue;
       let alive = false;

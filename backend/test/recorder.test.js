@@ -157,3 +157,45 @@ test('a recording is refused when the disk has no room for it', () => {
     t.done();
   }
 });
+
+test('two stops at once finalize the recording once and it ends up ready', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rec-test-'));
+  // Stand-in for lame: slow enough that both stops would overlap, then writes the output file.
+  const lame = path.join(dir, 'fake-lame');
+  fs.writeFileSync(lame, '#!/bin/sh\nsleep 0.3\nfor a; do out="$a"; done\nhead -c 5000 /dev/zero > "$out"\n', { mode: 0o755 });
+  const control = new EventEmitter();
+  const store = { data: { recordings: [], settings: { recordings: { keepDays: 0 }, app: {} } }, save() {} };
+  const cfg = { dataDir: dir, recordSpoolDir: dir, recordDropGraceSec: 30, localNode: '123456', timezone: 'America/Chicago', lameBin: lame };
+  const hangups = [];
+  const ami = { connected: true, send: async (m) => (hangups.push(m), { headers: { Response: 'Success' } }) };
+  const recorder = new Recorder({ ami, control, store, cfg });
+  const wav = path.join(dir, 'r2.wav');
+  const hdr = Buffer.alloc(44);
+  fs.writeFileSync(wav, Buffer.concat([hdr, Buffer.alloc(16000 * 5)]));
+  const rec = { id: 'r2', startedAt: new Date(Date.now() - 5000).toISOString(), maxMinutes: 60, status: 'recording', talkers: [], wav };
+  store.data.recordings.push(rec);
+  recorder._track(rec);
+  const [a, b] = await Promise.all([recorder.stop('r2', 'schedule ended'), recorder.stop('r2', 'schedule ended')]);
+  assert.strictEqual(a, b);
+  assert.strictEqual(rec.status, 'ready', rec.error);
+  assert.strictEqual(hangups.length, 1, 'hung up once');
+  assert.ok(fs.existsSync(path.join(recorder.dir, rec.file)));
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('recover() puts back a recording wrongly marked failed whose file is in place', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'rec-test-'));
+  const control = new EventEmitter();
+  const store = { data: { recordings: [], settings: { recordings: { keepDays: 0 } } }, save() {} };
+  const recorder = new Recorder({ ami: { connected: true }, control, store, cfg: { dataDir: dir, recordSpoolDir: dir, timezone: 'America/Chicago' } });
+  fs.writeFileSync(path.join(recorder.dir, 'r3.mp3'), Buffer.alloc(1234));
+  const ok = { id: 'r3', status: 'failed', file: 'r3.mp3', error: "ENOENT: no such file or directory, stat '/x/r3.mp3'" };
+  const gone = { id: 'r4', status: 'failed', error: 'No audio file was written' };
+  store.data.recordings.push(ok, gone);
+  await recorder.recover();
+  assert.strictEqual(ok.status, 'ready');
+  assert.strictEqual(ok.sizeBytes, 1234);
+  assert.strictEqual(ok.error, undefined);
+  assert.strictEqual(gone.status, 'failed');
+  fs.rmSync(dir, { recursive: true, force: true });
+});
