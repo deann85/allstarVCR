@@ -22,12 +22,11 @@ Template: allstarvcr/choose-disk
 Type: select
 Choices: ${CHOICES}
 Description: Which disk should allstarVCR be installed on?
- ${WHY} These are the disks this computer has (the USB drive this installer runs from is
- not listed).
+ ${WHY}
  .
- If the computer's own disk isn't listed: restart into its BIOS/UEFI setup and set the SATA or
- storage mode to AHCI (not RAID, Intel RST or Optane), then start this installer again. The disk
- you choose here is erased after one more question.
+ These are the disks this computer has (the USB drive this installer runs from is not listed).
+ .
+ The disk you choose here is erased after one more question.
 
 Template: allstarvcr/off-now
 Type: note
@@ -36,7 +35,15 @@ Description: The computer will turn off now
 
 Template: allstarvcr/progress-install
 Type: text
-Description: Installing AllStarLink and allstarVCR: 10-20 minutes, the bar may not move (Alt+F4 shows the log)...
+Description: Installing AllStarLink and allstarVCR (10-20 minutes)...
+
+Template: allstarvcr/progress-title
+Type: text
+Description: Installing AllStarLink and allstarVCR (10-20 minutes)
+
+Template: allstarvcr/progress-now
+Type: text
+Description: ${WHAT}
 
 Template: allstarvcr/progress-finish
 Type: text

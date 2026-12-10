@@ -90,6 +90,33 @@ if [ "$(head -n 1 $SET 2>/dev/null)" = "#ALLSTARVCR-SETTINGS v1" ] && grep -qx "
   unattended=1
 fi
 
+# storage_hint: when no disk shows up, say why, from the PCI class of the storage controllers
+# (/sys/bus/pci/devices/*/class): 0x0104xx RAID (Intel RST/VMD on PCs, PERC/Smart Array/MegaRAID
+# on servers), 0x0106xx SATA (AHCI), 0x0107xx SAS, 0x0108xx NVMe. Sets HINT (one paragraph).
+storage_hint() {
+  raid_intel=""; raid_other=""; sata=""; nvme=""; sas=""
+  for p in /sys/bus/pci/devices/*; do
+    c=$(cat "$p/class" 2>/dev/null); v=$(cat "$p/vendor" 2>/dev/null)
+    drv=$(basename "$(readlink "$p/driver" 2>/dev/null)" 2>/dev/null)
+    case "$c" in
+      0x0104*) if [ "$v" = 0x8086 ]; then raid_intel="$raid_intel $(basename $p)${drv:+($drv)}"; else raid_other="$raid_other $(basename $p)${drv:+($drv)}"; fi ;;
+      0x0106*) sata="$sata $(basename $p)" ;;
+      0x0107*) sas="$sas $(basename $p)" ;;
+      0x0108*) nvme="$nvme $(basename $p)" ;;
+    esac
+  done
+  logger -t allstarvcr "storage controllers: intel-raid:${raid_intel:- none} other-raid:${raid_other:- none} sata:${sata:- none} sas:${sas:- none} nvme:${nvme:- none}"
+  if [ -n "$raid_intel" ]; then
+    HINT="This PC's storage is set to RAID / Intel RST / Optane (or Intel VMD), which hides its disk from this installer. Fix: switch the PC off, start it into the BIOS/UEFI setup (usually F2, Del or F10), and set the SATA / Storage mode to AHCI (on newer Intel PCs: turn off \"VMD controller\"). Save, then start this installer again. Windows on that disk won't start after the change, but it is erased anyway."
+  elif [ -n "$raid_other" ]; then
+    HINT="This computer has a RAID card (for example Dell PERC, HP Smart Array or LSI MegaRAID) and it isn't showing any disk. Fix: during start-up open the card's own setup (often Ctrl+R, Ctrl+H or F8) and either create a virtual disk or set the card to HBA / JBOD / non-RAID mode, then start this installer again."
+  elif [ -n "$sata$nvme$sas" ]; then
+    HINT="The PC's disk controller was found but no disk is attached to it. Check that the PC's setup screen (BIOS/UEFI) lists the disk; if it doesn't, the disk may be unplugged, loose or failed (reseat the cable or the M.2 drive). If it is listed, set the SATA / Storage mode to AHCI and try again."
+  else
+    HINT="No disk controller was found in this PC. Check the BIOS/UEFI setup: the SATA or NVMe controller may be turned off, or set to RAID / Intel RST (set it to AHCI)."
+  fi
+}
+
 # confirm DISK: asks the erase question for DISK; 0 = yes.
 confirm() {
   n=$(basename "$1")
@@ -164,7 +191,11 @@ fi
 [ -z "$pick" ] && logger -t allstarvcr "no internal disk found automatically: $(echo "$others" | tr '\n' ';')"
 
 target=$pick
-why="No internal disk was found automatically."
+nodisk_why() {
+  if [ -z "$others" ]; then storage_hint; why="No disk was found. $HINT"
+  else why="No internal disk was found automatically. If the PC's own disk isn't in this list: $(storage_hint; echo "$HINT")"; fi
+}
+nodisk_why
 while :; do
   if [ -n "$target" ]; then
     if confirm "$target"; then use "$target"; fi
@@ -185,7 +216,7 @@ while :; do
   choose "$why"
   case "$CHOSEN" in
     off) off ;;
-    again) why="No internal disk was found automatically."; scan; target=$pick ;;
+    again) scan; target=$pick; nodisk_why ;;
     /dev/*) target=$CHOSEN ;;
   esac
 done
