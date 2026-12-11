@@ -21,6 +21,13 @@ const confirmDel = ref(null);
 async function load() {
   schedules.value = await api.get('/schedules').catch(() => schedules.value);
 }
+
+// Empty nets: schedules whose recordings keep coming up with no net heard (the server counts them).
+const flagged = computed(() => schedules.value.filter((s) => s.flagged));
+const missTip = (s) =>
+  `${s.missStreak} empty in a row, ${s.missTotal} in all. ` +
+  (s.lastHeardAt ? `Net last heard ${fmtStamp(s.lastHeardAt, prefs.h24)}.` : 'Not heard since this was turned on.');
+const dismissMisses = (s) => attempt(() => api.post(`/schedules/${s.id}/clear-misses`), `${s.label}: flag dismissed`).then(load);
 onMounted(load);
 watch(() => live.rev.schedules, load);
 
@@ -144,6 +151,25 @@ const actionCls = (a) =>
       <span class="text-sm text-zinc-500">{{ schedules.length }} schedule{{ schedules.length === 1 ? '' : 's' }}</span>
     </div>
 
+    <section v-if="flagged.length" class="panel border-amber-600/40 px-4 py-3" aria-labelledby="replacements-title">
+      <h2 id="replacements-title" class="text-sm font-semibold text-amber-300">Possible replacements: no net heard</h2>
+      <p class="mt-1 text-sm text-zinc-400">
+        These schedules recorded several times in a row without hearing a net. The net may have moved, changed node or ended. Edit the schedule,
+        or dismiss this if the net is just taking a break.
+      </p>
+      <ul class="mt-2 divide-y divide-zinc-800/80">
+        <li v-for="s in flagged" :key="s.id" class="flex flex-wrap items-center gap-x-4 gap-y-2 py-2">
+          <div class="min-w-[12rem] flex-1">
+            <span class="font-semibold text-zinc-100">{{ s.label }}</span>
+            <span class="ml-2 font-mono text-sm text-amber-300">{{ s.node }}</span>
+            <div class="text-sm text-zinc-400">{{ missTip(s) }}</div>
+          </div>
+          <button class="btn btn-xs" @click="editById(s.id)">Edit</button>
+          <button class="btn btn-xs" @click="dismissMisses(s)">Dismiss</button>
+        </li>
+      </ul>
+    </section>
+
     <CoverageView v-if="view === 'coverage'" :schedules="schedules" @edit="editById" @add="addForGap" />
 
     <!-- Schedule list -->
@@ -166,6 +192,7 @@ const actionCls = (a) =>
               <span v-if="s.netId" class="badge bg-violet-500/15 text-violet-300" title="Created from the Net Guide">auto-tune</span>
               <span v-if="s.fromCron" class="badge bg-zinc-700/60 text-zinc-300" title="Moved here from the node's crontab">from cron</span>
               <span v-if="s.recordOnly" class="badge bg-red-600/20 text-red-300" title="Only records; another schedule tunes the net">record only</span>
+              <span v-if="s.missStreak" class="badge bg-amber-600/25 text-amber-200" :title="missTip(s)">no net ×{{ s.missStreak }}</span>
               <span v-if="s.localNode" class="badge bg-amber-500/15 text-amber-300" title="Links one of your recording nodes, not the main node">
                 {{ s.localNode === 'spare' ? 'any recording node' : `on node ${s.localNode}` }}
               </span>

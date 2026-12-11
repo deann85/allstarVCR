@@ -26,6 +26,7 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 
 const silence = require('./silence');
+const misses = require('./net-misses');
 const usb = require('./usb');
 
 const execFileP = promisify(execFile);
@@ -118,7 +119,7 @@ class Recorder extends EventEmitter {
    * targetNode: the node this recording is for. If it was linked and then drops off our links for
    * longer than RECORD_DROP_GRACE_SEC, the recording stops by itself.
    */
-  async start({ label = '', maxMinutes, scheduleId = '', netId = '', targetNode = '', localNode = '', autoUnlink = false, source = 'manual' } = {}) {
+  async start({ label = '', maxMinutes, scheduleId = '', netId = '', targetNode = '', localNode = '', autoUnlink = false, source = 'manual', occurrence = '' } = {}) {
     if (!this.ami.connected) throw new Error('AMI is not connected');
     const node = String(localNode || this.main);
     if (this.control.isLocal && !this.control.isLocal(node)) throw new Error(`Node ${node} is not one of this station's nodes`);
@@ -139,6 +140,8 @@ class Recorder extends EventEmitter {
       netId,
       targetNode: /^\d{3,7}$/.test(String(targetNode)) ? String(targetNode) : '',
       source,
+      // the date (node time) the schedule connected: recordings of one net session share it
+      ...(source === 'schedule' ? { occurrence: /^\d{4}-\d{2}-\d{2}$/.test(occurrence) ? occurrence : misses.occurrenceOf({ startedAt: new Date().toISOString() }, this.cfg.timezone) } : {}),
       stopReason: null,
       status: 'recording',
       startedAt: new Date().toISOString(),
@@ -251,13 +254,34 @@ class Recorder extends EventEmitter {
       const ranSec = (Date.parse(rec.endedAt) - Date.parse(rec.startedAt)) / 1000;
       rec.audioShort = ranSec > 30 && rec.durationSec < ranSec * 0.8 ? Math.round(ranSec) : undefined;
       if (rec.audioShort) console.warn(`[rec] ${rec.id}: ${rec.durationSec} s of audio for ${Math.round(ranSec)} s of recording`);
+      // Empty net: a scheduled recording with almost no sound (kerchunks, a hub ID, no net) isn't kept.
+      // The check counts seconds of sound, not length; the windows it measures are reused for the trim.
+      const settings = require('./app-settings').current(this.store.data.settings?.app).recorder;
+      let measured = null;
+      try {
+        measured = silence.measure(rec.wav);
+      } catch (e) {
+        console.warn(`[rec] ${rec.id}: sound check skipped (${e.message})`);
+      }
+      if (measured) rec.soundSec = Math.round(measured.soundSec);
+      const bar = measured ? misses.soundBar(rec, this.list, settings.minNetSoundSec, this.cfg.timezone) : 0;
+      if (bar && measured.soundSec < bar) {
+        fs.rmSync(rec.wav, { force: true });
+        rec.recordedSec = rec.durationSec;
+        rec.durationSec = 0;
+        rec.talkers = [];
+        rec.status = 'discarded';
+        rec.discardReason = `No net heard: ${rec.soundSec} s of audio in ${Math.max(1, Math.round(rec.recordedSec / 60))} min (needs ${bar} s)`;
+        console.log(`[rec] ${rec.id}: discarded. ${rec.discardReason}`);
+        if (misses.noteMiss(this.store.data.schedules || [], rec, this.list, this.cfg.timezone)) this.emit('misses', rec.scheduleId);
+        return this._finalized(rec);
+      }
       // Dead air before the net starts / after it ends (and, if chosen, long gaps) is cut, and the
       // talker timeline moved to match. Any problem here keeps the untrimmed audio.
       let src = rec.wav;
       const trimmed = `${rec.wav}.trim.wav`;
       try {
-        const mode = require('./app-settings').current(this.store.data.settings?.app).recorder.trimSilence;
-        const t = silence.trimFile(rec.wav, trimmed, mode);
+        const t = silence.trimFile(rec.wav, trimmed, settings.trimSilence, measured?.flags);
         if (t) {
           rec.talkers = silence.mapTalkers(rec.talkers || [], t.cuts);
           rec.recordedSec = rec.durationSec;
@@ -287,10 +311,15 @@ class Recorder extends EventEmitter {
       rec.sizeBytes = fs.statSync(out).size;
       rec.status = 'ready';
       this._place(rec, out, path.extname(out) === '.mp3' ? 'mp3' : 'wav');
+      if (rec.source === 'schedule' && misses.noteHeard(this.store.data.schedules || [], rec)) this.emit('misses', rec.scheduleId);
     } catch (e) {
       rec.status = 'failed';
       rec.error = e.message;
     }
+    return this._finalized(rec);
+  }
+
+  _finalized(rec) {
     this._save(rec);
     // Auto-clean: a new recording may have taken the folder over its size limit.
     try {

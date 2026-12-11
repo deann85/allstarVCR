@@ -108,6 +108,11 @@ function runs(flags) {
   return out;
 }
 
+/** Seconds of real sound: every run of sound windows, clicks (under MIN_RUN_SEC) left out. */
+function soundSec(flags) {
+  return Math.round(runs(flags).reduce((a, r) => a + (r.end - r.start), 0) * 10) / 10;
+}
+
 /**
  * The parts to cut, [{from, to}] in seconds of the original audio, sorted and non-overlapping.
  * total: length of the audio in seconds.
@@ -220,16 +225,25 @@ function writeTrimmed(src, dst, info, cuts) {
   return dataBytes / info.bytesPerSec;
 }
 
+/** Seconds of sound in a WAV file, with the windows (to reuse for trimming); null if it can't be read. */
+function measure(file) {
+  const info = wavInfo(file);
+  if (!info) return null;
+  const flags = info.dataBytes ? soundWindows(file, info) : new Uint8Array(0);
+  return { flags, soundSec: soundSec(flags), lengthSec: info.dataBytes / info.bytesPerSec };
+}
+
 /**
  * Trims src into dst. Returns null when there is nothing worth removing (dst not written), else
  * { cuts, removedSec, startSec, endSec, gaps, durationSec }.
  */
-function trimFile(src, dst, mode = 'edges') {
+function trimFile(src, dst, mode = 'edges', flags = null) {
   if (mode === 'off') return null;
   const info = wavInfo(src);
   if (!info || !info.dataBytes) return null;
   const total = info.dataBytes / info.bytesPerSec;
-  const cuts = planCuts(soundWindows(src, info), total, mode);
+  // flags: the sound windows when the caller has measured them already (the empty-net check)
+  const cuts = planCuts(flags || soundWindows(src, info), total, mode);
   if (!cuts.length) return null;
   const durationSec = writeTrimmed(src, dst, info, cuts);
   const len = (c) => c.to - c.from;
@@ -246,4 +260,4 @@ function trimFile(src, dst, mode = 'edges') {
   };
 }
 
-module.exports = { MODES, GAP_SEC, CUT_GAP_SEC, KEEP_SEC, wavInfo, soundWindows, planCuts, mapTime, mapTalkers, writeTrimmed, trimFile };
+module.exports = { MODES, GAP_SEC, CUT_GAP_SEC, KEEP_SEC, wavInfo, soundWindows, soundSec, measure, planCuts, mapTime, mapTalkers, writeTrimmed, trimFile };
