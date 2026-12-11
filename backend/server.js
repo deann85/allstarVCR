@@ -199,6 +199,15 @@ const nodeManager = new NodeManager({
     broadcast('changed', 'nodes');
     // Joined or left beta testing: look for the matching version right away.
     if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
+    // The clock was set: measure it again, and re-arm the schedules (cron timers follow the clock).
+    if (nodeManager?.saved?.lastResult?.action === 'time-sync') {
+      releases.check().catch(() => {});
+      try {
+        scheduler.apply();
+      } catch (e) {
+        console.warn(`[scheduler] re-arm after clock fix: ${e.message}`);
+      }
+    }
     // ffmpeg may have just been installed: look again, and start video streams that were waiting.
     if (nodeManager?.saved?.lastResult?.action === 'install-ffmpeg') streamer?.refreshTools().catch(() => {});
     if (nodeManager?.saved?.lastResult?.action === 'install-scene-browser') scene.checkTools().then(() => streamer?.refreshTools()).catch(() => {});
@@ -830,6 +839,11 @@ api.delete('/streams/:id/image', wrap((req) => streamer.setImage(req.params.id, 
 // ffmpeg (video streams) is installed by the root helper on request: it's large, and only video needs it.
 api.post('/streams/install-ffmpeg', wrap(() => {
   nodeManager.installFfmpeg();
+  return { ok: true, setup: nodeManager.info };
+}));
+// The clock: set it and turn network time on (root helper), when the Updates window says it's off.
+api.post('/system/time-sync', wrap(() => {
+  nodeManager.timeSync();
   return { ok: true, setup: nodeManager.info };
 }));
 api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTools() })));

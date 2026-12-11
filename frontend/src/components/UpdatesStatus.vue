@@ -26,7 +26,33 @@ onUnmounted(() => {
 
 const rel = computed(() => sys.value?.release);
 const staleLibs = computed(() => sys.value?.asterisk?.libs || []);
+// The node's clock against the update server's: off by 2 minutes or more, schedules run at the wrong
+// time and apt refuses new updates. clockSync (timedatectl) says whether network time keeps it right.
+const clockOff = computed(() => {
+  const s = rel.value?.clockOffSec;
+  return s != null && Math.abs(s) >= 120 ? s : null;
+});
+const fmtOff = (s) => {
+  const m = Math.round(Math.abs(s) / 60);
+  return `${m >= 120 ? `${Math.round(m / 6) / 10} hours` : `${m} min`} ${s < 0 ? 'slow' : 'fast'}`;
+};
+const noNtp = computed(() => sys.value?.clockSync && !sys.value.clockSync.ntp);
+const fixingClock = ref(false);
+async function fixClock() {
+  const r = await attempt(() => api.post('/system/time-sync'), 'Setting the clock and turning network time on…');
+  if (!r) return;
+  fixingClock.value = true;
+  // The helper takes a few seconds (a minute or more if it installs the time service), then the
+  // dashboard measures the clock again.
+  for (const wait of [8, 15, 30, 60, 120]) {
+    await new Promise((ok) => setTimeout(ok, wait * 1000));
+    await load();
+    if (clockOff.value == null && !noNtp.value) break;
+  }
+  fixingClock.value = false;
+}
 const attention = computed(() => {
+  if (clockOff.value != null) return `Clock ${fmtOff(clockOff.value)}`;
   if (sys.value?.reboot) return 'Reboot needed';
   if (staleLibs.value.length) return 'Restart Asterisk';
   if (['error', 'rolled-back'].includes(sys.value?.dashboard?.result)) return 'Update problem';
@@ -85,6 +111,18 @@ const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped
 
   <Modal v-if="open" title="Updates" @close="open = false">
     <div v-if="sys" class="space-y-4 text-sm">
+      <section v-if="clockOff != null || noNtp" class="rounded-md border border-warn-600 bg-warn-950/30 p-3">
+        <div class="font-semibold text-warn-300">
+          {{ clockOff != null ? `This node's clock is ${fmtOff(clockOff)}` : 'Network time is off on this node' }}
+        </div>
+        <p class="mt-1 text-xs text-zinc-300">
+          Schedules follow the node's clock, so nets are linked and recorded at the wrong time, and updates are refused
+          ("not valid yet"). Network time keeps the clock right by itself.
+        </p>
+        <button class="btn btn-primary btn-xs mt-2" :disabled="fixingClock" @click="fixClock">
+          {{ fixingClock ? 'Fixing the clock…' : 'Fix the clock' }}
+        </button>
+      </section>
       <section v-if="rel" class="rounded-md border p-3" :class="rel.available ? 'border-sky-600 bg-sky-950/40' : 'border-zinc-800'">
         <div class="flex flex-wrap items-center gap-2">
           <div class="label">allstarVCR</div>

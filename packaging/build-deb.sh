@@ -81,7 +81,7 @@ Version: $VERSION
 Architecture: all
 Maintainer: allstarVCR <apt@allstarvcr.com>
 Installed-Size: $installed_kb
-Depends: bash, curl, tar, xz-utils, ca-certificates, openssl, lame, sox, systemd
+Depends: bash, curl, tar, xz-utils, ca-certificates, openssl, lame, sox, systemd, systemd-timesyncd | time-daemon
 Recommends: unattended-upgrades, python3 (>= 3.11)
 Suggests: asl3-tts, libsox-fmt-mp3
 Section: hamradio

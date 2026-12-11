@@ -72,3 +72,19 @@ test('Update now writes the request file the root-side path unit watches', async
   assert.strictEqual(rc.request().requested, true);
   assert.ok(fs.existsSync(rc.requestFile));
 });
+
+test("measures how far the node's clock is from the update server's", async (t) => {
+  // The server says it is 6 hours later than this node thinks: the node is 6 hours slow.
+  const serverDate = () => new Date(Date.now() + 6 * 3600e3).toUTCString();
+  const rc = setup(t, async () => ({ ok: true, headers: new Headers({ date: serverDate() }), json: async () => ({ version: '1.0.0' }) }));
+  assert.strictEqual(rc.info.clockOffSec, null, 'unknown before the first check');
+  await rc.check();
+  assert.ok(Math.abs(rc.info.clockOffSec + 6 * 3600) <= 2, `offset ${rc.info.clockOffSec}`);
+  // A correct clock reads about 0; an answer without a Date header leaves the last measurement.
+  const ok = setup(t, async () => ({ ok: true, headers: new Headers({ date: new Date().toUTCString() }), json: async () => ({ version: '1.0.0' }) }));
+  await ok.check();
+  assert.ok(Math.abs(ok.info.clockOffSec) <= 2, `offset ${ok.info.clockOffSec}`);
+  const none = setup(t, async () => ({ ok: true, json: async () => ({ version: '1.0.0' }) }));
+  await none.check();
+  assert.strictEqual(none.info.clockOffSec, null);
+});

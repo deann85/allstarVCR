@@ -168,6 +168,10 @@ fi
 if ! command -v sox >/dev/null && [[ "${PACKAGED:-}" != 1 ]]; then # the package Depends on sox
   if ask "Install sox (audio converter, needed for announcements) with apt-get?"; then apt-get install -y sox; else echo "Skipped. Announcements need it later: sudo apt-get install -y sox"; fi
 fi
+has_time_service() { dpkg-query -W -f='${Status}\n' systemd-timesyncd chrony ntp ntpsec openntpd 2>/dev/null | grep -q 'install ok installed'; }
+if ! has_time_service && [[ "${PACKAGED:-}" != 1 ]]; then # the package Depends on a time service
+  if ask "Install systemd-timesyncd (keeps the clock right, so schedules run on time) with apt-get?"; then apt-get install -y systemd-timesyncd; else echo "Skipped. Schedules need a correct clock: sudo apt-get install -y systemd-timesyncd"; fi
+fi
 
 # ---------------------------------------------------------------- cron jobs -> scheduler
 # On a node that already links nets with cron jobs (asterisk -rx "rpt fun ... *3..."), a new install
@@ -216,6 +220,20 @@ if [[ -f "$PI_CFG" ]] && tr -d '\0' </proc/device-tree/model 2>/dev/null | grep 
   printf '\n[all]\n# Added by allstarVCR: no under-voltage lightning bolt on the screen\navoid_warnings=1\n' >>"$PI_CFG"
   echo "Turned off the on-screen under-voltage icon (takes effect at the next reboot)"
 fi
+
+# ---------------------------------------------------------------- clock (network time)
+# Schedules follow the system clock, and apt refuses repository files dated "in the future". A node
+# without a time service drifts (one PC node was 6 hours slow), so make sure network time is on.
+# The package depends on systemd-timesyncd or another time service; an existing one is left alone.
+clock_daemon=""
+for u in chrony chronyd ntp ntpsec openntpd systemd-timesyncd; do
+  if systemctl is-active -q "$u" 2>/dev/null; then clock_daemon=$u; break; fi
+done
+if [[ -z "$clock_daemon" ]] && systemctl list-unit-files systemd-timesyncd.service 2>/dev/null | grep -q timesyncd; then
+  timedatectl set-ntp true 2>/dev/null || systemctl enable --now systemd-timesyncd 2>/dev/null || true
+  systemctl is-active -q systemd-timesyncd 2>/dev/null && { clock_daemon=systemd-timesyncd; echo "Turned on network time (systemd-timesyncd)"; }
+fi
+[[ -n "$clock_daemon" ]] || echo "WARNING: no time service is running; schedules may run at the wrong time. Install one: sudo apt-get install systemd-timesyncd"
 
 # ---------------------------------------------------------------- public widget port (firewall)
 PUB_PORT=$(envval "$PREFIX/.env" PUBLIC_WIDGET_PORT | tr -d ' ')

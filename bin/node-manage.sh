@@ -18,6 +18,8 @@
 #    install-scene-browser: apt-get install xvfb and chromium, for the weather + nets picture.
 #    gpu-access: lets the dashboard's user encode video on the graphics chip (groups render + video,
 #      and the VA-API drivers for Intel and AMD), then restarts the dashboard so the groups count.
+#    time-sync: sets the clock from apt.allstarvcr.com's time if it is off, installs systemd-timesyncd
+#    when no time service is installed, and turns network time on.
 #    sa818: "radio": JSON {port, frequency, bw, squelch, ctcss | dcs, tail}: programs an SA818 radio
 #    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818. install-tts: installs ASL3's
 #    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support.
@@ -86,7 +88,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | time-sync | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -457,6 +459,44 @@ if [[ "$action" == install-ffmpeg ]]; then
     exit 0
   fi
   fail "Could not install ffmpeg: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"
+fi
+
+# ---------------------------------------------------------------- clock
+# A node without a time service drifts (a PC's clock can be hours off): schedules then run at the wrong
+# time and apt refuses newer repository files as "not valid yet". First the clock is set from our own
+# server's time (HTTP Date, right to the second), then network time keeps it right.
+if [[ "$action" == time-sync ]]; then
+  note=""
+  if d=$(curl -fsSI --max-time 15 "https://$APT_HOST/latest.json" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n1) && [[ -n "$d" ]]; then
+    server=$(date -u -d "$d" +%s 2>/dev/null || echo 0)
+    off=$(( $(date -u +%s) - server ))
+    if (( server > 0 && (off > 60 || off < -60) )); then
+      if date -u -s "@$server" >/dev/null 2>&1; then
+        hwclock --systohc --utc >/dev/null 2>&1 || true
+        abs=$(( off < 0 ? -off : off ))
+        if (( abs >= 7200 )); then amount="$(( (abs + 1800) / 3600 )) hours"; else amount="$(( (abs + 30) / 60 )) min"; fi
+        note="The clock was $amount $( (( off < 0 )) && echo slow || echo fast ) and has been set. "
+      fi
+    fi
+  fi
+  daemon=""
+  for u in chrony chronyd ntp ntpsec openntpd systemd-timesyncd; do
+    if systemctl is-active -q "$u" 2>/dev/null; then daemon=$u; break; fi
+  done
+  if [[ -z "$daemon" ]]; then
+    if ! systemctl list-unit-files systemd-timesyncd.service 2>/dev/null | grep -q timesyncd; then
+      export DEBIAN_FRONTEND=noninteractive
+      timeout 300 apt-get update -qq >/dev/null 2>&1 || log "apt-get update had errors; trying the install anyway"
+      if ! out=$(timeout 300 apt-get install -y -q systemd-timesyncd 2>&1); then
+        fail "${note}Could not install a time service: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"
+      fi
+    fi
+    timedatectl set-ntp true >/dev/null 2>&1 || systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
+    systemctl is-active -q systemd-timesyncd 2>/dev/null && daemon=systemd-timesyncd
+  fi
+  [[ -n "$daemon" ]] || fail "${note}No time service is running. Install one (sudo apt-get install systemd-timesyncd) and run: sudo timedatectl set-ntp true"
+  result true "${note}Network time is on ($daemon)."
+  exit 0
 fi
 
 # ---------------------------------------------------------------- browser for the weather picture
