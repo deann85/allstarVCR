@@ -7,6 +7,7 @@
 M=/cdrom/allstarvcr
 T=/target
 LOG=$T/var/log/allstarvcr-install.log
+STATUS=$T/var/log/allstarvcr-apt-status
 # Progress text on the installer's screen (this step takes several minutes). The debconf calls stay
 # out here; the work runs in functions whose output goes to the log.
 . /usr/share/debconf/confmodule
@@ -35,10 +36,14 @@ rm -f $T/var/tmp/$nfile
 in-target /opt/allstarvcr/node/bin/node -v
 
 PKGS=$(cat $M/packages.txt)
-if ! in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $PKGS"; then
+# APT::Status-Fd writes "pmstatus:<package>:<percent>:<what it's doing>" lines to $STATUS, which
+# the loop at the bottom turns into the progress bar and the line under it.
+SFD="-o APT::Status-Fd=9"
+if ! in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT $SFD -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $PKGS 9>>/var/log/allstarvcr-apt-status"; then
   # One retry (a package script can fail when run before its dependencies settle).
-  in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT -y -q -f install"
-  in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $PKGS"
+  echo "pmstatus:retry:0:Retrying the packages that didn't finish" >>$STATUS
+  in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT $SFD -y -q -f install 9>>/var/log/allstarvcr-apt-status"
+  in-target sh -c "DEBIAN_FRONTEND=noninteractive apt-get $APTOPT $SFD -y -q -o Dpkg::Options::=--force-confdef -o Dpkg::Options::=--force-confold install $PKGS 9>>/var/log/allstarvcr-apt-status"
 fi
 in-target sh -c "dpkg-query -W -f='\${Package} \${Version}\n' asl3 asl3-asterisk allstarvcr asl3-tts allmon3 cockpit"
 umount $T/media/allstarvcr-pool 2>/dev/null
@@ -186,8 +191,39 @@ ontimeout avcrdisk"
   sync
 }
 
+# The package step is long (10-20 minutes): run it in the background and show its own progress bar,
+# driven by apt's real percentage, with a line under it saying what it's doing right now and for
+# how long. If this installer can't open a second bar, the line still updates under the first.
 db_progress INFO allstarvcr/progress-install
-install_packages >>"$LOG" 2>&1
+: >"$STATUS" 2>/dev/null
+# Cut the background job off from the installer's debconf pipe (stdin and fd 3, which in-target
+# passes on) so it can't take answers meant for this loop; its apt runs noninteractive anyway.
+install_packages >>"$LOG" 2>&1 </dev/null 3>/dev/null &
+pid=$!
+t0=$(date +%s)
+db_progress START 0 100 allstarvcr/progress-title
+last=""
+while kill -0 $pid 2>/dev/null; do
+  l=$(grep '^pmstatus:' "$STATUS" 2>/dev/null | tail -n 1)
+  pct=$(echo "$l" | cut -d: -f3 | cut -d. -f1)
+  what=$(echo "$l" | cut -d: -f4- | sed 's/[[:space:]]*$//')
+  [ -n "$what" ] || what="Getting ready"
+  mins=$(( ($(date +%s) - t0) / 60 ))
+  case "$pct" in ''|*[!0-9]*) pct=0 ;; esac
+  [ "$pct" -gt 100 ] && pct=100
+  now="$what... ${pct}% ($mins min so far)"
+  if [ "$now" != "$last" ]; then
+    db_progress SET $pct
+    db_subst allstarvcr/progress-now WHAT "$now"
+    db_progress INFO allstarvcr/progress-now
+    last=$now
+  fi
+  sleep 2
+done
+wait $pid
+db_progress SET 100
+db_progress STOP
+echo "package step took $(( ($(date +%s) - t0) / 60 )) min" >>"$LOG"
 db_progress INFO allstarvcr/progress-finish
 finish_setup >>"$LOG" 2>&1
 clean_drive >>"$LOG" 2>&1
