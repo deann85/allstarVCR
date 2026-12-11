@@ -88,13 +88,17 @@ class ReleaseCheck {
       repoConfigured: fs.existsSync(this.sourcesFile) || fs.existsSync(this.parkedFile),
       requested: fs.existsSync(this.requestFile),
       beta: Boolean(l?.beta),
+      // seconds this node's clock is ahead (+) or behind (-) the update server's; null = not known yet
+      clockOffSec: this.clock ? this.clock.offSec : null,
     };
   }
 
   async check() {
     const url = `${this.cfg.updateUrl.replace(/\/+$/, '')}/latest.json`;
     try {
+      const t0 = Date.now();
       const r = await this.fetch(url, { signal: AbortSignal.timeout(10e3), headers: { 'User-Agent': `allstarVCR/${this.cfg.version}` } });
+      this._clock(r, t0, Date.now());
       if (!r.ok) throw new Error(`HTTP ${r.status}`);
       const j = await r.json();
       if (!/^[0-9][0-9A-Za-z.+~:-]*$/.test(String(j.version || ''))) throw new Error('bad latest.json');
@@ -118,6 +122,18 @@ class ReleaseCheck {
       this.latestBeta = null;
     }
     return this.info;
+  }
+
+  /**
+   * How far this node's clock is from the update server's (its HTTP Date, to the second). A clock that is
+   * off makes schedules run at the wrong time and apt refuse new updates ("not valid yet").
+   */
+  _clock(r, t0, t1) {
+    const d = Date.parse(r?.headers?.get?.('date') || '');
+    if (!Number.isFinite(d) || t1 - t0 > 5000) return; // no header, or too slow an answer to tell
+    // Date is truncated to the second: compare with the middle of the request, allowing that second.
+    const off = (t0 + t1) / 2 - (d + 500);
+    this.clock = { offSec: Math.round(off / 1000), checkedAt: new Date().toISOString() };
   }
 
   start(everyMs = 6 * 3600e3) {

@@ -167,6 +167,10 @@ class NodeManager {
   installFfmpeg() {
     return this._request({ action: 'install-ffmpeg' });
   }
+  /** Sets the clock if it's off and turns network time on (installs systemd-timesyncd if need be). */
+  timeSync() {
+    return this._request({ action: 'time-sync' });
+  }
 
   /** Programs an SA818 radio module (radio.moduleRequest has checked the values; the helper checks again). */
   programRadio(radio) {
@@ -300,7 +304,7 @@ class NodeManager {
     // install WireGuard first, then waits up to ~1 minute for the server and the address check.
     // Leaving beta may install the current release; installing ffmpeg downloads ~50-100 MB of packages.
     const limit =
-      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' || r.action === 'install-scene-browser' ? 900 : r.action === 'backup' || r.action === 'restore' ? 600 : 120) * 1000;
+      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' || r.action === 'install-scene-browser' ? 900 : r.action === 'time-sync' ? 720 : r.action === 'backup' || r.action === 'restore' ? 600 : 120) * 1000;
     this.timer = setInterval(() => {
       let res = null;
       try {
