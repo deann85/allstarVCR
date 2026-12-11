@@ -73,6 +73,23 @@ const SECTIONS = [
         options: ['edges', 'gaps', 'off'],
         fmt: (v) => ({ edges: 'Before and after the net', gaps: 'Also pauses over 6 seconds', off: 'Keep everything' })[v],
       },
+      {
+        key: 'minNetSoundSec',
+        label: 'Discard scheduled recordings with less sound than',
+        help: 'Counts seconds of actual sound, not the length of the recording: an hour of dead air with a hub ID is a few seconds of sound. Below this, the recording is not kept (it stays in the list, greyed out, with the reason) and counts as an empty net for its schedule. Recordings you start yourself are always kept.',
+        type: 'select',
+        options: [0, 30, 60, 90, 120, 180, 240, 300, 420, 600],
+        fmt: (n) => (n === 0 ? 'Keep everything' : `${n} seconds of sound`),
+      },
+      {
+        key: 'flagAfterMisses',
+        label: 'Flag a schedule after this many empty nets in a row',
+        help: 'Shown at the top of the Scheduler as a possible replacement: the net may have moved, changed node or ended. Editing the schedule\'s node or times, or a net heard again, clears it.',
+        type: 'select',
+        options: [1, 2, 3, 4, 5, 6, 8, 10, 15, 20],
+        fmt: (n) => (n === 1 ? 'the first one' : `${n} in a row`),
+        needs: 'minNetSoundSec',
+      },
     ],
   },
   {

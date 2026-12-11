@@ -49,6 +49,7 @@ const announceSchedule = require('./src/announce-schedule');
 const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
 const { upcoming, netSessions, dayBounds, scheduleOverlaps } = require('./src/occurrences');
+const netMisses = require('./src/net-misses');
 const widget = require('./src/widget');
 const { Waveforms } = require('./src/waveform');
 const { scheduleTimesFromNet, addDays } = require('./src/schedule-utils');
@@ -266,6 +267,9 @@ control.on('status', () => {
 
 // A link made for a recording ("Record now" on a spare node) is dropped when the recording ends,
 // unless someone else (a listener, another recording, a schedule) still needs it.
+// An empty net was counted (or a net heard): the Scheduler's flags change.
+recorder.on('misses', () => broadcast('changed', 'schedules'));
+
 recorder.on('ended', (rec) => {
   if (!rec.autoUnlink || !rec.targetNode) return;
   // The main node only when it's a link the dashboard made itself (Play); never the operator's.
@@ -901,7 +905,7 @@ function crud(name, sanitize, after, hooks = {}) {
     if (i < 0) throw new HttpError(404, `${name} item not found`);
     return i;
   };
-  api.get(`/${name}`, wrap(() => list()));
+  api.get(`/${name}`, wrap(() => (hooks.view ? list().map(hooks.view) : list())));
   api.post(`/${name}`, wrap(async (req) => {
     const item = { id: crypto.randomUUID(), ...sanitize(req.body || {}), createdAt: new Date().toISOString() };
     hooks.check?.(item, null, req.body || {});
@@ -1084,7 +1088,20 @@ function checkSchedule(item, prev, body) {
     throw new HttpError(409, `This would run at the same time as ${names}.`, { overlap });
   }
 }
-crud('schedules', sanitizeSchedule, () => scheduler.apply(), { check: checkSchedule });
+crud('schedules', sanitizeSchedule, () => scheduler.apply(), {
+  check: checkSchedule,
+  onUpdate: (prev, item) => netMisses.resetOnEdit(prev, item), // a new node or time is a replacement
+  view: (sch) => netMisses.view(sch, appSettings.current(store.data.settings.app).recorder.flagAfterMisses),
+});
+// Dismiss the "no net heard" flag on a schedule (the total is kept).
+api.post('/schedules/:id/clear-misses', wrap((req) => {
+  const sch = store.data.schedules.find((x) => x.id === req.params.id);
+  if (!sch) throw new HttpError(404, 'schedules item not found');
+  sch.missStreak = 0;
+  store.save();
+  broadcast('changed', 'schedules');
+  return netMisses.view(sch, appSettings.current(store.data.settings.app).recorder.flagAfterMisses);
+}));
 // Dry run of the overlap check for drafts (the Coverage view's suggestions), so "fits" there means the
 // same as it does when saving: every day the schedule runs over the next 4 weeks.
 api.post('/schedules/overlaps', wrap((req) => {

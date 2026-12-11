@@ -97,6 +97,9 @@ class Scheduler extends EventEmitter {
             if (this.skipsNow(cur, step.action)) return;
             try {
               if (step.action === 'connect') {
+                // Which session of the net this is (the date it connects, node time), taken before the
+                // delay so a net starting just before midnight keeps its own date.
+                const occurrence = ctParts(this.cfg.timezone).date;
                 // Give the link a few seconds to come up before the recording call joins.
                 await sleep(this.prefs.recorder.startDelaySec * 1000);
                 const localNode = await this.recordingNode(cur);
@@ -108,6 +111,7 @@ class Scheduler extends EventEmitter {
                   localNode,
                   maxMinutes: window + 5,
                   source: 'schedule',
+                  occurrence,
                 });
                 const on = localNode !== this.main ? ` on node ${localNode}` : '';
                 this.log({ scheduleId: cur.id, label: cur.label, node: cur.node, localNode, action: 'record-start', ok: true, message: `Recording ${r.id}${on}` });
