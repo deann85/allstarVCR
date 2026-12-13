@@ -1,6 +1,7 @@
 #!/bin/sh
 # Runs inside the Debian installer before partitioning: chooses the disk to install to (never the USB
-# drive it booted from: the first internal, non-removable, non-USB disk of 8 GB or more), then asks
+# drive it booted from: the first internal, non-USB disk of 8 GB or more, preferring one that isn't on a
+# hot-plug port), then asks
 # the person at the keyboard to confirm erasing it, naming its model and size. It never turns the
 # computer off by itself: "No", Go Back, or finding no suitable disk lead to a screen that lists the
 # disks it can see and offers "Ask again", "Choose a disk" and "Turn the computer off".
@@ -13,7 +14,7 @@ case "$media" in /dev/nvme*|/dev/mmcblk*) mdisk=$(echo "$media" | sed -E 's/p[0-
 # scan: sets pick (the automatic choice), others ("dev|label" lines for every other disk that isn't
 # the boot drive, for the manual list) and log lines explaining each skip.
 scan() {
-  pick=""; others=""
+  pick=""; pick_hot=""; others=""
   for d in $(list-devices disk); do
     [ "$d" = "$mdisk" ] && continue
     [ "$d" = "$media" ] && continue
@@ -22,21 +23,33 @@ scan() {
     gb=$(( sectors / 2097152 ))
     model=$(cat /sys/block/$n/device/model 2>/dev/null | sed 's/[[:space:]]*$//' | tr ',' ' ')
     [ -n "$model" ] || model="disk"
-    note=""
-    [ "$(cat /sys/block/$n/removable 2>/dev/null)" = "1" ] && note="removable"
+    note=""; hot=""
+    sys=$(readlink -f "/sys/block/$n")
     # USB-attached disks (other sticks or card readers) and tiny devices (< 8 GB) aren't picked automatically.
-    readlink -f "/sys/block/$n" | grep -q '/usb[0-9]*/' && note="USB"
+    if echo "$sys" | grep -q '/usb[0-9]*/'; then
+      note="USB"
+    elif [ "$(cat /sys/block/$n/removable 2>/dev/null)" = "1" ]; then
+      # A SATA or NVMe disk marked removable is an internal disk on a port the BIOS calls hot-plug or
+      # external (Linux then flags whatever is on it as removable; a Crucial BX500 SSD on such a PC
+      # was skipped and no disk was found). Picked, but only when there is no ordinary internal disk.
+      # Other removable devices (SD card readers and the like) are not.
+      if echo "$sys" | grep -qE '/ata[0-9]+/|/nvme'; then hot=1; else note="removable"; fi
+    fi
     [ -z "$note" ] && [ "$sectors" -lt 16777216 ] && note="under 8 GB"
     [ "$sectors" -lt 2097152 ] && { logger -t allstarvcr "skipping $d: under 1 GB"; continue; }
-    if [ -z "$note" ] && [ -z "$pick" ]; then
+    if [ -n "$note" ]; then
+      logger -t allstarvcr "not picking $d automatically: $note"
+    elif [ -n "$hot" ]; then
+      logger -t allstarvcr "$d is on a hot-plug SATA/NVMe port (marked removable); picked only if no other internal disk"
+      [ -z "$pick_hot" ] && pick_hot=$d
+    elif [ -z "$pick" ]; then
       pick=$d
-    else
-      [ -n "$note" ] && logger -t allstarvcr "not picking $d automatically: $note"
     fi
     label="$d - $model - $gb GB${note:+ ($note)}"
     others="$others$d|$label
 "
   done
+  [ -z "$pick" ] && pick=$pick_hot
 }
 
 debconf-loadtemplate allstarvcr /cdrom/allstarvcr/templates
