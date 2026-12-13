@@ -646,6 +646,11 @@ a Fusion room, a P25 or NXDN reflector or an M17 module the way allstarVCR recor
   your local network only unless you change that in hamVCR.
 - The nightly update also updates hamVCR. **Remove** uninstalls it and stops DVSwitch; its recordings
   stay in `/var/lib/hamvcr`.
+- **Scheduler → Digital voice** (shown once hamVCR is installed): at set times hamVCR follows a DMR
+  talkgroup, Fusion room, P25/NXDN reflector or M17 module, and goes back to its own setting at the end.
+  Same timing as AllStar schedules (weekly or once, skip days); every run is in the Execution History.
+  hamVCR has one receiver, so when two overlap the one that starts last wins. It talks to hamVCR's tune
+  API on 127.0.0.1 with a token the add-on helper copies to `DATA_DIR/hamvcr-token`.
 
 ### Calendar and public widget (QRZ)
 

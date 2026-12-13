@@ -13,6 +13,8 @@
 # then runs the package's own "hamvcr-setup" for DVSwitch and the firewall.
 #
 # Output: progress lines, then "OK <message>" or "FAIL <message>".
+# TOKEN_DEST / TOKEN_OWNER (set by node-manage.sh and the updater): where to copy hamVCR's tune API
+# token (/etc/hamvcr/api-token) for allstarVCR's digital voice schedules, and who owns the copy (0600).
 # Testing overrides: HAMVCR_BASE (repository server), HAMVCR_DEB (install this .deb file instead).
 set -uo pipefail
 
@@ -58,6 +60,13 @@ Signed-By: $KEYRING
 SRC
 }
 
+# Gives allstarVCR hamVCR's tune API token (Scheduler -> Digital voice). hamVCR 0.1.1 and later.
+copy_token() {
+  [[ -n ${TOKEN_DEST:-} && -s /etc/hamvcr/api-token ]] || return 0
+  install -m 0600 -o "${TOKEN_OWNER:-root}" -g "${TOKEN_OWNER:-root}" /etc/hamvcr/api-token "$TOKEN_DEST" 2>/dev/null ||
+    install -m 0600 /etc/hamvcr/api-token "$TOKEN_DEST"
+}
+
 # Runs one "hamvcr-setup" step; fails with its message.
 setup_step() {
   local out last
@@ -97,6 +106,7 @@ cmd_install() {
     fi
   fi
   setup_step firewall
+  copy_token
   local port
   port=$(sed -n 's/.*"httpPort"[^0-9]*\([0-9]*\).*/\1/p' /etc/hamvcr/hamvcr.json 2>/dev/null | head -n 1)
   ok "hamVCR $(dpkg-query -W -f='${Version}' hamvcr) is installed$dvs. Open it on port ${port:-8073} to choose what to record."
@@ -108,6 +118,7 @@ cmd_remove() {
   out=$(timeout 600 apt-get remove -y -q hamvcr 2>&1) || fail "Removing hamVCR failed: $(apt_err "$out")"
   # The repository goes too, so nothing from hamvcr.com is updated any more.
   rm -f "$SOURCES" "$KEYRING"
+  [[ -n ${TOKEN_DEST:-} ]] && rm -f "$TOKEN_DEST"
   ok "hamVCR is removed. Its recordings are still in /var/lib/hamvcr."
 }
 
@@ -124,6 +135,7 @@ cmd_upgrade() {
   rm -rf "$parts"
   out=$(timeout 900 apt-get install -y -q -o Dpkg::Options::=--force-confold --only-upgrade hamvcr 2>&1) ||
     fail "Updating hamVCR failed: $(apt_err "$out")"
+  copy_token
   ok "hamVCR $(dpkg-query -W -f='${Version}' hamvcr) is up to date."
 }
 

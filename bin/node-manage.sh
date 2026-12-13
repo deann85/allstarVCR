@@ -612,13 +612,13 @@ if [[ "$action" == hamvcr-* ]]; then
   [[ -f "$HV" ]] || fail "This installation has no add-ons yet (update allstarVCR)."
   if [[ "$action" == hamvcr-install ]]; then
     [[ "$mode" == full || "$mode" == m17 ]] || fail "Unknown hamVCR choice \"$mode\""
-    out=$(bash "$HV" install "$mode" 2>&1)
+    out=$(TOKEN_DEST="$PREFIX/data/hamvcr-token" TOKEN_OWNER="$RUN_USER" bash "$HV" install "$mode" 2>&1)
     # The dashboard links to hamVCR's port; hamVCR's own settings file is readable by root only.
     hvport=$(sed -n 's/.*"httpPort"[^0-9]*\([0-9]*\).*/\1/p' /etc/hamvcr/hamvcr.json 2>/dev/null | head -n 1)
     printf '{"port":%s}\n' "${hvport:-8073}" >"$PREFIX/data/hamvcr-addon.json"
     chown "$RUN_USER:$RUN_USER" "$PREFIX/data/hamvcr-addon.json" 2>/dev/null || true
   else
-    out=$(bash "$HV" remove 2>&1)
+    out=$(TOKEN_DEST="$PREFIX/data/hamvcr-token" bash "$HV" remove 2>&1)
   fi
   log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
   last=$(tail -n 1 <<<"$out")

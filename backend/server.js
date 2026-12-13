@@ -34,6 +34,8 @@ const qso1 = require('./src/qso1');
 const { Recorder } = require('./src/recorder');
 const usb = require('./src/usb');
 const addons = require('./src/addons');
+const dvSchedule = require('./src/dv-schedule');
+const { HamvcrClient } = require('./src/hamvcr-client');
 const { Backups, takeRestoreResult } = require('./src/backup');
 const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
@@ -188,6 +190,22 @@ const radio = new RadioSetup({ ami, cfg, nodes, statusOf: (n) => control.statusO
 // Announcement library (recorded, imported, text to speech), played by hand or by schedule.
 const announcer = new Announcements({ store, cfg, ami, statusOf: (n) => control.statusOf(n), isLocal: (n) => nodes.isLocal(n), prefs });
 scheduler.announcer = announcer;
+// The hamVCR add-on (digital voice schedules). AMI_MOCK: pretend, so the page can be tried out.
+let mockTune = null;
+const hamvcrClient = cfg.ami?.mock
+  ? {
+      status: async () => ({ tune: mockTune && mockTune.until > Date.now() ? mockTune : null }),
+      tune: async (b) => {
+        mockTune = { ...b, until: Date.now() + b.minutes * 60e3 };
+        return { ok: true, message: `Tuned for ${b.label}: ${b.mode} (simulated)` };
+      },
+      release: async (id) => {
+        if (mockTune?.id === id) mockTune = null;
+        return { ok: true, message: "Back to hamVCR's own setting (simulated)" };
+      },
+    }
+  : new HamvcrClient(cfg);
+scheduler.hamvcr = hamvcrClient;
 const nodeManager = new NodeManager({
   cfg,
   store,
@@ -1418,6 +1436,21 @@ crud(
   () => scheduler.apply()
 );
 api.post('/announceSchedules/:id/run', wrap((req) => scheduler.announce(req.params.id, 'manual')));
+// Digital voice schedules: tune the hamVCR add-on (Settings -> Add-ons) to a DMR talkgroup, Fusion
+// room, P25/NXDN reflector or M17 module at set times (src/dv-schedule.js).
+void scheduler.dvSchedules; // creates the list in db.json on first use
+crud('dvSchedules', dvSchedule.sanitize, () => scheduler.apply(), {
+  view: (d) => ({ ...d, network: dvSchedule.describe(d) }),
+});
+api.post('/dvSchedules/:id/run', wrap((req) => scheduler.fireDv(req.params.id, req.body?.action === 'disconnect' ? 'disconnect' : 'connect', 'manual')));
+api.get('/dvSchedules-status', wrap(async () => {
+  try {
+    const st = await hamvcrClient.status();
+    return { reachable: true, tune: st.tune || null };
+  } catch (e) {
+    return { reachable: false, error: e.message, tune: null };
+  }
+}));
 crud('nets', sanitizeNet, afterNetsChange, {
   // Editing an imported net keeps your version (it stops syncing); deleting one keeps it deleted.
   onUpdate: (prev, item) => {
@@ -2237,6 +2270,7 @@ scheduler.on('history', (h) => broadcast('history', h));
 scheduler.on('changed', () => {
   broadcast('changed', 'schedules');
   broadcast('changed', 'announceSchedules');
+  broadcast('changed', 'dvSchedules');
 });
 let recTimer = null;
 recorder.on('changed', (r) => {

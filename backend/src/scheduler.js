@@ -16,6 +16,7 @@ const { planFor, preStep, cronExpr, finalFireStamp, toMin, skipsToday } = requir
 const appSettings = require('./app-settings');
 const { ctStamp, ctParts } = require('./time');
 const announceSchedule = require('./announce-schedule');
+const dvSchedule = require('./dv-schedule');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
@@ -28,6 +29,7 @@ class Scheduler extends EventEmitter {
     this.maint = null;
     this.recorder = null; // set by server.js
     this.announcer = null; // set by server.js (announcement library)
+    this.hamvcr = null; // set by server.js (HamvcrClient: the hamVCR add-on, for digital voice schedules)
     // Spare nodes promised to someone who is linking them right now: node -> { owner, until }.
     // A link takes a moment to show up in the polled status, so without this two requests at the
     // same moment could both see a node as free and link two nets onto it.
@@ -62,6 +64,7 @@ class Scheduler extends EventEmitter {
       if (s.record) this._armRecording(s);
     }
     for (const a of this.announceSchedules) if (a.enabled) this._armAnnounce(a);
+    for (const d of this.dvSchedules) if (d.enabled) this._armDv(d);
     return { armed: this.tasks.length };
   }
 
@@ -133,6 +136,68 @@ class Scheduler extends EventEmitter {
     const d = this.store.data;
     if (!Array.isArray(d.announceSchedules)) d.announceSchedules = [];
     return d.announceSchedules;
+  }
+
+  get dvSchedules() {
+    const d = this.store.data;
+    if (!Array.isArray(d.dvSchedules)) d.dvSchedules = [];
+    return d.dvSchedules;
+  }
+
+  _armDv(d) {
+    for (const step of planFor(d)) {
+      const expr = cronExpr(step);
+      if (!cron.validate(expr)) {
+        this.log({ scheduleId: d.id, label: d.label, kind: 'dv', action: step.action, ok: false, message: `Invalid cron expression ${expr}` });
+        continue;
+      }
+      this.tasks.push(cron.schedule(expr, () => this.fireDv(d.id, step.action, 'cron').catch(() => {}), { timezone: this.cfg.timezone }));
+    }
+  }
+
+  /**
+   * Digital voice schedule (hamVCR add-on): 'connect' tunes hamVCR to the schedule's network until
+   * its end time (plus a few minutes, so it ends by itself if allstarVCR is down then); 'disconnect'
+   * puts hamVCR back on its own setting. source: 'cron' or 'manual' (Start now / Stop now).
+   */
+  async fireDv(id, action, source = 'manual') {
+    const d = this.dvSchedules.find((x) => x.id === id);
+    if (!d) throw new Error('Schedule not found');
+    if (source === 'cron' && !d.enabled) return { ok: false, message: 'disabled' };
+    const entry = { scheduleId: d.id, label: d.label, kind: 'dv', network: dvSchedule.describe(d), action, source };
+    if (source === 'cron' && this.skipsNow(d, action)) {
+      if (action === 'connect') this.log({ ...entry, action: 'skip', ok: true, message: 'Skipped this day (set in the Scheduler)' });
+      return { ok: true, message: 'skipped this day' };
+    }
+    const { attempts: tries, retryDelaySec } = this.prefs.scheduler;
+    const attempts = source === 'cron' ? tries : 1;
+    let r = { ok: false, message: 'The hamVCR add-on is not set up' };
+    for (let i = 1; i <= attempts && this.hamvcr; i++) {
+      try {
+        if (action === 'connect') {
+          const now = ctParts(this.cfg.timezone);
+          r = await this.hamvcr.tune(dvSchedule.tuneBody(d, { from: source === 'manual' ? now.h * 60 + now.mi : null }));
+        } else {
+          r = await this.hamvcr.release(d.id);
+        }
+      } catch (e) {
+        r = { ok: false, message: e.message };
+      }
+      if (r.ok) {
+        if (i > 1) r.message = `${r.message} (try ${i} of ${attempts})`;
+        break;
+      }
+      if (i < attempts) await sleep(retryDelaySec * 1000);
+    }
+    this.log({ ...entry, ok: r.ok, message: r.message });
+    if (source === 'cron' && d.oneTime && action === 'disconnect') {
+      d.enabled = false;
+      d.completedAt = new Date().toISOString();
+      this.store.save();
+      this.emit('changed', 'dvSchedules');
+      this.apply();
+    }
+    return r;
   }
 
   _armAnnounce(a) {
@@ -471,6 +536,14 @@ class Scheduler extends EventEmitter {
         s.completedAt = new Date().toISOString();
         changed = true;
         this.log({ scheduleId: s.id, label: s.label, node: s.node, action: 'expired', ok: true, message: 'One-time schedule finished' });
+      }
+    }
+    for (const d of this.dvSchedules) {
+      if (d.oneTime && d.enabled && finalFireStamp(d) < now) {
+        d.enabled = false;
+        d.completedAt = new Date().toISOString();
+        changed = true;
+        this.log({ scheduleId: d.id, label: d.label, kind: 'dv', action: 'expired', ok: true, message: 'One-time schedule finished' });
       }
     }
     for (const a of this.announceSchedules) {

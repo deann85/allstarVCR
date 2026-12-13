@@ -138,7 +138,7 @@ pkg_installed && packaged=1
 # ---------------------------------------------------------------- add-on: hamVCR (Settings -> Add-ons)
 # A separate program with its own service; updating it never restarts or rolls back the dashboard.
 if [[ -x "$PREFIX/bin/hamvcr-addon.sh" ]] && [[ $(dpkg-query -W -f='${Status}' hamvcr 2>/dev/null) == *'ok installed' ]]; then
-  log "$(bash "$PREFIX/bin/hamvcr-addon.sh" upgrade 2>&1 | tail -n 1)"
+  log "$(TOKEN_DEST="$PREFIX/data/hamvcr-token" TOKEN_OWNER="$RUN_USER" bash "$PREFIX/bin/hamvcr-addon.sh" upgrade 2>&1 | tail -n 1)"
 fi
 
 # ---------------------------------------------------------------- Node.js (same major only)

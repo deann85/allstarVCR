@@ -7,6 +7,7 @@ import { DAYS, fmtTime, fmtDate, fmtStamp, toMin, prefs, ctParts, tz, pad } from
 import Modal from '../components/Modal.vue';
 import ScheduleForm from '../components/ScheduleForm.vue';
 import AnnounceScheduleForm from '../components/AnnounceScheduleForm.vue';
+import DvScheduleForm from '../components/DvScheduleForm.vue';
 import CronImportCard from '../components/CronImportCard.vue';
 import CoverageView from '../components/CoverageView.vue';
 
@@ -67,6 +68,53 @@ function removeAnn(s) {
   attempt(() => api.del(`/announceSchedules/${s.id}`), 'Schedule deleted').then(loadAnn);
 }
 const everyLabel = (m) => (m < 60 ? `${m} min` : `${m / 60} h`);
+
+// ------------------------------------------------------------------ digital voice schedules (hamVCR add-on)
+const dvs = ref([]);
+const hamvcr = ref(null); // Settings -> Add-ons state: offered once hamVCR is installed
+const dvNow = ref(null); // what hamVCR is tuned to right now
+const editingDv = ref(null);
+async function loadDv() {
+  [dvs.value, hamvcr.value] = await Promise.all([api.get('/dvSchedules').catch(() => dvs.value), api.get('/addons/hamvcr').catch(() => hamvcr.value)]);
+  dvNow.value = hamvcr.value?.installed ? await api.get('/dvSchedules-status').catch(() => null) : null;
+}
+onMounted(loadDv);
+watch(() => live.rev.dvSchedules, loadDv);
+// The schedule's own end time (hamVCR is told a few minutes more, so it ends by itself if we can't tell it).
+const dvEnd = computed(() => {
+  const t = dvNow.value?.tune;
+  const sch = t && dvs.value.find((x) => x.id === t.id);
+  return sch ? fmtTime(sch.disconnect, prefs.h24) : t ? new Date(t.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : '';
+});
+const sortedDv = computed(() => [...dvs.value].sort((a, b) => Number(b.enabled) - Number(a.enabled) || toMin(a.connect) - toMin(b.connect)));
+const blankDv = () => ({ label: '', mode: 'DMR', tg: '', connect: '19:00', disconnect: '20:00', days: [2], oneTime: false, date: ctParts().date, enabled: true });
+async function saveDv(draft) {
+  const r = draft.id
+    ? await attempt(() => api.put(`/dvSchedules/${draft.id}`, draft), 'Schedule updated')
+    : await attempt(() => api.post('/dvSchedules', draft), 'Digital voice schedule created');
+  if (r) {
+    editingDv.value = null;
+    loadDv();
+  }
+}
+const toggleDv = (s) => attempt(() => api.put(`/dvSchedules/${s.id}`, { enabled: !s.enabled }), `${s.label} ${s.enabled ? 'disabled' : 'enabled'}`).then(loadDv);
+const dvBusy = ref('');
+async function runDv(s, action) {
+  dvBusy.value = s.id;
+  const r = await attempt(() => api.post(`/dvSchedules/${s.id}/run`, { action }));
+  dvBusy.value = '';
+  if (r) toast(r.message, r.ok ? 'ok' : 'warn');
+  loadDv();
+}
+function removeDv(s) {
+  if (confirmDel.value !== s.id) {
+    confirmDel.value = s.id;
+    setTimeout(() => confirmDel.value === s.id && (confirmDel.value = null), 3500);
+    return;
+  }
+  confirmDel.value = null;
+  attempt(() => api.del(`/dvSchedules/${s.id}`), 'Schedule deleted').then(loadDv);
+}
 
 const sorted = computed(() =>
   [...schedules.value].sort((a, b) => Number(b.enabled) - Number(a.enabled) || toMin(a.connect) - toMin(b.connect))
@@ -136,6 +184,7 @@ const actionCls = (a) =>
         <p class="text-sm text-zinc-500">Automatically link and unlink nodes, and play announcements, on a schedule. All times are {{ tz.name }} ({{ tz.id }}).</p>
       </div>
       <div class="flex gap-2">
+        <button v-if="hamvcr?.installed" class="btn" @click="editingDv = blankDv()">+ Digital voice</button>
         <button class="btn" @click="editingAnn = blankAnn()">+ Announcement</button>
         <button class="btn btn-primary" @click="editing = blank()">+ New Schedule</button>
       </div>
@@ -300,6 +349,60 @@ const actionCls = (a) =>
       </ul>
     </section>
 
+    <section v-if="dvs.length || hamvcr?.installed" class="panel overflow-hidden" aria-labelledby="dv-title">
+      <div class="panel-title px-4 pt-4">
+        <span id="dv-title">Digital voice · hamVCR</span>
+        <span class="font-mono normal-case tracking-normal text-zinc-500">{{ dvs.filter((s) => s.enabled).length }} active</span>
+      </div>
+      <p class="px-4 text-sm text-zinc-400">
+        <template v-if="!hamvcr?.installed">hamVCR is not installed, so these don't run. Install it under <router-link to="/settings/addons" class="text-amber-400 underline">Settings → Add-ons</router-link>.</template>
+        <template v-else-if="dvNow?.tune">Recording now: <b class="text-zinc-200">{{ dvNow.tune.label }}</b> until {{ dvEnd }}.</template>
+        <template v-else-if="dvNow && !dvNow.reachable" ><span class="text-red-400">{{ dvNow.error }}</span></template>
+        <template v-else>hamVCR is on its own setting. Schedules here switch it to a net's talkgroup, room or reflector, then back.</template>
+      </p>
+      <p v-if="!dvs.length" class="px-4 pb-4 pt-2 text-sm text-zinc-500">No digital voice schedules yet: <button class="text-amber-400 underline" @click="editingDv = blankDv()">add one</button>.</p>
+      <ul class="mt-2 divide-y divide-zinc-800/80">
+        <li v-for="s in sortedDv" :key="s.id" class="flex flex-wrap items-center gap-x-5 gap-y-3 px-4 py-3" :class="!s.enabled && 'opacity-50'">
+          <button class="switch" :class="s.enabled && 'switch-on'" role="switch" :aria-checked="s.enabled" :title="s.enabled ? 'Disable' : 'Enable'" @click="toggleDv(s)">
+            <span class="switch-knob"></span>
+          </button>
+          <div class="min-w-[12rem] flex-1">
+            <div class="flex flex-wrap items-center gap-2">
+              <span class="font-semibold text-zinc-100">{{ s.label }}</span>
+              <span class="badge bg-sky-500/15 text-sky-300">{{ s.mode === 'YSF' ? 'Fusion' : s.mode }}</span>
+              <span v-if="dvNow?.tune?.id === s.id" class="badge bg-red-500/15 text-red-300">● recording</span>
+            </div>
+            <div v-if="s.network !== s.label || s.completedAt" class="text-sm text-zinc-400">{{ s.network !== s.label ? s.network : '' }}<span v-if="s.completedAt" class="ml-2 text-xs text-zinc-500">completed</span></div>
+          </div>
+          <div class="font-mono text-sm">
+            <span class="text-amber-400">{{ fmtTime(s.connect, prefs.h24) }}</span><span class="text-zinc-500"> → </span><span class="text-amber-400">{{ fmtTime(s.disconnect, prefs.h24) }}</span>
+            <span class="ml-1 text-[10px] text-amber-500">{{ tz.abbr }}</span>
+          </div>
+          <div class="flex gap-1">
+            <template v-if="!s.oneTime">
+              <span
+                v-for="d in DAYS"
+                :key="d.v"
+                class="w-8 rounded py-0.5 text-center text-[10px] font-bold"
+                :class="s.days.includes(d.v) ? 'bg-amber-500/90 text-zinc-950' : 'bg-zinc-800 text-zinc-600'"
+              >{{ d.l }}</span>
+            </template>
+            <span v-else class="badge bg-zinc-800 py-1 text-zinc-300">Once · {{ fmtDate(s.date, { weekday: 'short', month: 'short', day: 'numeric' }) }}</span>
+          </div>
+          <div class="ml-auto flex gap-1">
+            <button v-if="dvNow?.tune?.id === s.id" class="btn btn-ghost btn-xs" :disabled="dvBusy === s.id" @click="runDv(s, 'disconnect')">Stop now</button>
+            <button v-else class="btn btn-ghost btn-xs" :disabled="dvBusy === s.id || !hamvcr?.installed" title="Switch hamVCR to it now, until its end time" @click="runDv(s, 'connect')">
+              {{ dvBusy === s.id ? 'Tuning…' : 'Start now' }}
+            </button>
+            <button class="btn btn-xs" @click="editingDv = { ...s }">Edit</button>
+            <button class="btn btn-xs" :class="confirmDel === s.id ? 'btn-danger animate-pulse' : 'hover:border-red-700'" @click="removeDv(s)">
+              {{ confirmDel === s.id ? 'Confirm' : 'Delete' }}
+            </button>
+          </div>
+        </li>
+      </ul>
+    </section>
+
     <!-- History -->
     <section class="panel overflow-hidden">
       <div class="panel-title px-4 pt-4">
@@ -324,7 +427,7 @@ const actionCls = (a) =>
             </tr>
             <tr v-for="h in live.history" :key="h.id" class="border-b border-zinc-800/60">
               <td class="whitespace-nowrap px-4 py-1.5 text-zinc-400">{{ fmtStamp(h.ts, prefs.h24) }}</td>
-              <td class="px-4 py-1.5 font-sans text-zinc-200">{{ h.label || '—' }} <span v-if="h.node" class="font-mono text-amber-300/80">{{ h.node }}</span></td>
+              <td class="px-4 py-1.5 font-sans text-zinc-200">{{ h.label || '—' }} <span v-if="h.node" class="font-mono text-amber-300/80">{{ h.node }}</span><span v-else-if="h.kind === 'dv' && h.network !== h.label" class="text-sky-300/80">{{ h.network }}</span></td>
               <td class="px-4 py-1.5" :class="actionCls(h.action)">{{ h.action }}</td>
               <td class="px-4 py-1.5"><span :class="h.ok ? 'text-emerald-400' : 'text-red-400'">{{ h.ok ? 'OK' : 'FAIL' }}</span></td>
               <td class="px-4 py-1.5 text-zinc-500">{{ h.source }}</td>
@@ -337,6 +440,9 @@ const actionCls = (a) =>
 
     <Modal v-if="editingAnn" :title="editingAnn.id ? 'Edit Announcement Schedule' : 'Schedule an Announcement'" @close="editingAnn = null">
       <AnnounceScheduleForm :initial="editingAnn" :announcements="library" @save="saveAnn" @cancel="editingAnn = null" />
+    </Modal>
+    <Modal v-if="editingDv" :title="editingDv.id ? 'Edit Digital Voice Schedule' : 'New Digital Voice Schedule'" @close="editingDv = null">
+      <DvScheduleForm :initial="editingDv" @save="saveDv" @cancel="editingDv = null" />
     </Modal>
     <Modal v-if="editing" :title="editing.id ? 'Edit Schedule' : 'New Schedule'" @close="editing = null">
       <ScheduleForm :initial="editing" @save="save" @cancel="editing = null" />
