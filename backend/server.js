@@ -35,7 +35,7 @@ const { Recorder } = require('./src/recorder');
 const usb = require('./src/usb');
 const addons = require('./src/addons');
 const dvSchedule = require('./src/dv-schedule');
-const { HamvcrClient } = require('./src/hamvcr-client');
+const { HamvcrClient, summarizeLive } = require('./src/hamvcr-client');
 const { Backups, takeRestoreResult } = require('./src/backup');
 const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
@@ -202,6 +202,16 @@ const hamvcrClient = cfg.ami?.mock
       release: async (id) => {
         if (mockTune?.id === id) mockTune = null;
         return { ok: true, message: "Back to hamVCR's own setting (simulated)" };
+      },
+      live: async () => {
+        const t = mockTune && mockTune.until > Date.now() ? mockTune : null;
+        return {
+          net: t ? { mode: t.mode, network: t.label, link: 'online' } : { mode: 'D-STAR', network: 'REF001 C', link: 'online' },
+          tune: t ? { label: t.label, until: t.until } : null,
+          onAir: Date.now() % 60000 < 20000 ? { call: 'N0DEMO', name: 'Demo', start: Date.now() - (Date.now() % 60000) } : null,
+          lastHeard: { call: 'K0TEST', name: 'Test', start: Date.now() - 90e3, secs: 12.4 },
+          listeners: 0,
+        };
       },
     }
   : new HamvcrClient(cfg);
@@ -798,12 +808,35 @@ const hamvcrView = async () => {
   };
 };
 api.get('/addons/hamvcr', wrap(() => hamvcrView()));
+// Dashboard Digital voice card. Cached briefly so several open tabs ask hamVCR once.
+let dvLive = { at: 0, data: null, state: null, stateAt: 0 };
+api.get('/addons/hamvcr/live', wrap(async () => {
+  const now = Date.now();
+  if (dvLive.data && now - dvLive.at < 4000) return dvLive.data;
+  if (!dvLive.state || now - dvLive.stateAt > 60000) {
+    dvLive.state = await addons.hamvcrState(cfg);
+    dvLive.stateAt = now;
+  }
+  const { installed, port } = dvLive.state;
+  let data = { installed, port, reachable: false };
+  if (installed) {
+    try {
+      data = { installed, port, reachable: true, ...summarizeLive(await hamvcrClient.live()) };
+    } catch (e) {
+      data.error = e.message;
+    }
+  }
+  dvLive = { ...dvLive, at: now, data };
+  return data;
+}));
 api.post('/addons/hamvcr', wrap((req) => {
   nodeManager.hamvcrInstall(req.body?.mode === 'm17' ? 'm17' : 'full');
+  dvLive.stateAt = 0; // the dashboard card looks again
   return hamvcrView();
 }));
 api.delete('/addons/hamvcr', wrap(() => {
   nodeManager.hamvcrRemove();
+  dvLive.stateAt = 0; // the dashboard card looks again
   return hamvcrView();
 }));
 

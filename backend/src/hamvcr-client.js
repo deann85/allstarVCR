@@ -27,8 +27,8 @@ class HamvcrClient {
     }
   }
 
-  async _call(method, p, body) {
-    const token = this._token();
+  async _call(method, p, body, { auth = true } = {}) {
+    const token = auth ? this._token() : null;
     const data = body ? JSON.stringify(body) : null;
     return new Promise((resolve, reject) => {
       const req = http.request(
@@ -38,7 +38,7 @@ class HamvcrClient {
           path: p,
           method,
           timeout: 10000,
-          headers: { Authorization: `Bearer ${token}`, ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
+          headers: { ...(token ? { Authorization: `Bearer ${token}` } : {}), ...(data ? { 'Content-Type': 'application/json', 'Content-Length': Buffer.byteLength(data) } : {}) },
         },
         (res) => {
           let text = '';
@@ -67,6 +67,11 @@ class HamvcrClient {
 
   status() {
     return this._call('GET', '/api/tune');
+  }
+
+  /** hamVCR's own dashboard status (public on this computer, no key needed): network, link, who is talking. */
+  live() {
+    return this._call('GET', '/api/status', null, { auth: false });
   }
 
   /**
@@ -98,4 +103,24 @@ class HamvcrClient {
   }
 }
 
-module.exports = { HamvcrClient };
+/**
+ * The dashboard's Digital voice card: just what it shows, from hamVCR's /api/status.
+ * link: online | linking | offline | refused | unknown (hamVCR 0.1.3+ reports D-STAR too).
+ */
+function summarizeLive(st) {
+  const net = st?.net || {};
+  const who = (x) => (x ? { call: String(x.call || ''), name: String(x.name || ''), tg: x.tg ?? null, start: +x.start || null, secs: x.secs ?? null } : null);
+  return {
+    mode: String(net.mode || ''),
+    network: String(net.network || ''),
+    talkgroups: Array.isArray(net.talkgroups) ? net.talkgroups.slice(0, 20) : [],
+    link: String(net.link || 'unknown'),
+    linkNote: String(net.linkNote || ''),
+    tune: st?.tune ? { label: String(st.tune.label || ''), until: +st.tune.until || null } : null,
+    onAir: who(st?.onAir),
+    lastHeard: who(st?.lastHeard),
+    listeners: +st?.listeners || 0,
+  };
+}
+
+module.exports = { HamvcrClient, summarizeLive };

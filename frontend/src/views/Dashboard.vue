@@ -6,6 +6,7 @@ import FavoritesGrid from '../components/FavoritesGrid.vue';
 import RecorderCard from '../components/RecorderCard.vue';
 import RecordingNodes from '../components/RecordingNodes.vue';
 import WeatherCard from '../components/WeatherCard.vue';
+import DigitalVoiceCard from '../components/DigitalVoiceCard.vue';
 </script>
 
 <template>
@@ -19,6 +20,7 @@ import WeatherCard from '../components/WeatherCard.vue';
       </div>
       <div class="space-y-4">
         <RecorderCard />
+        <DigitalVoiceCard />
         <WeatherCard />
       </div>
     </div>

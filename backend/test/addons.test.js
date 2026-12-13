@@ -52,3 +52,21 @@ test('probe: true only for a 200 from /api/status', async () => {
   await new Promise((r) => srv.on('close', r));
   assert.strictEqual(await probe(port), false);
 });
+
+test('Digital voice card: summarizes hamVCR status', () => {
+  const { summarizeLive } = require('../src/hamvcr-client');
+  const s = summarizeLive({
+    net: { mode: 'D-STAR', network: 'REF058 C', link: 'refused', linkNote: 'not registered', talkgroups: [] },
+    tune: { label: 'Tuesday net', until: 5 },
+    onAir: { call: 'N0DEMO', name: 'Demo', start: 1, extra: 'x' },
+    lastHeard: null,
+    listeners: '2',
+  });
+  assert.deepStrictEqual(s, {
+    mode: 'D-STAR', network: 'REF058 C', talkgroups: [], link: 'refused', linkNote: 'not registered',
+    tune: { label: 'Tuesday net', until: 5 },
+    onAir: { call: 'N0DEMO', name: 'Demo', tg: null, start: 1, secs: null },
+    lastHeard: null, listeners: 2,
+  });
+  assert.strictEqual(summarizeLive({}).link, 'unknown');
+});
