@@ -656,15 +656,18 @@ a Fusion room, a P25 or NXDN reflector, a D-STAR reflector module or an M17 modu
 
 **Settings → Terminal** is a command line on the node in the browser, for when you'd otherwise need
 SSH. Type the Linux user to log in as (for example the account you made when setting up the Pi);
-it asks for **that account's own password** (it runs `su -l USER`), and from then on it is that
-user's normal shell, `sudo` included. Type `exit` to log out.
+it asks for **that account's own password** (the system's own `login`, as at the node's keyboard,
+and logged like an SSH login), and from then on it is that user's normal shell, `sudo` included.
+Type `exit` to log out. The dashboard itself never gets a shell: systemd starts a small root helper
+(`allstarvcr-term.socket`) for each terminal, which only the dashboard's user can reach.
 
 - Only from your home network (or VPN): never from a public address, even through a proxy.
 - Only with a dashboard login (an admin user and password set), and it can be switched off under
   **Settings → General → Terminal**.
 - System accounts (like `asterisk`, which the dashboard runs as) can't be used. At most 3 terminals
   at once; one closes after 30 minutes without typing, and closing the page ends what was running.
-- Opening and closing are logged (Linux user, address, dashboard login); what you type isn't.
+- Opening and closing are logged (Linux user, address, dashboard login; `login` also records it in
+  the system's auth log); what you type isn't.
 - Needs Python 3 (part of Raspberry Pi OS and ASL3 installs).
 
 ### Calendar and public widget (QRZ)

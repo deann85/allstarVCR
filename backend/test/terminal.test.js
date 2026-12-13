@@ -35,3 +35,12 @@ test('terminal: refuses a bad user name before starting anything', () => {
   assert.strictEqual(sent[0].t, 'exit');
   assert.strictEqual(t.sessions.size, 0);
 });
+
+test('terminal: frames for the helper', () => {
+  const { frame } = require('../src/terminal');
+  assert.deepStrictEqual(frame('u', 'n0demo 24 80 192.168.1.5'), Buffer.concat([Buffer.from([0x75, 0, 24]), Buffer.from('n0demo 24 80 192.168.1.5')]));
+  const big = frame('d', Buffer.alloc(70000, 0x61));
+  assert.strictEqual(big.length, 70000 + 6); // two frames
+  assert.strictEqual(big.readUInt16BE(1), 65535);
+  assert.strictEqual(big.readUInt16BE(3 + 65535 + 1), 70000 - 65535);
+});

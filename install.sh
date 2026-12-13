@@ -65,9 +65,10 @@ if [[ "${1:-}" == "uninstall" ]]; then
   say "Removing service $SERVICE and $PREFIX"
   # An open remote help session (and its temporary login) goes first.
   [[ -x "$PREFIX/bin/support-session.sh" ]] && PREFIX="$PREFIX" RUN_USER="$RUN_USER" "$PREFIX/bin/support-session.sh" stop >/dev/null 2>&1
-  systemctl disable --now "$SERVICE" "$SERVICE-update.timer" "$SERVICE-update.path" "$SERVICE-node.path" 2>/dev/null || true
+  systemctl disable --now "$SERVICE" "$SERVICE-update.timer" "$SERVICE-update.path" "$SERVICE-node.path" "$SERVICE-term.socket" 2>/dev/null || true
   rm -f "/etc/systemd/system/$SERVICE.service" "/etc/systemd/system/$SERVICE-update.service" "/etc/systemd/system/$SERVICE-update.timer" \
-    "/etc/systemd/system/$SERVICE-update.path" "/etc/systemd/system/$SERVICE-node.service" "/etc/systemd/system/$SERVICE-node.path"
+    "/etc/systemd/system/$SERVICE-update.path" "/etc/systemd/system/$SERVICE-node.service" "/etc/systemd/system/$SERVICE-node.path" \
+    "/etc/systemd/system/$SERVICE-term.socket" "/etc/systemd/system/$SERVICE-term@.service"
   # Our automatic OS security update settings (the unattended-upgrades package itself is left installed).
   rm -f "/etc/apt/apt.conf.d/52$SERVICE-security-updates" "/etc/systemd/system/apt-daily-upgrade.timer.d/$SERVICE.conf"
   rmdir /etc/systemd/system/apt-daily-upgrade.timer.d 2>/dev/null || true
@@ -320,8 +321,39 @@ EOF
   sed -e "s|@PREFIX@|$PREFIX|g" -e "s|@SERVICE@|$SERVICE|g" "$SRC/deploy/allstarvcr-node.path.example" | grep -v '^#' \
     >"/etc/systemd/system/$SERVICE-node.path"
 fi
+# Settings -> Terminal: systemd starts bin/term-pty.py as root for each connection, outside the
+# dashboard's sandbox; only the dashboard's user may connect, and /bin/login asks for the password.
+PY3=$(command -v python3 || true)
+if [[ -n "$PY3" ]]; then
+  cat >"/etc/systemd/system/$SERVICE-term.socket" <<EOF
+[Unit]
+Description=allstarVCR web terminal (Settings -> Terminal)
+
+[Socket]
+ListenStream=/run/$SERVICE-term.sock
+Accept=yes
+SocketUser=root
+SocketGroup=$RUN_USER
+SocketMode=0660
+MaxConnections=3
+
+[Install]
+WantedBy=sockets.target
+EOF
+  cat >"/etc/systemd/system/$SERVICE-term@.service" <<EOF
+[Unit]
+Description=allstarVCR web terminal session
+
+[Service]
+ExecStart=$PY3 -I $PREFIX/bin/term-pty.py
+StandardInput=socket
+StandardOutput=socket
+StandardError=journal
+EOF
+fi
 systemctl daemon-reload
 enable_now "$SERVICE-update.path" >/dev/null 2>&1
+[[ -f "/etc/systemd/system/$SERVICE-term.socket" ]] && enable_now "$SERVICE-term.socket" >/dev/null 2>&1
 [[ -f "/etc/systemd/system/$SERVICE-node.path" ]] && enable_now "$SERVICE-node.path" >/dev/null 2>&1
 
 if [[ "$want_updates" != "yes" ]]; then

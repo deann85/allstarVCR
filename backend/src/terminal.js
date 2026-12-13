@@ -2,21 +2,37 @@
 /**
  * Settings -> Terminal: a command line on this node in the browser (/ws/terminal).
  *
- * allstarVCR runs as the asterisk user, so the browser never gets that account: bin/term-pty.py runs
- * "su -l USER" on a pseudo-terminal, and su asks for that Linux account's own password. server.js
- * only lets the WebSocket in from the home network, with a dashboard login, when it is turned on.
+ * The dashboard runs as the asterisk user inside a systemd sandbox (no setuid, read-only system), so
+ * it never starts a shell itself. It connects to /run/allstarvcr-term.sock, where systemd starts
+ * bin/term-pty.py as root for each connection, outside the sandbox; that runs the system's own
+ * /bin/login, which asks for the Linux account's own password. server.js only lets the WebSocket in
+ * from the home network, with a dashboard login, when it is turned on.
  *
  * WebSocket frames: browser -> server binary = keystrokes, text = JSON {t:'size',rows,cols};
  * server -> browser binary = terminal output, text = JSON {t:'exit', message}.
+ * Socket frames to the helper: 1 type byte + 2-byte big-endian length + payload (see term-pty.py).
  */
-const path = require('path');
 const fs = require('fs');
-const { spawn } = require('child_process');
+const net = require('net');
 
-const HELPER = path.join(__dirname, '..', '..', 'bin', 'term-pty.py');
+const SOCKET = process.env.TERMINAL_SOCKET || '/run/allstarvcr-term.sock';
 const MAX_SESSIONS = 3;
 const IDLE_MS = 30 * 60e3; // nothing typed for 30 minutes: hang up
 const USER_RE = /^[a-z_][a-z0-9_.-]{0,31}$/;
+
+/** One frame for term-pty.py; long keystroke data is split into several. */
+function frame(type, payload) {
+  const buf = Buffer.isBuffer(payload) ? payload : Buffer.from(String(payload));
+  const out = [];
+  for (let i = 0; i === 0 || i < buf.length; i += 65535) {
+    const part = buf.subarray(i, i + 65535);
+    const head = Buffer.alloc(3);
+    head.write(type, 0, 'latin1');
+    head.writeUInt16BE(part.length, 1);
+    out.push(head, part);
+  }
+  return Buffer.concat(out);
+}
 
 /** Accounts someone can log in as (a real shell): the names the page offers. */
 function loginUsers(passwd = '/etc/passwd') {
@@ -33,9 +49,8 @@ function loginUsers(passwd = '/etc/passwd') {
     .map((p) => p[0]);
 }
 
-function available() {
-  if (!fs.existsSync(HELPER)) return 'This copy of allstarVCR has no terminal helper (bin/term-pty.py).';
-  if (!['/usr/bin/python3', '/bin/python3'].some((f) => fs.existsSync(f))) return 'The terminal needs Python 3: sudo apt install python3';
+function available(socket = SOCKET) {
+  if (!fs.existsSync(socket)) return 'The terminal helper is not set up on this node yet: it comes with the allstarVCR package (Settings → Updates → Update now).';
   return '';
 }
 
@@ -60,42 +75,39 @@ class Terminals {
     if (!USER_RE.test(String(user || ''))) return bye('Type the Linux user name to log in as.');
     if (this.sessions.size >= MAX_SESSIONS) return bye(`${MAX_SESSIONS} terminals are already open. Close one first.`);
 
-    const child = spawn('python3', [HELPER, user, String(rows | 0 || 24), String(cols | 0 || 80)], {
-      stdio: ['pipe', 'pipe', 'pipe', 'pipe'],
-      env: { PATH: '/usr/sbin:/usr/bin:/sbin:/bin', LANG: process.env.LANG || 'C.UTF-8' },
-    });
-    const ctl = child.stdio[3];
-    this.sessions.add(child);
+    const sock = net.connect(SOCKET);
+    this.sessions.add(sock);
+    const addr = String(who.split(/[ ,]/)[0] || '').replace(/^::ffff:/, '').replace(/[^0-9A-Fa-f:.]/g, '') || 'unknown';
+    sock.write(frame('u', `${user} ${rows | 0 || 24} ${cols | 0 || 80} ${addr === 'unknown' ? '0.0.0.0' : addr}`));
     this.log.log(`[terminal] opened for Linux user ${user} (${who})`);
     const started = Date.now();
     let idle = null;
+    let ended = false;
+    const end = (message) => {
+      if (ended) return;
+      ended = true;
+      clearTimeout(idle);
+      this.sessions.delete(sock);
+      sock.destroy();
+      this.log.log(`[terminal] closed for Linux user ${user} after ${Math.round((Date.now() - started) / 1000)} s`);
+      bye(message);
+    };
     const poke = () => {
       clearTimeout(idle);
-      idle = setTimeout(() => {
-        bye('Closed after 30 minutes without typing.');
-        child.stdin.end();
-      }, IDLE_MS);
+      idle = setTimeout(() => end('Closed after 30 minutes without typing.'), IDLE_MS);
     };
     poke();
 
-    child.stdout.on('data', (d) => {
+    sock.on('data', (d) => {
       if (ws.readyState === 1) ws.send(d, { binary: true });
     });
-    child.stderr.on('data', (d) => this.log.warn(`[terminal] ${String(d).trim()}`));
-    child.on('error', (e) => bye(`Could not start the terminal: ${e.message}`));
-    child.on('exit', () => {
-      clearTimeout(idle);
-      this.sessions.delete(child);
-      this.log.log(`[terminal] closed for Linux user ${user} after ${Math.round((Date.now() - started) / 1000)} s`);
-      bye('Logged out.');
-    });
-    ctl.on('error', () => {});
-    child.stdin.on('error', () => {});
+    sock.on('error', (e) => end(e.code === 'ENOENT' || e.code === 'ECONNREFUSED' ? available() || 'The terminal helper is not running.' : `Terminal: ${e.message}`));
+    sock.on('close', () => end('Logged out.'));
 
     ws.on('message', (data, isBinary) => {
       if (isBinary) {
         poke();
-        if (child.stdin.writable) child.stdin.write(data);
+        if (sock.writable) sock.write(frame('d', data));
         return;
       }
       let m;
@@ -104,13 +116,10 @@ class Terminals {
       } catch {
         return;
       }
-      if (m?.t === 'size' && Number.isInteger(m.rows) && Number.isInteger(m.cols) && ctl.writable) ctl.write(`${m.rows} ${m.cols}\n`);
+      if (m?.t === 'size' && Number.isInteger(m.rows) && Number.isInteger(m.cols) && sock.writable) sock.write(frame('s', `${m.rows} ${m.cols}`));
     });
-    ws.on('close', () => {
-      clearTimeout(idle);
-      child.stdin.end(); // the helper hangs up the shell
-    });
+    ws.on('close', () => end('Closed.')); // the helper hangs up the shell
   }
 }
 
-module.exports = { Terminals, loginUsers, available, USER_RE };
+module.exports = { Terminals, loginUsers, available, frame, USER_RE, SOCKET };
