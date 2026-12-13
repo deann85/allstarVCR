@@ -13,6 +13,7 @@ import Streaming from './views/Streaming.vue';
 import TvStation from './views/TvStation.vue';
 import Radio from './views/Radio.vue';
 import Backup from './views/Backup.vue';
+import Addons from './views/Addons.vue';
 import Announcements from './views/Announcements.vue';
 import Weather from './views/Weather.vue';
 import SettingsLayout from './views/SettingsLayout.vue';
@@ -52,6 +53,7 @@ const router = createRouter({
         { path: 'weather', component: Weather, meta: { title: 'Weather' } },
         { path: 'radio', component: Radio, meta: { title: 'Radio' } },
         { path: 'backup', component: Backup, meta: { title: 'Backup' } },
+        { path: 'addons', component: Addons, meta: { title: 'Add-ons' } },
       ],
     },
     // Their old addresses (bookmarks, links in older messages).

@@ -302,6 +302,7 @@ install -m 755 "$SRC/bin/asl-regmode.sh" "$PREFIX/bin/asl-regmode.sh"
 install -m 755 "$SRC/bin/allstarvcr-check.sh" "$PREFIX/bin/allstarvcr-check.sh"
 install -m 755 "$SRC/bin/cron-import.sh" "$PREFIX/bin/cron-import.sh"
 install -m 755 "$SRC/bin/support-session.sh" "$PREFIX/bin/support-session.sh"
+install -m 755 "$SRC/bin/hamvcr-addon.sh" "$PREFIX/bin/hamvcr-addon.sh"
 install -m 644 "$SRC/bin/support-keys.pub" "$PREFIX/bin/support-keys.pub"
 if [[ -x /usr/bin/node-setup && -f "$SRC/deploy/allstarvcr-node.path.example" ]]; then
   cat >"/etc/systemd/system/$SERVICE-node.service" <<EOF

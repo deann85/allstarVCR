@@ -26,7 +26,8 @@
 #    cron-import / cron-restore: moves the crontab's net links into the scheduler / puts them back,
 #    see bin/cron-import.sh. usb-mount / usb-eject: "uuid": a USB drive's filesystem UUID; mounts
 #    it at $USB_ROOT/<uuid> for recordings (and in /etc/fstab, so it's back after a reboot) / unmounts it)
-#    support-start / support-stop: "Get remote help", see bin/support-session.sh.   (add without a password: reuse that node's password; AllStarLink gives every
+#    support-start / support-stop: "Get remote help", see bin/support-session.sh.
+#    hamvcr-install ("mode": full | m17) / hamvcr-remove: Settings -> Add-ons -> hamVCR, see bin/hamvcr-addon.sh.   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -89,7 +90,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | time-sync | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot | support-start | support-stop) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | time-sync | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot | support-start | support-stop | hamvcr-install | hamvcr-remove) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -600,6 +601,28 @@ if [[ "$action" == support-* ]]; then
   log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
   last=$(tail -n 1 <<<"$out")
   case "$last" in OK\ *) result true "${last#OK }" ;; FAIL\ *) result false "${last#FAIL }" ;; *) result false "Remote help stopped unexpectedly: ${last:0:200}" ;; esac
+  exit 0
+fi
+
+# ---------------------------------------------------------------- add-on: hamVCR (bin/hamvcr-addon.sh)
+# hamVCR (hamvcr.com) records DMR, System Fusion, P25, NXDN and M17. A separate program from its own
+# signed repository; "full" adds DVSwitch for the DMR/Fusion/P25/NXDN networks, "m17" doesn't.
+if [[ "$action" == hamvcr-* ]]; then
+  HV="$(cd "$(dirname "$0")" && pwd)/hamvcr-addon.sh"
+  [[ -f "$HV" ]] || fail "This installation has no add-ons yet (update allstarVCR)."
+  if [[ "$action" == hamvcr-install ]]; then
+    [[ "$mode" == full || "$mode" == m17 ]] || fail "Unknown hamVCR choice \"$mode\""
+    out=$(bash "$HV" install "$mode" 2>&1)
+    # The dashboard links to hamVCR's port; hamVCR's own settings file is readable by root only.
+    hvport=$(sed -n 's/.*"httpPort"[^0-9]*\([0-9]*\).*/\1/p' /etc/hamvcr/hamvcr.json 2>/dev/null | head -n 1)
+    printf '{"port":%s}\n' "${hvport:-8073}" >"$PREFIX/data/hamvcr-addon.json"
+    chown "$RUN_USER:$RUN_USER" "$PREFIX/data/hamvcr-addon.json" 2>/dev/null || true
+  else
+    out=$(bash "$HV" remove 2>&1)
+  fi
+  log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
+  last=$(tail -n 1 <<<"$out")
+  case "$last" in OK\ *) result true "${last#OK }" ;; FAIL\ *) result false "${last#FAIL }" ;; *) result false "The hamVCR add-on stopped unexpectedly: ${last:0:200}" ;; esac
   exit 0
 fi
 

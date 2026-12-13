@@ -1,0 +1,54 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const http = require('http');
+const { dvswitchSupported, hamvcrPort, hamvcrState, probe } = require('../src/addons');
+
+const tmp = () => fs.mkdtempSync(path.join(os.tmpdir(), 'addons-'));
+const osRelease = (text) => {
+  const f = path.join(tmp(), 'os-release');
+  fs.writeFileSync(f, text);
+  return f;
+};
+
+test('DVSwitch: Debian and Raspberry Pi OS bookworm/trixie on amd64, arm64, armhf only', () => {
+  const bookworm = osRelease('PRETTY_NAME="Debian GNU/Linux 12 (bookworm)"\nID=debian\nVERSION_CODENAME=bookworm\n');
+  assert.strictEqual(dvswitchSupported(bookworm, 'x64'), true);
+  assert.strictEqual(dvswitchSupported(bookworm, 'arm64'), true);
+  assert.strictEqual(dvswitchSupported(bookworm, 'arm'), true);
+  assert.strictEqual(dvswitchSupported(bookworm, 'ia32'), false);
+  assert.strictEqual(dvswitchSupported(osRelease('ID=raspbian\nID_LIKE=debian\nVERSION_CODENAME=trixie\n'), 'arm'), true);
+  assert.strictEqual(dvswitchSupported(osRelease('ID=debian\nVERSION_CODENAME=bullseye\n'), 'x64'), false);
+  assert.strictEqual(dvswitchSupported(osRelease('ID=ubuntu\nID_LIKE=debian\nVERSION_CODENAME=noble\n'), 'x64'), false);
+  assert.strictEqual(dvswitchSupported('/nonexistent/os-release', 'x64'), false);
+});
+
+test('hamVCR port: the one the helper recorded, else 8073', () => {
+  const dataDir = tmp();
+  assert.strictEqual(hamvcrPort({ dataDir }), 8073);
+  fs.writeFileSync(path.join(dataDir, 'hamvcr-addon.json'), '{"port":8090}');
+  assert.strictEqual(hamvcrPort({ dataDir }), 8090);
+  fs.writeFileSync(path.join(dataDir, 'hamvcr-addon.json'), '{"port":"8090; rm"}');
+  assert.strictEqual(hamvcrPort({ dataDir }), 8073);
+});
+
+test('mock mode: installed when the simulated install wrote its file', async () => {
+  const dataDir = tmp();
+  const cfg = { dataDir, ami: { mock: true } };
+  assert.deepStrictEqual(await hamvcrState(cfg), { installed: false, version: null, running: false, port: 8073 });
+  fs.writeFileSync(path.join(dataDir, 'mock-hamvcr.json'), '{"version":"0.1.1"}');
+  assert.deepStrictEqual(await hamvcrState(cfg), { installed: true, version: '0.1.1', running: true, port: 8073 });
+});
+
+test('probe: true only for a 200 from /api/status', async () => {
+  const srv = http.createServer((req, res) => res.writeHead(req.url === '/api/status' ? 200 : 404).end());
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const { port } = srv.address();
+  assert.strictEqual(await probe(port), true);
+  srv.close();
+  await new Promise((r) => srv.on('close', r));
+  assert.strictEqual(await probe(port), false);
+});

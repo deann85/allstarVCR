@@ -247,6 +247,15 @@ class NodeManager {
     return this._request({ action: 'install-tts' });
   }
 
+  /** Settings -> Add-ons -> hamVCR (bin/hamvcr-addon.sh). mode: full (with DVSwitch) | m17. */
+  hamvcrInstall(mode) {
+    if (mode !== 'full' && mode !== 'm17') throw Object.assign(new Error('Choose full or m17.'), { status: 400 });
+    return this._request({ action: 'hamvcr-install', mode });
+  }
+  hamvcrRemove() {
+    return this._request({ action: 'hamvcr-remove' });
+  }
+
   /** What the helper last recorded (DATA_DIR/regmode.json), or null. */
   get regModeSaved() {
     try {
@@ -298,6 +307,7 @@ class NodeManager {
       if (r.action.startsWith('support-')) r.mockMessage = this._mockSupport(r);
       if (r.action === 'usb-mount') require('./usb').mockMount(this.cfg, r.uuid);
       if (r.action === 'usb-eject') require('./usb').mockEject(this.cfg, r.uuid);
+      if (r.action.startsWith('hamvcr-')) r.mockMessage = this._mockHamvcr(r);
       if (r.action === 'regmode') {
         fs.mkdirSync(this.cfg.dataDir, { recursive: true });
         fs.writeFileSync(path.join(this.cfg.dataDir, 'regmode.json'), JSON.stringify({ mode: r.mode, at: r.at }));
@@ -326,7 +336,7 @@ class NodeManager {
     // install WireGuard first, then waits up to ~1 minute for the server and the address check.
     // Leaving beta may install the current release; installing ffmpeg downloads ~50-100 MB of packages.
     const limit =
-      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' || r.action === 'install-scene-browser' || r.action === 'gpu-access' ? 900 : r.action === 'time-sync' ? 720 : r.action === 'backup' || r.action === 'restore' ? 600 : 120) * 1000;
+      (r.action === 'restart' ? 180 : r.action.startsWith('wg-') ? 420 : r.action.startsWith('beta-') ? 600 : r.action === 'install-ffmpeg' || r.action === 'install-scene-browser' || r.action === 'gpu-access' ? 900 : r.action === 'time-sync' ? 720 : r.action.startsWith('hamvcr-') ? 1800 : r.action === 'backup' || r.action === 'restore' ? 600 : 120) * 1000;
     this.timer = setInterval(() => {
       let res = null;
       try {
@@ -404,6 +414,18 @@ class NodeManager {
     execFileSync('tar', ['-czf', path.join(dir, name), '-C', stage, 'manifest.json', 'etc', 'allstarvcr']);
     fs.rmSync(stage, { recursive: true, force: true });
     return `Backup saved: ${name} (simulated)`;
+  }
+
+  /** Development: hamVCR "installed" = DATA_DIR/mock-hamvcr.json (the real check reads dpkg). */
+  _mockHamvcr(r) {
+    const file = path.join(this.cfg.dataDir, 'mock-hamvcr.json');
+    if (r.action === 'hamvcr-remove') {
+      fs.rmSync(file, { force: true });
+      return 'hamVCR is removed. Its recordings are still in /var/lib/hamvcr. (simulated)';
+    }
+    fs.mkdirSync(this.cfg.dataDir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify({ version: '0.1.1', mode: r.mode }));
+    return `hamVCR 0.1.1 is installed${r.mode === 'full' ? ' with DMR, System Fusion, P25 and NXDN' : ''}. Open it on port 8073 to choose what to record. (simulated)`;
   }
 
   _mockSupport(r) {

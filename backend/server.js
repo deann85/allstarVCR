@@ -33,6 +33,7 @@ const { Scheduler } = require('./src/scheduler');
 const qso1 = require('./src/qso1');
 const { Recorder } = require('./src/recorder');
 const usb = require('./src/usb');
+const addons = require('./src/addons');
 const { Backups, takeRestoreResult } = require('./src/backup');
 const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
@@ -761,6 +762,31 @@ api.post('/radio/check', wrap(async (req) => {
 api.post('/radio/module', wrap((req) => {
   nodeManager.programRadio(moduleRequest(req.body || {}));
   return radioHelper();
+}));
+
+// --- Add-ons (Settings -> Add-ons): hamVCR, a separate program (hamvcr.com) installed and removed
+// as root by bin/hamvcr-addon.sh through the node helper. allstarVCR only links to its dashboard.
+const hamvcrView = async () => {
+  const busy = nodeManager.info.busy;
+  const last = nodeManager.saved.lastResult;
+  const mine = (a) => String(a || '').startsWith('hamvcr-');
+  return {
+    ...(await addons.hamvcrState(cfg)),
+    dvswitchOk: Boolean(cfg.ami?.mock) || addons.dvswitchSupported(),
+    helperInstalled: nodeManager.helperInstalled,
+    busy: mine(busy?.action) ? busy : null,
+    otherBusy: Boolean(busy && !mine(busy.action)),
+    lastResult: last && mine(last.action) ? last : null,
+  };
+};
+api.get('/addons/hamvcr', wrap(() => hamvcrView()));
+api.post('/addons/hamvcr', wrap((req) => {
+  nodeManager.hamvcrInstall(req.body?.mode === 'm17' ? 'm17' : 'full');
+  return hamvcrView();
+}));
+api.delete('/addons/hamvcr', wrap(() => {
+  nodeManager.hamvcrRemove();
+  return hamvcrView();
 }));
 
 // --- announcements

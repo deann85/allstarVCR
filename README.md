@@ -632,6 +632,21 @@ card), following the [AllStarLink guide](https://allstarlink.github.io/adv-topic
   `sudo bash /opt/allstarvcr/bin/wg44.sh mtu` (add `WG44_IF=wg0` for a tunnel set up by hand).
   `allstarvcr-check.sh` tests it too.
 
+### Add-ons: hamVCR (DMR, System Fusion, P25, NXDN, M17)
+
+**Settings → Add-ons** installs [hamVCR](https://hamvcr.com) with one button. hamVCR is a separate,
+listen-only recorder for digital voice networks (GPL-3.0, its own project): it records a DMR talkgroup,
+a Fusion room, a P25 or NXDN reflector or an M17 module the way allstarVCR records AllStar nets.
+
+- The node helper (`bin/hamvcr-addon.sh`, as root) adds hamVCR's signed apt repository, checking its key
+  against a pinned fingerprint, installs the `hamvcr` package, and runs the package's own `hamvcr-setup`
+  to add DVSwitch (tick **Include DMR, System Fusion, P25 and NXDN**; Debian 12/13 only) and open its port
+  in firewalld.
+- hamVCR has its own page on port **8073** (**Open hamVCR**), its own password and settings. It answers on
+  your local network only unless you change that in hamVCR.
+- The nightly update also updates hamVCR. **Remove** uninstalls it and stops DVSwitch; its recordings
+  stay in `/var/lib/hamvcr`.
+
 ### Calendar and public widget (QRZ)
 
 **Calendar** shows your scheduled connections for the next 7 days. Click a session to turn **Record** or
