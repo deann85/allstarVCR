@@ -652,6 +652,11 @@ a Fusion room, a P25 or NXDN reflector, a D-STAR reflector module or an M17 modu
   hamVCR has one receiver, so when two overlap the one that starts last wins. It talks to hamVCR's tune
   API on 127.0.0.1 with a token the add-on helper copies to `DATA_DIR/hamvcr-token`.
 
+
+In **Scheduler → + Digital voice**, the **Browse** button under the network fields lists what hamVCR can
+connect to (Fusion rooms, P25/NXDN/D-STAR/M17 reflectors, BrandMeister and TGIF talkgroups, from hamVCR
+0.1.6 or newer) with search; picking one fills in the talkgroup, room or reflector and a label.
+
 ### Terminal
 
 **Settings → Terminal** is a command line on the node in the browser, for when you'd otherwise need

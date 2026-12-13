@@ -1,8 +1,9 @@
 <script setup>
-import { reactive, computed } from 'vue';
+import { reactive, computed, ref } from 'vue';
 import { prefs, ctParts, fmtDate, tz } from '../lib/ct';
 import DayPicker from './DayPicker.vue';
 import TimeInput from './TimeInput.vue';
+import RoomBrowser from './RoomBrowser.vue';
 
 /**
  * A digital voice schedule: at the start time hamVCR (Settings → Add-ons) follows this talkgroup,
@@ -31,6 +32,30 @@ const target = computed(() => {
   if (f.mode === 'M17') return Boolean(String(f.host || '').trim()) && /^[A-Za-z]$/.test(String(f.module || ''));
   return false;
 });
+// Browse: pick from hamVCR's room lists instead of typing.
+const browsing = ref(false);
+const BROWSE = { DMR: 'Browse talkgroups', YSF: 'Browse rooms', P25: 'Browse reflectors', NXDN: 'Browse reflectors', DSTAR: 'Browse reflectors', M17: 'Browse reflectors' };
+function pick(r) {
+  let label = r.name;
+  if (f.mode === 'DMR') {
+    f.tg = Number(r.id);
+    label = `TG ${r.id}${r.desc ? ` ${r.desc.split(' · ')[0]}` : ''}`;
+  } else if (f.mode === 'YSF') f.room = r.name;
+  else if (f.mode === 'P25' || f.mode === 'NXDN') f.reflector = Number(r.id);
+  else if (f.mode === 'DSTAR') {
+    f.reflector = r.id;
+    if (!f.module) f.module = 'C';
+    label = `${r.id} ${f.module}`;
+  } else if (f.mode === 'M17') {
+    f.host = r.host;
+    f.port = r.port || 17000;
+    if (!f.module) f.module = 'A';
+    label = `${r.name} ${f.module}`;
+  }
+  if (!String(f.label || '').trim()) f.label = label.slice(0, 60);
+  browsing.value = false;
+}
+
 const valid = computed(() => target.value && f.connect !== f.disconnect && (f.oneTime ? Boolean(f.date) : f.days.length > 0));
 
 function submit() {
@@ -106,15 +131,19 @@ function submit() {
         <input v-model="f.label" class="input mt-1" placeholder="Tuesday night net" maxlength="60" />
       </label>
     </div>
-    <p v-if="f.mode === 'DMR'" class="-mt-3 text-xs text-zinc-500">Uses the DMR server and login set up in hamVCR; only the talkgroup changes.</p>
-    <p v-if="f.mode === 'DSTAR'" class="-mt-3 text-xs text-zinc-500">REF reflectors need a call sign registered with a D-STAR gateway; XRF, DCS and XLX take anyone. A USB AMBE stick in hamVCR gives the cleanest audio.</p>
+    <div class="-mt-2">
+      <button v-if="!browsing" type="button" class="btn btn-ghost btn-xs" @click="browsing = true">{{ BROWSE[f.mode] }}</button>
+      <RoomBrowser v-else :mode="f.mode" @pick="pick" @close="browsing = false" />
+    </div>
+    <p v-if="f.mode === 'DMR'" class="text-xs text-zinc-500">Uses the DMR server and login set up in hamVCR; only the talkgroup changes.</p>
+    <p v-if="f.mode === 'DSTAR'" class="text-xs text-zinc-500">REF reflectors need a call sign registered with a D-STAR gateway; XRF, DCS and XLX take anyone. A USB AMBE stick in hamVCR gives the cleanest audio.</p>
 
     <div>
       <div class="flex items-center justify-between">
         <span class="label">Time · {{ tz.id }}</span>
         <button type="button" class="btn btn-ghost btn-xs font-mono" @click="prefs.h24 = !prefs.h24">{{ prefs.h24 ? '24-hour' : 'AM / PM' }}</button>
       </div>
-      <div class="mt-2 grid gap-3 sm:grid-cols-2">
+      <div class="mt-2 grid gap-3">
         <div class="rounded-lg border border-zinc-800 bg-zinc-950/60 p-3">
           <div class="mb-1.5 text-xs font-semibold text-amber-400">Start recording</div>
           <TimeInput v-model="f.connect" />

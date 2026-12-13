@@ -70,3 +70,28 @@ test('Digital voice card: summarizes hamVCR status', () => {
   });
   assert.strictEqual(summarizeLive({}).link, 'unknown');
 });
+
+test('Digital voice schedule form: room lists come from hamVCR', async () => {
+  const http = require('http');
+  const { HamvcrClient } = require('../src/hamvcr-client');
+  let reply = (res) => res.end(JSON.stringify({ list: 'YSF', items: [{ id: 'GB-CQ-UK', name: 'GB-CQ-UK', desc: 'CQ-UK', host: '1.2.3.4', port: 42000 }] }));
+  const seen = [];
+  const srv = http.createServer((req, res) => {
+    seen.push([req.url, req.headers.authorization || '']);
+    reply(res);
+  });
+  await new Promise((r) => srv.listen(0, '127.0.0.1', r));
+  const c = new HamvcrClient({ dataDir: '/nonexistent' }, { port: srv.address().port });
+  try {
+    assert.strictEqual((await c.rooms('YSF')).items[0].name, 'GB-CQ-UK');
+    assert.deepStrictEqual(seen[0], ['/api/rooms?list=YSF', '']); // no key needed or sent
+    await assert.rejects(c.rooms('../etc'), /Unknown room list/);
+    reply = (res) => {
+      res.statusCode = 404;
+      res.end('Not found');
+    };
+    await assert.rejects(c.rooms('M17'), /update it .* to 0\.1\.6/);
+  } finally {
+    srv.close();
+  }
+});

@@ -10,6 +10,8 @@ const http = require('http');
 const { hamvcrPort } = require('./addons');
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+/** hamVCR's room lists (GET /api/rooms?list=...). */
+const ROOM_LISTS = ['YSF', 'P25', 'NXDN', 'DSTAR', 'M17', 'DMR-BM', 'DMR-TGIF'];
 
 class HamvcrClient {
   constructor(cfg, { port = null, token = null } = {}) {
@@ -27,7 +29,7 @@ class HamvcrClient {
     }
   }
 
-  async _call(method, p, body, { auth = true } = {}) {
+  async _call(method, p, body, { auth = true, maxBytes = 65536 } = {}) {
     const token = auth ? this._token() : null;
     const data = body ? JSON.stringify(body) : null;
     return new Promise((resolve, reject) => {
@@ -44,7 +46,7 @@ class HamvcrClient {
           let text = '';
           res.setEncoding('utf8');
           res.on('data', (c) => {
-            if (text.length < 65536) text += c;
+            if (text.length < maxBytes) text += c;
           });
           res.on('end', () => {
             let j = {};
@@ -67,6 +69,20 @@ class HamvcrClient {
 
   status() {
     return this._call('GET', '/api/tune');
+  }
+
+  /** A room list from hamVCR 0.1.6+ (public on this computer): Fusion rooms, reflectors, talkgroups. */
+  async rooms(list) {
+    if (!ROOM_LISTS.includes(list)) throw new Error('Unknown room list');
+    try {
+      // The lists are large (TGIF's talkgroups are about 1.5 MB).
+      const d = await this._call('GET', `/api/rooms?list=${encodeURIComponent(list)}`, null, { auth: false, maxBytes: 8 << 20 });
+      if (!Array.isArray(d.items)) throw new Error('hamVCR sent a room list allstarVCR could not read');
+      return d;
+    } catch (e) {
+      if (/answered 404/.test(e.message)) throw new Error('This hamVCR has no room lists yet: update it (Settings → Add-ons) to 0.1.6 or newer');
+      throw e;
+    }
   }
 
   /** hamVCR's own dashboard status (public on this computer, no key needed): network, link, who is talking. */
@@ -123,4 +139,4 @@ function summarizeLive(st) {
   };
 }
 
-module.exports = { HamvcrClient, summarizeLive };
+module.exports = { HamvcrClient, summarizeLive, ROOM_LISTS };

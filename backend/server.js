@@ -35,7 +35,7 @@ const { Recorder } = require('./src/recorder');
 const usb = require('./src/usb');
 const addons = require('./src/addons');
 const dvSchedule = require('./src/dv-schedule');
-const { HamvcrClient, summarizeLive } = require('./src/hamvcr-client');
+const { HamvcrClient, summarizeLive, ROOM_LISTS } = require('./src/hamvcr-client');
 const terminal = require('./src/terminal');
 const { Backups, takeRestoreResult } = require('./src/backup');
 const { ListenerPool } = require('./src/listener');
@@ -203,6 +203,19 @@ const hamvcrClient = cfg.ami?.mock
       release: async (id) => {
         if (mockTune?.id === id) mockTune = null;
         return { ok: true, message: "Back to hamVCR's own setting (simulated)" };
+      },
+      rooms: async (list) => {
+        if (!ROOM_LISTS.includes(list)) throw new Error('Unknown room list');
+        const sample = {
+          YSF: [['US-America-Link', 'America Link'], ['GB-CQ-UK', 'CQ-UK'], ['XX-WORLDLINK', 'World link']],
+          P25: [['10200', ''], ['31665', '']],
+          NXDN: [['65000', ''], ['31665', '']],
+          DSTAR: [['REF001', 'DPlus (registered call signs only)'], ['XLX307', 'XLX (any call sign)'], ['DCS001', 'DCS (any call sign)']],
+          M17: [['M17-M17', ''], ['M17-USA', '']],
+          'DMR-BM': [['91', 'World-wide'], ['93', 'North America'], ['3147', 'Tennessee']],
+          'DMR-TGIF': [['31665', 'TGIF The Mothership']],
+        }[list];
+        return { list, title: list, source: 'sample (simulated)', updated: Date.now(), items: sample.map(([name, desc]) => ({ id: name, name, desc, host: list === 'M17' ? `${name.toLowerCase()}.example.net` : '', port: list === 'M17' ? 17000 : null })) };
       },
       live: async () => {
         const t = mockTune && mockTune.until > Date.now() ? mockTune : null;
@@ -833,6 +846,16 @@ api.get('/terminal', wrap((req) => ({
   open: terminals.sessions.size,
 })));
 api.get('/addons/hamvcr', wrap(() => hamvcrView()));
+// Room lists for the Digital voice schedule form (from hamVCR 0.1.6+, which keeps them up to date).
+api.get('/addons/hamvcr/rooms', wrap(async (req) => {
+  const list = String(req.query.list || '');
+  if (!ROOM_LISTS.includes(list)) throw new HttpError(400, 'Unknown room list');
+  try {
+    return await hamvcrClient.rooms(list);
+  } catch (e) {
+    throw new HttpError(502, e.message);
+  }
+}));
 // Dashboard Digital voice card. Cached briefly so several open tabs ask hamVCR once.
 let dvLive = { at: 0, data: null, state: null, stateAt: 0 };
 api.get('/addons/hamvcr/live', wrap(async () => {
