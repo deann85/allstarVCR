@@ -36,13 +36,14 @@ trap 'rm -rf "$tmp"' EXIT
 write_status() {
   local result=$1 message=$2
   shift 2
-  "$NODE_DIR/bin/node" - "$STATUS" "$result" "$message" "$@" <<'JS'
+  BETA_NOTE=${BETA_NOTE:-} "$NODE_DIR/bin/node" - "$STATUS" "$result" "$message" "$@" <<'JS'
 const fs = require('fs');
 const [file, result, message, ...changes] = process.argv.slice(2);
+const betaNote = process.env.BETA_NOTE || '';
 let prev = {};
 try { prev = JSON.parse(fs.readFileSync(file, 'utf8')); } catch {}
 const now = new Date().toISOString();
-const s = { lastRun: now, result, message, nodeVersion: process.version, changes, lastChange: prev.lastChange || null, audit: prev.audit || null };
+const s = { lastRun: now, result, message, nodeVersion: process.version, changes, lastChange: prev.lastChange || null, audit: prev.audit || null, ...(betaNote ? { betaNote } : {}) };
 if (result === 'updated') s.lastChange = { at: now, changes };
 try { s.audit = JSON.parse(fs.readFileSync(file + '.audit', 'utf8')); fs.unlinkSync(file + '.audit'); } catch {}
 fs.writeFileSync(file, JSON.stringify(s, null, 2));
@@ -96,11 +97,20 @@ if [[ -f "$SOURCES" ]]; then
   ln -s "$SOURCES" "$parts/"
   [[ -f "$BETA_SOURCES" ]] && ln -s "$BETA_SOURCES" "$parts/"
   apt_ok=0
-  if apt-get -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts" -o APT::Get::List-Cleanup=0 update; then
+  apt_out=$(apt-get -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts" -o APT::Get::List-Cleanup=0 update 2>&1)
+  apt_rc=$?
+  [[ -n "$apt_out" ]] && printf '%s\n' "$apt_out"
+  if (( apt_rc == 0 )) && ! grep -q '/dists/beta.* 401' <<<"$apt_out"; then
     apt_ok=1
   elif [[ -f "$BETA_SOURCES" ]]; then
-    # The beta suite refused us (code removed?) or is unreachable: still get normal releases.
-    log "Beta builds aren't available to this node right now (was its beta code removed?); checking releases only"
+    # The beta suite refused us (code removed or mistyped?) or is unreachable: still get normal releases,
+    # and say so on the Updates card (otherwise "Update now" looks like it did nothing).
+    if grep -q '401' <<<"$apt_out"; then
+      BETA_NOTE="the beta channel refused this node's beta code (wrong or removed), so only releases were checked: rejoin under Beta testing with your code"
+    else
+      BETA_NOTE="the beta channel could not be reached, so only releases were checked"
+    fi
+    log "Beta builds aren't available to this node right now: $BETA_NOTE"
     rm -f "$parts/$(basename "$BETA_SOURCES")"
     apt-get -qq -o Dir::Etc::SourceList=/dev/null -o Dir::Etc::SourceParts="$parts" -o APT::Get::List-Cleanup=0 update && apt_ok=1
   fi
