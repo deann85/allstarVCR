@@ -1,9 +1,9 @@
 #!/usr/bin/env bash
 # Settings -> Add-ons -> hamVCR: installs or removes hamVCR (https://hamvcr.com), a listen-only
-# recorder for DMR, System Fusion, P25, NXDN and M17, next to allstarVCR. Run as root by
+# recorder for DMR, System Fusion, P25, NXDN, D-STAR and M17, next to allstarVCR. Run as root by
 # bin/node-manage.sh (actions hamvcr-install / hamvcr-remove).
 #
-#   hamvcr-addon.sh install full   hamVCR + DVSwitch (DMR, Fusion, P25, NXDN and M17)
+#   hamvcr-addon.sh install full   hamVCR + DVSwitch (DMR, Fusion, P25, NXDN, D-STAR and M17)
 #   hamvcr-addon.sh install m17    hamVCR only (M17, Codec 2)
 #   hamvcr-addon.sh remove         removes the package; its recordings and settings stay
 #   hamvcr-addon.sh upgrade        the nightly updater: newer hamVCR from its repository, if installed
@@ -98,9 +98,9 @@ cmd_install() {
   local dvs=""
   if [[ $mode == full ]]; then
     if hamvcr-setup dvswitch-check >/dev/null 2>&1; then
-      say "installing DVSwitch (dvswitch.org) for DMR, System Fusion, P25 and NXDN"
+      say "installing DVSwitch (dvswitch.org) for DMR, System Fusion, P25, NXDN and D-STAR"
       setup_step dvswitch
-      dvs=" with DMR, System Fusion, P25 and NXDN"
+      dvs=" with DMR, System Fusion, P25, NXDN and D-STAR"
     else
       dvs=" for M17 only: DVSwitch has no packages for this system"
     fi
@@ -136,6 +136,12 @@ cmd_upgrade() {
   out=$(timeout 900 apt-get install -y -q -o Dpkg::Options::=--force-confold --only-upgrade hamvcr 2>&1) ||
     fail "Updating hamVCR failed: $(apt_err "$out")"
   copy_token
+  # hamVCR 0.1.2 added D-STAR: give installs that have DVSwitch its D-STAR gateway too.
+  if [[ $(dpkg-query -W -f='${Status}' mmdvm-bridge 2>/dev/null) == *'ok installed' ]] && ! [[ -x /usr/bin/ircddbgatewayd ]] &&
+    hamvcr-setup dvswitch-check >/dev/null 2>&1; then
+    say "adding DVSwitch's D-STAR gateway"
+    setup_step dvswitch
+  fi
   ok "hamVCR $(dpkg-query -W -f='${Version}' hamvcr) is up to date."
 }
 

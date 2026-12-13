@@ -60,7 +60,7 @@ async function remove() {
     <section class="panel p-4">
       <div class="panel-title">
         <span>hamVCR</span>
-        <span class="font-sans text-xs normal-case tracking-normal text-zinc-500">record DMR, System Fusion, P25, NXDN and M17</span>
+        <span class="font-sans text-xs normal-case tracking-normal text-zinc-500">record DMR, System Fusion, P25, NXDN, D-STAR and M17</span>
       </div>
 
       <div v-if="!hv" class="text-sm text-zinc-500">Loading…</div>
@@ -106,7 +106,7 @@ async function remove() {
             <label class="flex items-start gap-2 text-sm" :class="hv.dvswitchOk ? 'text-zinc-300' : 'text-zinc-500'">
               <input v-model="full" type="checkbox" class="mt-0.5" :disabled="!hv.dvswitchOk" />
               <span>
-                Include DMR, System Fusion, P25 and NXDN
+                Include DMR, System Fusion, P25, NXDN and D-STAR
                 <span class="block text-xs text-zinc-500">
                   <template v-if="hv.dvswitchOk">Adds DVSwitch (dvswitch.org). Leave it off to record M17 only.</template>
                   <template v-else>Not available on this system (DVSwitch makes packages for Debian 12 and 13 only). M17 works.</template>

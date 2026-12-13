@@ -16,7 +16,12 @@ test('sanitize: each network needs its own target, and a label is made up', () =
   assert.strictEqual(dv.sanitize({ ...base, mode: 'YSF', room: 'REDBUD-LINK', label: 'Redbud net' }).label, 'Redbud net');
   assert.strictEqual(dv.sanitize({ ...base, mode: 'M17', host: 'm17.example.net', module: 'c' }).module, 'C');
   assert.strictEqual(dv.sanitize({ ...base, mode: 'M17', host: 'm17.example.net', module: 'C' }).port, 17000);
-  assert.throws(() => dv.sanitize({ ...base, mode: 'DSTAR' }), /Pick/);
+  assert.throws(() => dv.sanitize({ ...base, mode: 'TETRA' }), /Pick/);
+  const ds = dv.sanitize({ ...base, mode: 'dstar', reflector: 'xlx307', module: 'd' });
+  assert.deepStrictEqual([ds.reflector, ds.module, ds.label], ['XLX307', 'D', 'D-STAR XLX307 D']);
+  assert.deepStrictEqual(dv.tuneBody({ id: 'z', ...ds }), { id: 'z', label: 'D-STAR XLX307 D', mode: 'DSTAR', minutes: 95, by: 'allstarVCR', reflector: 'XLX307', module: 'D' });
+  assert.throws(() => dv.sanitize({ ...base, mode: 'DSTAR', reflector: 'ABC123', module: 'C' }), /D-STAR reflector/);
+  assert.throws(() => dv.sanitize({ ...base, mode: 'DSTAR', reflector: 'REF001', module: '' }), /D-STAR module/);
   assert.throws(() => dv.sanitize({ ...base, mode: 'DMR' }), /Talkgroup/);
   assert.throws(() => dv.sanitize({ ...base, mode: 'YSF', room: 'a\nb' }), /Fusion room/);
   assert.throws(() => dv.sanitize({ ...base, mode: 'M17', host: 'x;rm -rf', module: 'A' }), /M17 reflector/);

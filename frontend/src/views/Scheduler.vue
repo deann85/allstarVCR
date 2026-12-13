@@ -369,7 +369,7 @@ const actionCls = (a) =>
           <div class="min-w-[12rem] flex-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-semibold text-zinc-100">{{ s.label }}</span>
-              <span class="badge bg-sky-500/15 text-sky-300">{{ s.mode === 'YSF' ? 'Fusion' : s.mode }}</span>
+              <span class="badge bg-sky-500/15 text-sky-300">{{ s.mode === 'YSF' ? 'Fusion' : s.mode === 'DSTAR' ? 'D-STAR' : s.mode }}</span>
               <span v-if="dvNow?.tune?.id === s.id" class="badge bg-red-500/15 text-red-300">● recording</span>
             </div>
             <div v-if="s.network !== s.label || s.completedAt" class="text-sm text-zinc-400">{{ s.network !== s.label ? s.network : '' }}<span v-if="s.completedAt" class="ml-2 text-xs text-zinc-500">completed</span></div>

@@ -19,6 +19,7 @@ const MODES = [
   { v: 'YSF', l: 'System Fusion', k: 'a room' },
   { v: 'P25', l: 'P25', k: 'a reflector' },
   { v: 'NXDN', l: 'NXDN', k: 'a reflector' },
+  { v: 'DSTAR', l: 'D-STAR', k: 'a reflector module' },
   { v: 'M17', l: 'M17', k: 'a reflector module' },
 ];
 
@@ -26,6 +27,7 @@ const target = computed(() => {
   if (f.mode === 'DMR') return Number(f.tg) > 0;
   if (f.mode === 'YSF') return /^[A-Za-z0-9][A-Za-z0-9 _.-]{0,15}$/.test(String(f.room || '').trim());
   if (f.mode === 'P25' || f.mode === 'NXDN') return Number(f.reflector) >= 1 && Number(f.reflector) <= 65535;
+  if (f.mode === 'DSTAR') return /^(REF|XRF|DCS|XLX)\d{3}$/i.test(String(f.reflector || '').trim()) && /^[A-Za-z]$/.test(String(f.module || ''));
   if (f.mode === 'M17') return Boolean(String(f.host || '').trim()) && /^[A-Za-z]$/.test(String(f.module || ''));
   return false;
 });
@@ -33,7 +35,7 @@ const valid = computed(() => target.value && f.connect !== f.disconnect && (f.on
 
 function submit() {
   if (!valid.value) return;
-  const keep = { DMR: ['tg'], YSF: ['room'], P25: ['reflector'], NXDN: ['reflector'], M17: ['host', 'port', 'module'] }[f.mode];
+  const keep = { DMR: ['tg'], YSF: ['room'], P25: ['reflector'], NXDN: ['reflector'], DSTAR: ['reflector', 'module'], M17: ['host', 'port', 'module'] }[f.mode];
   const out = { ...f, days: f.oneTime ? [] : f.days };
   for (const k of ['tg', 'room', 'reflector', 'host', 'port', 'module']) if (!keep.includes(k)) delete out[k];
   emit('save', out);
@@ -44,7 +46,7 @@ function submit() {
   <form class="space-y-5" @submit.prevent="submit">
     <div>
       <span class="label">Network</span>
-      <div class="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-5">
+      <div class="mt-1 grid grid-cols-2 gap-2 sm:grid-cols-3">
         <button
           v-for="m in MODES"
           :key="m.v"
@@ -73,6 +75,16 @@ function submit() {
         <span class="label">Reflector number</span>
         <input v-model.number="f.reflector" type="number" min="1" max="65535" class="input mt-1 font-mono" :placeholder="f.mode === 'P25' ? '10200' : '65000'" required />
       </label>
+      <div v-if="f.mode === 'DSTAR'" class="grid grid-cols-[1fr_6rem] gap-3">
+        <label class="block">
+          <span class="label">Reflector</span>
+          <input v-model="f.reflector" class="input mt-1 font-mono uppercase" placeholder="XLX307" maxlength="6" required />
+        </label>
+        <label class="block">
+          <span class="label">Module</span>
+          <input v-model="f.module" class="input mt-1 font-mono uppercase" maxlength="1" placeholder="C" required />
+        </label>
+      </div>
       <template v-if="f.mode === 'M17'">
         <label class="block">
           <span class="label">Reflector address</span>
@@ -95,6 +107,7 @@ function submit() {
       </label>
     </div>
     <p v-if="f.mode === 'DMR'" class="-mt-3 text-xs text-zinc-500">Uses the DMR server and login set up in hamVCR; only the talkgroup changes.</p>
+    <p v-if="f.mode === 'DSTAR'" class="-mt-3 text-xs text-zinc-500">REF reflectors need a call sign registered with a D-STAR gateway; XRF, DCS and XLX take anyone. A USB AMBE stick in hamVCR gives the cleanest audio.</p>
 
     <div>
       <div class="flex items-center justify-between">
