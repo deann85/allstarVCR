@@ -122,7 +122,7 @@ class Caster {
             session.idleReason = st.idleReason || '';
           });
           client.on('message', () => {});
-          player.load({ contentId: url, contentType: 'application/x-mpegURL', streamType: 'LIVE', metadata: { type: 0, metadataType: 0, title: 'allstarVCR' } }, { autoplay: true }, (e2) => {
+          player.load({ contentId: url, contentUrl: url, contentType: 'application/vnd.apple.mpegurl', streamType: 'LIVE', hlsSegmentFormat: 'ts', hlsVideoSegmentFormat: 'mpeg2_ts', metadata: { type: 0, metadataType: 0, title: 'allstarVCR' } }, { autoplay: true }, (e2) => {
             clearTimeout(timer);
             if (e2) return reject(new Error(`${name || host} could not play it: ${e2.message || e2}`));
             session.player = player;

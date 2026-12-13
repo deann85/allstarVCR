@@ -156,8 +156,8 @@ const sceneUrl = computed(() => (sc.value ? `${location.origin}/scene?k=${sc.val
 const hlsUrl = (s) => (sc.value ? `http://${location.hostname}:${sc.value.hlsPort}/scene-hls/${sc.value.key}/${s.id}/index.m3u8` : '');
 const frameAt = ref(0);
 
-// Cast to a Chromecast / TV with Chromecast built in. Hidden until it works reliably (flip CAST_READY).
-const CAST_READY = false;
+// Cast to a Chromecast / TV with Chromecast built in (still a test).
+const CAST_READY = true;
 const tvs = ref(null); // null: not looked yet
 const finding = ref(false);
 const casting = ref([]);
@@ -382,7 +382,7 @@ async function removePicture(s) {
         <div v-if="!s.on" class="text-zinc-500">Turn the stream on first: the video address only works while it is on.</div>
         <div v-else-if="CAST_READY" class="border-t border-zinc-800 pt-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-zinc-300">Cast to a Chromecast or a TV with Chromecast built in:</span>
+            <span class="text-zinc-300">Cast to a Chromecast or a TV with Chromecast built in <span class="badge bg-amber-500/20 text-amber-300">test</span>:</span>
             <button class="btn btn-primary btn-xs" :disabled="finding" @click="findTvs">{{ finding ? 'Looking…' : tvs ? 'Look again' : 'Find TVs' }}</button>
           </div>
           <div v-if="tvs && !tvs.length" class="mt-1 text-zinc-500">No TVs found. They must be on the same network as this computer.</div>

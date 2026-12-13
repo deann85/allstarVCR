@@ -1049,7 +1049,7 @@ api.post('/cast/play', wrap(async (req) => {
   if (!d.on) throw new HttpError(400, 'Turn the TV stream on first');
   const me = addressFacing(host);
   if (!me) throw new HttpError(500, 'This computer has no network address the TV could reach');
-  const url = `http://${me}:${hlsPort()}/scene-hls/${scene.token}/${d.id}/index.m3u8`;
+  const url = `http://${me}:${hlsPort()}/scene-hls/${scene.token}/${d.id}/master.m3u8`;
   hlsHits.clear();
   await caster.play(host, String(name || '').slice(0, 60), url);
   return { playing: caster.list(), sent: url.replace(scene.token, '<key>'), viewers: viewers() };
@@ -1949,7 +1949,7 @@ app.get('/branding/overlay', (req, res) => {
 function serveHls(req, res) {
   const { k, id, file } = req.params;
   if (!scene.tokenOk(k)) return res.status(401).end();
-  if (!/^[a-f0-9]{12}$/.test(id) || !/^(index\.m3u8|seg\d+\.ts)$/.test(file)) return res.status(404).end();
+  if (!/^[a-f0-9]{12}$/.test(id) || !/^(index\.m3u8|master\.m3u8|seg\d+\.ts)$/.test(file)) return res.status(404).end();
   // Who is watching (shown on the Streaming page, to tell whether a TV reached the stream).
   const ip = String(req.socket.remoteAddress || '').replace(/^::ffff:/, '');
   const hit = hlsHits.get(ip) || { first: Date.now(), n: 0 };

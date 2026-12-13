@@ -686,7 +686,9 @@ class Streamer extends EventEmitter {
       ? ['-filter_complex', '[0:a]aresample=48000,aformat=channel_layouts=stereo[n];[2:a]asplit=2[k][c];[n][k]sidechaincompress=threshold=0.02:ratio=10:attack=20:release=400[d];[d][c]amix=inputs=2:duration=first:dropout_transition=0:normalize=0[a]']
       : [];
     const outFmt = hls
-      ? ['-f', 'hls', '-hls_time', '4', '-hls_list_size', '6', '-hls_flags', 'delete_segments+omit_endlist+independent_segments', '-hls_segment_filename', path.join(this.hlsDir, d.id, 'seg%d.ts')]
+      ? ['-f', 'hls', '-hls_time', '4', '-hls_list_size', '6', '-hls_flags', 'delete_segments+omit_endlist+independent_segments+program_date_time',
+         // master.m3u8 names the codecs: Cast players (and some TVs) won't guess them from a bare playlist.
+         '-master_pl_name', 'master.m3u8', '-hls_segment_filename', path.join(this.hlsDir, d.id, 'seg%d.ts')]
       : ['-f', 'flv'];
     const args = [
       '-hide_banner', '-loglevel', 'error', '-nostdin',
