@@ -36,6 +36,7 @@ const usb = require('./src/usb');
 const addons = require('./src/addons');
 const dvSchedule = require('./src/dv-schedule');
 const { HamvcrClient, summarizeLive } = require('./src/hamvcr-client');
+const terminal = require('./src/terminal');
 const { Backups, takeRestoreResult } = require('./src/backup');
 const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
@@ -807,6 +808,30 @@ const hamvcrView = async () => {
     lastResult: last && mine(last.action) ? last : null,
   };
 };
+// --- Settings -> Terminal (src/terminal.js): the shell itself is the /ws/terminal WebSocket.
+const terminals = new terminal.Terminals();
+// Only from the home network: the browser's own address, and every proxy hop it came through.
+const terminalFromHome = (req) =>
+  isPrivateAddress(req.socket.remoteAddress) &&
+  String(req.headers['x-forwarded-for'] || '')
+    .split(',')
+    .map((x) => x.trim())
+    .filter(Boolean)
+    .every(isPrivateAddress);
+const terminalRefusal = (req) =>
+  !prefs().terminal.enabled
+    ? 'The terminal is turned off (Settings → Terminal).'
+    : !authEnabled
+      ? 'The terminal needs a dashboard login: set an admin user and password first.'
+      : !terminalFromHome(req)
+        ? 'The terminal only works from your home network.'
+        : terminal.available();
+api.get('/terminal', wrap((req) => ({
+  enabled: prefs().terminal.enabled,
+  refusal: terminalRefusal(req),
+  users: terminal.loginUsers(),
+  open: terminals.sessions.size,
+})));
 api.get('/addons/hamvcr', wrap(() => hamvcrView()));
 // Dashboard Digital voice card. Cached briefly so several open tabs ask hamVCR once.
 let dvLive = { at: 0, data: null, state: null, stateAt: 0 };
@@ -2221,7 +2246,7 @@ function onUpgrade(req, socket, head) {
     socket.destroy();
     return;
   }
-  if (onPublicAddress(req) || (p !== '/ws' && p !== '/ws/listen' && p !== '/ws/talk') || !authOk(req)) {
+  if (onPublicAddress(req) || (p !== '/ws' && p !== '/ws/listen' && p !== '/ws/talk' && p !== '/ws/terminal') || !authOk(req)) {
     socket.write('HTTP/1.1 401 Unauthorized\r\n\r\n');
     socket.destroy();
     return;
@@ -2235,6 +2260,17 @@ function onUpgrade(req, socket, head) {
       return;
     }
     return listenWss.handleUpgrade(req, socket, head, (ws) => listeners.get(want).addClient(ws));
+  }
+  if (p === '/ws/terminal') {
+    // A shell (as the Linux user typed, with that account's password): see terminalRefusal.
+    if (terminalRefusal(req)) {
+      socket.write('HTTP/1.1 403 Forbidden\r\n\r\n');
+      socket.destroy();
+      return;
+    }
+    const q = new URLSearchParams(req.url.split('?')[1] || '');
+    const who = `${req.socket.remoteAddress}${cfg.web.user ? `, dashboard login ${cfg.web.user}` : ''}`;
+    return listenWss.handleUpgrade(req, socket, head, (ws) => terminals.attach(ws, { user: q.get('user'), rows: +q.get('rows'), cols: +q.get('cols'), who }));
   }
   if (p === '/ws/talk') {
     // Transmitting: only with a dashboard login (authOk above then means a real login) and Talk on.

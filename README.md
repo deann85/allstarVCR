@@ -652,6 +652,21 @@ a Fusion room, a P25 or NXDN reflector, a D-STAR reflector module or an M17 modu
   hamVCR has one receiver, so when two overlap the one that starts last wins. It talks to hamVCR's tune
   API on 127.0.0.1 with a token the add-on helper copies to `DATA_DIR/hamvcr-token`.
 
+### Terminal
+
+**Settings → Terminal** is a command line on the node in the browser, for when you'd otherwise need
+SSH. Type the Linux user to log in as (for example the account you made when setting up the Pi);
+it asks for **that account's own password** (it runs `su -l USER`), and from then on it is that
+user's normal shell, `sudo` included. Type `exit` to log out.
+
+- Only from your home network (or VPN): never from a public address, even through a proxy.
+- Only with a dashboard login (an admin user and password set), and it can be switched off under
+  **Settings → General → Terminal**.
+- System accounts (like `asterisk`, which the dashboard runs as) can't be used. At most 3 terminals
+  at once; one closes after 30 minutes without typing, and closing the page ends what was running.
+- Opening and closing are logged (Linux user, address, dashboard login); what you type isn't.
+- Needs Python 3 (part of Raspberry Pi OS and ASL3 installs).
+
 ### Calendar and public widget (QRZ)
 
 **Calendar** shows your scheduled connections for the next 7 days. Click a session to turn **Record** or

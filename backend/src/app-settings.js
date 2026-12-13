@@ -51,6 +51,11 @@ const RECOMMENDED = {
     // A transmission from the browser is cut off after this long (time-out timer).
     maxSeconds: 180,
   },
+  terminal: {
+    // Settings -> Terminal: a shell in the browser (home network and dashboard login only; it asks
+    // for a Linux account's own password).
+    enabled: true,
+  },
   dashboard: {
     // Serve the dashboard over https with the node's own (self-signed) certificate: browsers then
     // allow the microphone. Each device warns once about the certificate. Off: plain http.

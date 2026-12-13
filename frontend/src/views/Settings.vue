@@ -109,6 +109,13 @@ const SECTIONS = [
     ],
   },
   {
+    key: 'terminal',
+    title: 'Terminal',
+    fields: [
+      { key: 'enabled', label: 'Allow the Terminal page', help: 'Settings → Terminal: a command line on this node in the browser. Only from your home network, only with a dashboard login, and it asks for a Linux account\'s own password.', type: 'toggle' },
+    ],
+  },
+  {
     key: 'dashboard',
     title: 'Secure address (https)',
     fields: [

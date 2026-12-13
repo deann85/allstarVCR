@@ -54,6 +54,8 @@ const router = createRouter({
         { path: 'radio', component: Radio, meta: { title: 'Radio' } },
         { path: 'backup', component: Backup, meta: { title: 'Backup' } },
         { path: 'addons', component: Addons, meta: { title: 'Add-ons' } },
+        // Loaded only when opened: the terminal library is large.
+        { path: 'terminal', component: () => import('./views/Terminal.vue'), meta: { title: 'Terminal' } },
       ],
     },
     // Their old addresses (bookmarks, links in older messages).

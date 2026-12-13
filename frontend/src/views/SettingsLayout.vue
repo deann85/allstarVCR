@@ -9,6 +9,7 @@ const tabs = [
   { to: '/settings/radio', label: 'Radio' },
   { to: '/settings/backup', label: 'Backup' },
   { to: '/settings/addons', label: 'Add-ons' },
+  { to: '/settings/terminal', label: 'Terminal' },
 ];
 </script>
 
