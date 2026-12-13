@@ -6,6 +6,7 @@
  *  - whether a reboot is required (/run/reboot-required, e.g. after a kernel or libc update)
  *  - whether Asterisk is still running on library files that a security update has replaced
  *    (those fixes only take effect after an Asterisk restart)
+ *  - whether the clock is kept by network time (timedatectl)
  */
 const fs = require('fs');
 const path = require('path');
@@ -95,6 +96,17 @@ function asteriskStaleLibs() {
   }
 }
 
+/** { synced, ntp } from timedatectl; null where there is no timedatectl (containers, tests). */
+function clockSync() {
+  try {
+    const out = require('child_process').execFileSync('timedatectl', ['show', '-p', 'NTPSynchronized', '-p', 'NTP'], { timeout: 3000, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] });
+    const v = Object.fromEntries(out.trim().split('\n').map((l) => l.split('=')));
+    return { synced: v.NTPSynchronized === 'yes', ntp: v.NTP === 'yes' };
+  } catch {
+    return null;
+  }
+}
+
 function systemStatus(cfg) {
   return {
     dashboard: readJson(path.join(cfg.dataDir, 'update-status.json')),
@@ -102,6 +114,7 @@ function systemStatus(cfg) {
     reboot: rebootRequired(),
     asterisk: asteriskStaleLibs(),
     nodeVersion: process.version,
+    clockSync: clockSync(),
   };
 }
 

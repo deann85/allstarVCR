@@ -16,12 +16,17 @@
 #    code (name-secret) for the beta builds on apt.allstarvcr.com; beta-leave: back to releases only.
 #    install-ffmpeg: apt-get install ffmpeg, for video live streams.
 #    install-scene-browser: apt-get install xvfb and chromium, for the weather + nets picture.
+#    gpu-access: lets the dashboard's user encode video on the graphics chip (groups render + video,
+#      and the VA-API drivers for Intel and AMD), then restarts the dashboard so the groups count.
+#    time-sync: sets the clock from apt.allstarvcr.com's time if it is off, installs systemd-timesyncd
+#    when no time service is installed, and turns network time on.
 #    sa818: "radio": JSON {port, frequency, bw, squelch, ctcss | dcs, tail}: programs an SA818 radio
 #    module (HotSpotRadio-USB, SHARI) with ASL3's own /usr/bin/sa818. install-tts: installs ASL3's
 #    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support.
 #    cron-import / cron-restore: moves the crontab's net links into the scheduler / puts them back,
 #    see bin/cron-import.sh. usb-mount / usb-eject: "uuid": a USB drive's filesystem UUID; mounts
-#    it at $USB_ROOT/<uuid> for recordings (and in /etc/fstab, so it's back after a reboot) / unmounts it)   (add without a password: reuse that node's password; AllStarLink gives every
+#    it at $USB_ROOT/<uuid> for recordings (and in /etc/fstab, so it's back after a reboot) / unmounts it)
+#    support-start / support-stop: "Get remote help", see bin/support-session.sh.   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -84,7 +89,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | time-sync | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot | support-start | support-stop) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -457,6 +462,44 @@ if [[ "$action" == install-ffmpeg ]]; then
   fail "Could not install ffmpeg: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"
 fi
 
+# ---------------------------------------------------------------- clock
+# A node without a time service drifts (a PC's clock can be hours off): schedules then run at the wrong
+# time and apt refuses newer repository files as "not valid yet". First the clock is set from our own
+# server's time (HTTP Date, right to the second), then network time keeps it right.
+if [[ "$action" == time-sync ]]; then
+  note=""
+  if d=$(curl -fsSI --max-time 15 "https://$APT_HOST/latest.json" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n1) && [[ -n "$d" ]]; then
+    server=$(date -u -d "$d" +%s 2>/dev/null || echo 0)
+    off=$(( $(date -u +%s) - server ))
+    if (( server > 0 && (off > 60 || off < -60) )); then
+      if date -u -s "@$server" >/dev/null 2>&1; then
+        hwclock --systohc --utc >/dev/null 2>&1 || true
+        abs=$(( off < 0 ? -off : off ))
+        if (( abs >= 7200 )); then amount="$(( (abs + 1800) / 3600 )) hours"; else amount="$(( (abs + 30) / 60 )) min"; fi
+        note="The clock was $amount $( (( off < 0 )) && echo slow || echo fast ) and has been set. "
+      fi
+    fi
+  fi
+  daemon=""
+  for u in chrony chronyd ntp ntpsec openntpd systemd-timesyncd; do
+    if systemctl is-active -q "$u" 2>/dev/null; then daemon=$u; break; fi
+  done
+  if [[ -z "$daemon" ]]; then
+    if ! systemctl list-unit-files systemd-timesyncd.service 2>/dev/null | grep -q timesyncd; then
+      export DEBIAN_FRONTEND=noninteractive
+      timeout 300 apt-get update -qq >/dev/null 2>&1 || log "apt-get update had errors; trying the install anyway"
+      if ! out=$(timeout 300 apt-get install -y -q systemd-timesyncd 2>&1); then
+        fail "${note}Could not install a time service: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300)"
+      fi
+    fi
+    timedatectl set-ntp true >/dev/null 2>&1 || systemctl enable --now systemd-timesyncd >/dev/null 2>&1 || true
+    systemctl is-active -q systemd-timesyncd 2>/dev/null && daemon=systemd-timesyncd
+  fi
+  [[ -n "$daemon" ]] || fail "${note}No time service is running. Install one (sudo apt-get install systemd-timesyncd) and run: sudo timedatectl set-ntp true"
+  result true "${note}Network time is on ($daemon)."
+  exit 0
+fi
+
 # ---------------------------------------------------------------- browser for the weather picture
 # A virtual screen (Xvfb) and a browser that draws the picture for the stream. Only needed for that.
 if [[ "$action" == install-scene-browser ]]; then
@@ -471,6 +514,24 @@ if [[ "$action" == install-scene-browser ]]; then
     exit 0
   fi
   fail "Could not install the browser for the weather picture: $(tail -n 2 <<<"$out" | tr '\n' ' ' | cut -c1-300). On Ubuntu, install Google Chrome from google.com/chrome."
+fi
+
+# ---------------------------------------------------------------- graphics chip for the TV picture
+# The TV station's 1080p picture is encoded on the graphics chip when the dashboard may use it:
+# /dev/dri belongs to the groups render and video. Intel and AMD need their VA-API driver.
+if [[ "$action" == gpu-access ]]; then
+  [[ -e /dev/dri/renderD128 || -e /dev/nvidia0 ]] || fail "This computer has no graphics chip that Linux offers for video encoding."
+  for g in render video; do getent group "$g" >/dev/null && usermod -aG "$g" "$RUN_USER"; done
+  if [[ -e /dev/dri/renderD128 ]]; then
+    export DEBIAN_FRONTEND=noninteractive
+    timeout 300 apt-get update -qq >/dev/null 2>&1 || true
+    pkgs=(mesa-va-drivers)
+    grep -qi intel /proc/cpuinfo && pkgs+=(intel-media-va-driver)
+    timeout 600 apt-get install -y -q --no-install-recommends "${pkgs[@]}" >/dev/null 2>&1 || log "VA-API drivers: install failed; trying with what is there"
+  fi
+  result true "allstarVCR may now use the graphics chip. The dashboard restarts in a moment."
+  systemctl --no-block restart "$SERVICE" >/dev/null 2>&1 || true
+  exit 0
 fi
 
 # ---------------------------------------------------------------- cron jobs -> scheduler
@@ -526,6 +587,19 @@ if [[ "$action" == wg-* ]]; then
   log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
   last=$(tail -n 1 <<<"$out")
   case "$last" in OK\ *) result true "${last#OK }" ;; FAIL\ *) result false "${last#FAIL }" ;; *) result false "The tunnel setup stopped unexpectedly: ${last:0:200}" ;; esac
+  exit 0
+fi
+
+# ---------------------------------------------------------------- remote help (bin/support-session.sh)
+# support-start: an outgoing tunnel to the allstarVCR relay and a temporary, time-limited login for
+# the developer; support-stop: ends it now and removes the login.
+if [[ "$action" == support-* ]]; then
+  SUP="$(cd "$(dirname "$0")" && pwd)/support-session.sh"
+  [[ -f "$SUP" ]] || fail "This installation has no remote help yet (update allstarVCR)."
+  out=$(PREFIX="$PREFIX" RUN_USER="$RUN_USER" NODE_BIN="$NODE_BIN" bash "$SUP" "${action#support-}" 2>&1)
+  log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
+  last=$(tail -n 1 <<<"$out")
+  case "$last" in OK\ *) result true "${last#OK }" ;; FAIL\ *) result false "${last#FAIL }" ;; *) result false "Remote help stopped unexpectedly: ${last:0:200}" ;; esac
   exit 0
 fi
 

@@ -21,6 +21,7 @@ const { upcoming } = require('./occurrences');
 const { Weather } = require('./weather');
 
 const SIZE = { width: 1280, height: 720 };
+const SIZES = { 720: SIZE, 1080: { width: 1920, height: 1080 } };
 const CHROME_BINS = ['google-chrome', 'google-chrome-stable', 'chromium', 'chromium-browser'];
 
 const which = (bin) =>
@@ -41,7 +42,45 @@ const DEFAULTS = {
   radarFor: 30,
   scroll: 40,
   layout: 'grid', // 'grid' (time grid like the Net Guide) or 'cards' (a list)
+  // Weather for an area instead of one place (regions.js): the top half shows the region's cities
+  // ('region') or the station's own place ('local'); the breaks can add a regional weather map and
+  // the national radar.
+  wxArea: 'local',
+  region: 'auto', // 'auto' = the region around the station's place, or a region id
+  regional: false,
+  national: false,
 };
+/**
+ * The NWS weather with the operator's own station as "now" (its readings; the NWS sky text and any
+ * reading the station lacks fill in). Without NWS weather (outside the US, or offline): the station alone.
+ */
+function withStation(w, mine) {
+  const nws = w?.now || {};
+  const pick = (k) => (mine[k] != null ? mine[k] : nws[k] ?? null);
+  return {
+    place: w?.place || mine.station,
+    forecast: w?.forecast || [],
+    alerts: w?.alerts || [],
+    updatedAt: w?.updatedAt || mine.receivedAt,
+    now: {
+      tempF: pick('tempF'),
+      feelsF: pick('feelsF'),
+      text: nws.text || '',
+      humidity: pick('humidity'),
+      windMph: pick('windMph'),
+      windDir: mine.windMph != null ? mine.windDir : nws.windDir || '',
+      gustMph: pick('gustMph'),
+      pressureInHg: mine.pressureInHg,
+      rainTodayIn: mine.rainTodayIn,
+      at: mine.receivedAt,
+      station: mine.station,
+      own: true,
+    },
+  };
+}
+
+const { REGION_IDS, NATIONAL, byId, nearestRegion } = require('./regions');
+
 const clampInt = (v, lo, hi, d) => {
   const n = Math.round(Number(v));
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
@@ -60,6 +99,10 @@ function sanitizeSettings(b = {}) {
     pageHold: clampInt(b.pageHold, 5, 60, DEFAULTS.pageHold),
     scroll: clampInt(b.scroll, 10, 120, DEFAULTS.scroll),
     layout: b.layout === 'cards' ? 'cards' : 'grid',
+    wxArea: b.wxArea === 'region' ? 'region' : 'local',
+    region: REGION_IDS.includes(b.region) ? b.region : 'auto',
+    regional: b.regional === true,
+    national: b.national === true,
   };
 }
 
@@ -68,8 +111,8 @@ class Scene {
    * location: () => { lat, lon } | null (the node's place); statusOf(node); baseUrl: () => where Chrome
    * reaches this server (http://127.0.0.1:PORT)
    */
-  constructor({ store, cfg, branding = null, media = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
-    Object.assign(this, { store, cfg, branding, media, station, location, statusOf, nodes, weather });
+  constructor({ store, cfg, wxStation = null, branding = null, media = null, tv = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
+    Object.assign(this, { store, cfg, wxStation, branding, media, tv, station, location, statusOf, nodes, weather });
     this.baseUrl = baseUrl || (() => `http://127.0.0.1:${cfg.port}`);
     this.tokenFile = path.join(cfg.dataDir, 'scene-key');
     this.users = new Set(); // ids of the streams that want the browser running
@@ -137,10 +180,13 @@ class Scene {
       callsign: st.callsign || '',
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
-      settings: { radar: s.radar, weather: s.weather, layout: s.layout, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
+      settings: { radar: s.radar, weather: s.weather, layout: s.layout, wxArea: s.wxArea, regional: s.regional, national: s.national, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
       media: this.media ? this.media.playlist() : [],
+      // TV station: ads, the program on now, lower thirds, ticker, bug, slate (see tv.js). Nets that
+      // started in the last hours start the "when a net starts" programs.
+      tv: this.tv ? this.tv.view(now, occ.filter((o) => o.state === 'live').map((o) => ({ at: o.startAt, scheduleId: o.scheduleId })), s.fullFor ?? DEFAULTS.fullFor) : null,
       nets: occ.slice(0, 80).map((o) => ({
         id: o.id,
         node: o.node,
@@ -157,20 +203,54 @@ class Scene {
       where: null,
     };
     if (s.weather) {
-      const loc = this.location();
-      if (!loc) out.weatherError = 'Set the station location (Map page) to show the weather';
-      else {
-        out.where = { lat: loc.lat, lon: loc.lon };
-        try {
-          out.weather = await this.weather.conditions(loc.lat, loc.lon);
-        } catch (e) {
-          out.weatherError = 'Weather is not available right now';
-          console.warn(`[scene] weather: ${e.message}`);
-        }
-        if (s.radar) out.radar = await this.weather.radar().catch(() => null);
+      const region = s.wxArea === 'region' || s.regional ? this.region(s) : null;
+      if (s.wxArea === 'region') {
+        // No place of its own on the picture: the region's cities on top, the radar over the region.
+        if (region) Object.assign(out, { where: { ...region.center, zoom: region.zoom, area: true } });
+        else out.weatherError = 'Pick a region for the weather (Streaming → Weather picture)';
+      } else {
+        const w = await this.currentWeather();
+        Object.assign(out, { weather: w.weather, where: w.where });
+        if (w.error) out.weatherError = w.error;
       }
+      if (region) out.regional = this.areaView(region);
+      if (s.national) out.national = this.areaView(NATIONAL);
+      if ((s.radar && out.where) || out.regional || out.national) out.radar = await this.weather.radar().catch(() => null);
     }
     return out;
+  }
+
+  /** The region for the picture: the one picked, or the one around the station's place. */
+  region(s = this.settings) {
+    return s.region !== 'auto' ? byId(s.region) : nearestRegion(this.location());
+  }
+
+  /** A regional or national map: where it is and its cities' weather (null until first fetched). */
+  areaView(r) {
+    return { id: r.id, name: r.name, center: r.center, zoom: r.zoom, scale: r.scale || 1, cities: this.weather.cities(r.id, r.cities) };
+  }
+
+  /**
+   * The weather now, for the picture and the dashboard's card: the NWS for the station's place (Map
+   * page), with the operator's own weather station as the current conditions when it reports.
+   * @returns {{ weather, where, error }}
+   */
+  async currentWeather() {
+    const loc = this.location();
+    const mine = this.wxStation?.current() || null;
+    if (!loc && !mine) return { weather: null, where: null, error: 'Set the station location (Map page) to show the weather' };
+    let weather = null;
+    let error = '';
+    if (loc) {
+      try {
+        weather = await this.weather.conditions(loc.lat, loc.lon);
+      } catch (e) {
+        if (!mine) error = 'Weather is not available right now';
+        console.warn(`[scene] weather: ${e.message}`);
+      }
+    }
+    if (mine) weather = withStation(weather, mine);
+    return { weather, where: loc ? { lat: loc.lat, lon: loc.lon } : null, error };
   }
 
   // ------------------------------------------------------------ the browser on a virtual screen
@@ -184,8 +264,21 @@ class Scene {
   get ready() {
     return Boolean(this.tools.chrome && this.tools.xvfb);
   }
+  /** The virtual screen's size: the TV station's picture setting (1080p on a PC). The page scales to fit. */
   get size() {
-    return SIZE;
+    return SIZES[this.tv?.settings?.output?.size] || SIZE;
+  }
+  /** The size of the screen that is running now (what ffmpeg must grab). */
+  get screenSize() {
+    if (!this._size) return this.size;
+    const [width, height] = this._size.split('x').map(Number);
+    return { width, height };
+  }
+  /** The picture size changed: start the screen again at the new size (the streams pick it up when they restart). */
+  resize() {
+    if (!this.display || this._size === `${this.size.width}x${this.size.height}`) return false;
+    this._stopScreen();
+    return true;
   }
   get url() {
     return `${this.baseUrl()}/scene?k=${this.token}&mode=stream`;
@@ -227,7 +320,9 @@ class Scene {
         n++;
       }
       const display = `:${n}`;
-      const x = spawn('Xvfb', [display, '-screen', '0', `${SIZE.width}x${SIZE.height}x24`, '-nolisten', 'tcp', '-ac'], { stdio: 'ignore' });
+      const size = this.size;
+      this._size = `${size.width}x${size.height}`;
+      const x = spawn('Xvfb', [display, '-screen', '0', `${size.width}x${size.height}x24`, '-nolisten', 'tcp', '-ac'], { stdio: 'ignore' });
       this.proc.xvfb = x;
       x.on('exit', () => {
         if (this.proc.xvfb === x) this._stopScreen();
@@ -255,7 +350,7 @@ class Scene {
     const args = [
       `--user-data-dir=${profile}`,
       `--app=${this.url}`,
-      `--window-size=${SIZE.width},${SIZE.height}`,
+      `--window-size=${this.size.width},${this.size.height}`,
       '--window-position=0,0',
       '--kiosk',
       '--force-device-scale-factor=1',
@@ -299,7 +394,7 @@ class Scene {
   snapshot(ffmpegBin = 'ffmpeg') {
     if (!this.display) return Promise.resolve(null);
     return new Promise((resolve) => {
-      execFile(ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-f', 'x11grab', '-video_size', `${SIZE.width}x${SIZE.height}`, '-i', `${this.display}.0`, '-frames:v', '1', '-f', 'image2', '-c:v', 'png', 'pipe:1'],
+      execFile(ffmpegBin, ['-hide_banner', '-loglevel', 'error', '-f', 'x11grab', '-video_size', this._size || `${SIZE.width}x${SIZE.height}`, '-i', `${this.display}.0`, '-frames:v', '1', '-f', 'image2', '-c:v', 'png', 'pipe:1'],
         { encoding: 'buffer', maxBuffer: 8 * 1024 * 1024, timeout: 10000 }, (e, out) => resolve(e || !out?.length ? null : out));
     });
   }
@@ -333,4 +428,4 @@ class Scene {
   }
 }
 
-module.exports = { Scene, sanitizeSettings, DEFAULTS, SIZE };
+module.exports = { withStation, Scene, sanitizeSettings, DEFAULTS, SIZE };

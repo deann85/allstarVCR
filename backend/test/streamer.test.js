@@ -200,3 +200,18 @@ test('a refused password backs off for minutes, not seconds', { skip: !has('lame
   s.close();
   ice.srv.close();
 });
+
+test('graphics chip: rate-control modes and the readable part of an encoder error', () => {
+  const { vaapiMode, hwError, VAAPI_MODES } = require('../src/streamer');
+  const rate = ['-b:v', '4500k', '-maxrate', '4500k', '-bufsize', '9000k'];
+  assert.deepStrictEqual(VAAPI_MODES[0], 'cbr');
+  assert.deepStrictEqual(vaapiMode('cbr', rate), ['-rc_mode', 'CBR', ...rate]);
+  assert.deepStrictEqual(vaapiMode('lp-vbr', rate), ['-low_power', '1', '-rc_mode', 'VBR', ...rate]);
+  assert.deepStrictEqual(vaapiMode('plain', rate), ['-b:v', '4500k']);
+  const err = [
+    '[h264_vaapi @ 0x55] Driver does not support any RC mode compatible with selected options (supported modes: CQP VBR).',
+    'Error initializing output stream 0:0 -- Error while opening encoder for output stream #0:0 - maybe incorrect parameters such as bit_rate, rate, width or height',
+  ].join('\n');
+  assert.equal(hwError(err), 'Driver does not support any RC mode compatible with selected options (supported modes: CQP VBR).');
+  assert.equal(hwError('something odd\nlast line'), 'last line');
+});

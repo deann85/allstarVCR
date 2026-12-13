@@ -156,6 +156,7 @@ const statusCls = {
   processing: 'bg-warn-500/20 text-warn-300',
   ready: 'bg-emerald-500/15 text-emerald-400',
   failed: 'bg-red-900/60 text-red-300',
+  discarded: 'bg-zinc-800 text-zinc-400',
 };
 </script>
 
@@ -209,7 +210,7 @@ const statusCls = {
               v-for="r in f.recs"
               :key="r.id"
               class="cursor-pointer px-4 py-3 transition"
-              :class="[r.id === selectedId ? 'bg-amber-500/10' : 'hover:bg-zinc-800/40', r.offline && 'opacity-60']"
+              :class="[r.id === selectedId ? 'bg-amber-500/10' : 'hover:bg-zinc-800/40', (r.offline || r.status === 'discarded') && 'opacity-60']"
               @click="r.status === 'ready' && (selectedId = r.id)"
             >
               <div class="flex items-center gap-2">
@@ -221,14 +222,26 @@ const statusCls = {
               </div>
               <div class="mt-1 flex gap-3 font-mono text-xs text-zinc-500">
                 <span>{{ fmtStamp(r.startedAt, prefs.h24) }} {{ tz.abbr }}</span>
-                <span>{{ r.status === 'recording' ? fmtDuration(elapsed(r, now)) : fmtDuration(r.durationSec) }}</span>
-                <span>{{ r.talkers.length }} tx</span>
-                <span>{{ fmtBytes(r.sizeBytes) }}</span>
+                <template v-if="r.status === 'discarded'">
+                  <span>{{ fmtDuration(r.recordedSec) }} recorded</span>
+                  <span>{{ r.soundSec }} s of sound</span>
+                </template>
+                <template v-else>
+                  <span>{{ r.status === 'recording' ? fmtDuration(elapsed(r, now)) : fmtDuration(r.durationSec) }}</span>
+                  <span>{{ r.talkers.length }} tx</span>
+                  <span>{{ fmtBytes(r.sizeBytes) }}</span>
+                </template>
               </div>
               <RecWave v-if="r.status === 'ready' && !r.offline" :rec="r" :p="p" class="mt-2" />
               <div v-if="r.offline" class="mt-1 text-xs text-zinc-500">On a USB drive that isn't connected.</div>
               <div v-if="r.storageNote" class="mt-1 text-xs text-warn-400">{{ r.storageNote }}</div>
               <div v-if="r.spaceWarning" class="mt-1 text-xs text-warn-400">{{ r.spaceWarning }}</div>
+              <div v-if="r.status === 'discarded'" class="mt-1 flex items-center gap-2 text-xs text-zinc-400">
+                <span class="flex-1">{{ r.discardReason }}. Not kept, so there is nothing to play.</span>
+                <button class="btn btn-xs" :class="confirmDel === r.id && 'border-red-500 text-red-300'" @click.stop="remove(r)">
+                  {{ confirmDel === r.id ? 'Sure?' : 'Remove' }}
+                </button>
+              </div>
               <div v-if="r.error" class="mt-1 text-xs text-red-400">{{ r.error }}</div>
               <div v-else-if="r.stopReason?.includes('dropped')" class="mt-1 text-xs text-warn-400">Stopped early: {{ r.stopReason }}</div>
               <div v-else-if="r.status === 'recording' && r.targetNode" class="mt-1 text-xs text-zinc-500">Stops if node {{ r.targetNode }} drops</div>

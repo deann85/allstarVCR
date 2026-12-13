@@ -35,6 +35,11 @@ const RECOMMENDED = {
     // Cut dead air from finished recordings: 'edges' (before the net starts and after it ends),
     // 'gaps' (also pauses over 6 seconds between transmissions, shortened to 2), or 'off'.
     trimSilence: 'gaps',
+    // A scheduled recording with less than this many seconds of sound (not length) is discarded as an
+    // empty net. 0 = keep everything. Recordings started by hand are always kept.
+    minNetSoundSec: 180,
+    // A schedule is flagged as a possible replacement after this many empty nets in a row.
+    flagAfterMisses: 2,
   },
   listen: {
     // The shared listening call to the node hangs up this long after the last listener stops.
@@ -50,6 +55,10 @@ const RECOMMENDED = {
     // Serve the dashboard over https with the node's own (self-signed) certificate: browsers then
     // allow the microphone. Each device warns once about the certificate. Off: plain http.
     https: false,
+  },
+  weather: {
+    // The weather card on the Dashboard (the station's own weather station, or the NWS).
+    card: true,
   },
   announce: {
     // A scheduled announcement plays once the channel (receiver, transmitter and every link) has
@@ -70,6 +79,8 @@ const LIMITS = {
   recorder: {
     maxMinutes: [5, 720],
     startDelaySec: [0, 30],
+    minNetSoundSec: [0, 1800],
+    flagAfterMisses: [1, 20],
   },
   listen: {
     idleHangupSec: [0, 300],

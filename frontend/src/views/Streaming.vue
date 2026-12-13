@@ -303,6 +303,22 @@ async function removePicture(s) {
           <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.weather" type="checkbox" /> Show the weather</label>
           <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.radar" type="checkbox" /> Include the full-screen radar</label>
           <label class="block"
+            ><span class="label">Weather for</span
+            ><select v-model="sc.settings.wxArea" class="input mt-1">
+              <option value="local">This station's place (Map page)</option>
+              <option value="region">A region (no exact place shown)</option>
+            </select></label
+          >
+          <label class="block"
+            ><span class="label">Region</span
+            ><select v-model="sc.settings.region" class="input mt-1">
+              <option value="auto">{{ sc.autoRegion ? `Around this station (${sc.autoRegion})` : 'Around this station (set its place on the Map page)' }}</option>
+              <option v-for="r in sc.regions || []" :key="r.id" :value="r.id">{{ r.name }}</option>
+            </select></label
+          >
+          <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.regional" type="checkbox" /> Regional weather map in the breaks</label>
+          <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.national" type="checkbox" /> National radar in the breaks</label>
+          <label class="block"
             ><span class="label">Schedule shows for (min)</span
             ><input :value="Math.round((sc.settings.guideFor || 300) / 60)" type="number" min="1" max="30" class="input mt-1" @input="sc.settings.guideFor = Number($event.target.value) * 60"
           /></label>
@@ -311,7 +327,18 @@ async function removePicture(s) {
           <label class="block"><span class="label">Nets shown as</span><select v-model="sc.settings.layout" class="input mt-1"><option value="grid">Time grid (like the Net Guide)</option><option value="cards">Cards (a list)</option></select></label>
           <label class="block"><span class="label">Each page of nets for (s)</span><input v-model.number="sc.settings.pageHold" type="number" min="5" max="60" class="input mt-1" /></label>
         </div>
+        <p class="text-xs text-zinc-500">
+          "A region" shows the temperatures and sky for the region's cities on the top half instead of your town, and the radar over the
+          whole region without a pin. The regional map and the national radar take turns with the radar and your pictures in the breaks.
+          The lower 48 states only (National Weather Service).
+        </p>
         <button class="btn btn-primary btn-xs" @click="saveScene">Save</button>
+        <div class="rounded-md border border-zinc-800 bg-zinc-900/50 p-3 text-xs text-zinc-400">
+          Your own weather station instead of the NWS conditions: <router-link to="/settings/weather" class="text-amber-400 hover:underline">Settings → Weather</router-link>.
+        </div>
+        <div class="rounded-md border border-zinc-800 bg-zinc-900/50 p-3 text-xs text-zinc-400">
+          Ads, programs, lower thirds, a news ticker, slates, 1080p and the as-run log: <router-link to="/settings/tv" class="text-amber-400 hover:underline">TV Station</router-link>.
+        </div>
         <SceneMedia :full-for="sc.settings.fullFor || 20" />
       </div>
     </section>

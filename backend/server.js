@@ -8,6 +8,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const { execFile } = require('child_process');
 const os = require('os');
 const crypto = require('crypto');
 const express = require('express');
@@ -37,7 +38,10 @@ const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
 const { Scene } = require('./src/scene');
-const { SceneMedia } = require('./src/scene-media');
+const { SceneMedia, limits: mediaLimits } = require('./src/scene-media');
+const { YouTube } = require('./src/youtube');
+const { WxStations } = require('./src/wx-station');
+const { TvStation, ARM } = require('./src/tv');
 const { Branding } = require('./src/branding');
 const { Caster, addressFacing } = require('./src/cast');
 const { Nodes } = require('./src/nodes');
@@ -49,6 +53,7 @@ const announceSchedule = require('./src/announce-schedule');
 const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
 const { upcoming, netSessions, dayBounds, scheduleOverlaps } = require('./src/occurrences');
+const netMisses = require('./src/net-misses');
 const widget = require('./src/widget');
 const { Waveforms } = require('./src/waveform');
 const { scheduleTimesFromNet, addDays } = require('./src/schedule-utils');
@@ -135,10 +140,26 @@ const releases = new ReleaseCheck(cfg);
 let netmapRef = null; // set below, once the map exists
 // Club branding packs (logo, name, colours); the stream card, Scene and widget read them.
 const branding = new Branding({ store, cfg, allowUnsigned: process.env.BRANDING_ALLOW_UNSIGNED === '1' });
-const sceneMedia = new SceneMedia({ store, dataDir: cfg.dataDir });
+// A video's length, for programs and ad breaks (ffprobe comes with ffmpeg).
+const probeLength = (file) =>
+  new Promise((resolve) =>
+    execFile(cfg.ffmpegBin.replace(/ffmpeg$/, 'ffprobe'), ['-v', 'error', '-show_entries', 'format=duration', '-of', 'csv=p=0', file], { timeout: 20000 }, (e, out) =>
+      resolve(e ? null : parseFloat(String(out)) || null)
+    )
+  );
+let tvStation = null;
+const sceneMedia = new SceneMedia({ store, dataDir: cfg.dataDir, probe: probeLength, onRemove: (id) => tvStation?.forgetMedia(id) });
+// Videos from YouTube links, downloaded into that library (yt-dlp).
+const youtube = new YouTube({ media: sceneMedia, dataDir: cfg.dataDir, ffmpegBin: cfg.ffmpegBin });
+// TV station: ads, programs, lower thirds, ticker, slates, the as-run log, the picture's size.
+tvStation = new TvStation({ store, dataDir: cfg.dataDir, media: sceneMedia, tz: () => cfg.timezone });
+// The operator's own weather station (console upload or APRS), shown instead of the NWS conditions.
+const wxStations = new WxStations({ store, dataDir: cfg.dataDir, port: cfg.port, location: () => scene.location(), login: () => stationCallsign(), nodeNumber: () => cfg.localNode, version: cfg.version });
 const scene = new Scene({
+  wxStation: wxStations,
   branding,
   media: sceneMedia,
+  tv: tvStation,
   store,
   cfg,
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
@@ -159,6 +180,7 @@ const streamer = new Streamer({
   station: () => ({ callsign: cfg.callsign || (nodedb.astdbInfo(cfg.localNode)?.callsign || '').toUpperCase() }),
   nodeStatus: (node) => control.statusOf(node),
   localNodes: () => nodes.numbers(),
+  output: () => tvStation.settings.output,
 });
 // Radio page: the SimpleUSB interface and an SA818 radio module.
 const radio = new RadioSetup({ ami, cfg, nodes, statusOf: (n) => control.statusOf(n) });
@@ -177,6 +199,15 @@ const nodeManager = new NodeManager({
     broadcast('changed', 'nodes');
     // Joined or left beta testing: look for the matching version right away.
     if (nodeManager?.saved?.lastResult?.action?.startsWith('beta-')) releases.check().catch(() => {});
+    // The clock was set: measure it again, and re-arm the schedules (cron timers follow the clock).
+    if (nodeManager?.saved?.lastResult?.action === 'time-sync') {
+      releases.check().catch(() => {});
+      try {
+        scheduler.apply();
+      } catch (e) {
+        console.warn(`[scheduler] re-arm after clock fix: ${e.message}`);
+      }
+    }
     // ffmpeg may have just been installed: look again, and start video streams that were waiting.
     if (nodeManager?.saved?.lastResult?.action === 'install-ffmpeg') streamer?.refreshTools().catch(() => {});
     if (nodeManager?.saved?.lastResult?.action === 'install-scene-browser') scene.checkTools().then(() => streamer?.refreshTools()).catch(() => {});
@@ -266,6 +297,9 @@ control.on('status', () => {
 
 // A link made for a recording ("Record now" on a spare node) is dropped when the recording ends,
 // unless someone else (a listener, another recording, a schedule) still needs it.
+// An empty net was counted (or a net heard): the Scheduler's flags change.
+recorder.on('misses', () => broadcast('changed', 'schedules'));
+
 recorder.on('ended', (rec) => {
   if (!rec.autoUnlink || !rec.targetNode) return;
   // The main node only when it's a link the dashboard made itself (Play); never the operator's.
@@ -321,6 +355,9 @@ app.use((req, res, next) => {
         '(The public schedule widget is on its own port and is not affected.)\n'
     );
 });
+// A weather station's console uploading its readings (wx-station.js): no login (consoles have none),
+// the secret in the address instead. Before the JSON parser: the handler reads the body itself.
+app.use((req, res, next) => (req.path.startsWith('/wx/') ? wxStations.handleUpload(req, res) : next()));
 app.use(express.json({ limit: '2mb' }));
 
 app.get('/api/health', (req, res) => res.json({ ok: true, ami: ami.connected }));
@@ -334,10 +371,12 @@ const sceneOpen = (req) => {
   // The video address has the key in its path (not after a ?) so that a player finds the segments next to the playlist.
   const h = /^\/scene-hls\/([a-f0-9]{32})\//.exec(p);
   if (h) return scene.tokenOk(h[1]);
-  return (p === '/api/scene/data' || /^\/api\/scene\/media\/[0-9a-f-]{36}\/file$/.test(p)) && scene.tokenOk(req.query.k);
+  return (p === '/api/scene/data' || p === '/api/scene/cue' || /^\/api\/scene\/media\/[0-9a-f-]{36}\/file$/.test(p)) && scene.tokenOk(req.query.k);
 };
+// The Scene page in the stream's own browser reports what went on the air (as-run log, a video's sound).
+const scenePost = (req) => req.method === 'POST' && req.path === '/api/scene/played' && scene.tokenOk(req.query.k);
 app.use((req, res, next) => {
-  if (!authEnabled || sceneOpen(req)) return next();
+  if (!authEnabled || sceneOpen(req) || scenePost(req)) return next();
   const left = cookieSecondsLeft(req);
   if (left > 0 && !remember.needsRenewal(left)) return next();
   if (basicOk(req)) {
@@ -590,6 +629,60 @@ api.delete('/net44', wrap(async () => {
   return net44View();
 }));
 
+// --- Remote help (Settings -> Remote help): the node's owner lets the allstarVCR developer log in
+// over SSH for up to 2 hours, through an outgoing tunnel to allstarvcr.com. Set up and taken down as
+// root by bin/support-session.sh through the node helper. support.json and the session logs hold no
+// secrets (the code is what the owner reads out to the developer).
+const SUPPORT_LOG_RE = /^\d{8}-\d{4}-[A-Z0-9]{3}-[A-Z0-9]{3}\.log$/;
+const supportView = () => {
+  const st = nodeManager.supportState || {};
+  const dir = path.join(cfg.dataDir, 'support-sessions');
+  let logs = [];
+  try {
+    logs = fs.readdirSync(dir).filter((f) => SUPPORT_LOG_RE.test(f)).sort().reverse().slice(0, 10);
+  } catch {
+    /* none yet */
+  }
+  const last = nodeManager.saved.lastResult;
+  const active = Boolean(st.active) && Number(st.expires) * 1000 > Date.now();
+  return {
+    helperInstalled: nodeManager.helperInstalled,
+    busy: nodeManager.info.busy?.action?.startsWith('support-') ? nodeManager.info.busy : null,
+    otherBusy: Boolean(nodeManager.info.busy && !nodeManager.info.busy.action.startsWith('support-')),
+    active,
+    code: active ? String(st.code || '') : '',
+    expires: active ? Number(st.expires) * 1000 : null,
+    connected: active && Boolean(st.connected),
+    tunnel: active ? String(st.tunnel || '') : 'off',
+    ended: st.ended || null,
+    endReason: st.endReason || '',
+    logs,
+    lastResult: last && String(last.action).startsWith('support-') ? last : null,
+  };
+};
+api.get('/support', wrap(() => supportView()));
+api.post('/support', wrap(() => {
+  console.warn('[support] remote help requested from the dashboard');
+  nodeManager.supportStart();
+  return supportView();
+}));
+api.delete('/support', wrap(() => {
+  console.warn('[support] remote help ended from the dashboard');
+  nodeManager.supportStop();
+  return supportView();
+}));
+api.get('/support/logs/:name', wrap((req, res) => {
+  const name = String(req.params.name);
+  if (!SUPPORT_LOG_RE.test(name)) throw new HttpError(404, 'No such session log');
+  let text;
+  try {
+    text = fs.readFileSync(path.join(cfg.dataDir, 'support-sessions', name), 'utf8');
+  } catch {
+    throw new HttpError(404, 'No such session log');
+  }
+  res.type('text/plain').send(text.slice(-200000));
+}));
+
 // --- AllStarLink registration: HTTP (default) or IAX (T-Mobile Home Internet and other CGNAT /
 // cellular connections). Switched as root by bin/asl-regmode.sh through the node helper. The live
 // state comes from Asterisk: `iax2 show registry` lists the nodes registering over IAX.
@@ -802,6 +895,11 @@ api.post('/streams/install-ffmpeg', wrap(() => {
   nodeManager.installFfmpeg();
   return { ok: true, setup: nodeManager.info };
 }));
+// The clock: set it and turn network time on (root helper), when the Updates window says it's off.
+api.post('/system/time-sync', wrap(() => {
+  nodeManager.timeSync();
+  return { ok: true, setup: nodeManager.info };
+}));
 api.post('/streams/recheck', wrap(async () => ({ tools: await streamer.refreshTools() })));
 
 // --- club branding packs
@@ -826,7 +924,17 @@ api.delete('/branding', wrap(() => {
 // --- the Scene: the weather + nets picture for YouTube and TVs
 api.get('/scene', wrap(async () => {
   const t = await scene.checkTools();
-  return { settings: scene.settings, tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) }, key: scene.token, hlsPort: hlsPort(), browserError: scene.display ? scene.browserError || '' : '' };
+  const regions = require('./src/regions');
+  const auto = regions.nearestRegion(scene.location());
+  return {
+    settings: scene.settings,
+    regions: regions.REGIONS.map((r) => ({ id: r.id, name: r.name })),
+    autoRegion: auto ? auto.name : '',
+    tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) },
+    key: scene.token,
+    hlsPort: hlsPort(),
+    browserError: scene.display ? scene.browserError || '' : '',
+  };
 }));
 api.put('/scene', wrap((req) => scene.saveSettings(req.body || {})));
 api.post('/scene/key', wrap(() => ({ key: scene.newToken() })));
@@ -835,9 +943,26 @@ api.post('/scene/install-browser', wrap(() => {
   return { ok: true, setup: nodeManager.info };
 }));
 api.get('/scene/data', wrap(() => scene.data()));
+// The weather station: settings, the console's upload address, the last reading.
+api.get('/wx-station', wrap(() => wxStations.view()));
+// The Dashboard's weather card (the same weather as the picture).
+api.get('/weather', wrap(async () => {
+  const w = await scene.currentWeather();
+  return { weather: w.weather, error: w.error };
+}));
+api.put('/wx-station', wrap((req) => wxStations.save(req.body || {})));
+api.post('/wx-station/key', wrap(() => wxStations.newKey()));
+// Finding APRS weather stations near the station's place (APRS-IS, 15 minutes).
+api.get('/wx-station/scan', wrap(() => wxStations.scanView()));
+api.post('/wx-station/scan', wrap(() => wxStations.startScan()));
+api.delete('/wx-station/scan', wrap(() => wxStations.stopScan()));
 // The operator's pictures and videos for the Scene's full-screen breaks.
 api.get('/scene/media', wrap(() => sceneMedia.list));
-api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name)));
+api.post('/scene/media', wrap((req) => sceneMedia.add(req, req.query.name, { breaks: req.query.breaks !== '0' })));
+// A YouTube link: downloaded in the background; the dashboard watches the jobs.
+api.get('/scene/media/youtube', wrap(() => youtube.list()));
+api.post('/scene/media/youtube', wrap((req) => youtube.start({ url: req.body?.url, name: req.body?.name, breaks: req.body?.breaks !== false })));
+api.delete('/scene/media/youtube/:id', wrap((req) => youtube.cancel(req.params.id)));
 api.put('/scene/media/order', wrap((req) => sceneMedia.order(req.body?.ids)));
 api.put('/scene/media/:id', wrap((req) => sceneMedia.update(req.params.id, req.body || {})));
 api.delete('/scene/media/:id', wrap((req) => sceneMedia.remove(req.params.id)));
@@ -851,6 +976,58 @@ api.get('/scene/media/:id/file', (req, res, next) => {
     next(e);
   }
 });
+// --- TV station (see src/tv.js). The page asks for cues every second and reports what it put on the air.
+api.get('/scene/cue', wrap((req) => tvStation.cuesSince(req.query.since)));
+api.post('/scene/played', wrap((req) => {
+  const b = req.body || {};
+  // Only the stream's own browser (mode=stream) reports; a TV's or the control room's preview doesn't.
+  const m = b.mediaId ? sceneMedia.list.find((x) => x.id === b.mediaId) : null;
+  if (b.event === 'end') {
+    if (m && streamer.clip?.file === sceneMedia.fileOf(m)) streamer.playClip(null);
+    return { ok: true };
+  }
+  if (m?.kind === 'video' && m.sound) streamer.playClip(sceneMedia.fileOf(m), Number(b.offset) || 0);
+  else if (streamer.clip && b.kind !== 'third') streamer.playClip(null);
+  return tvStation.played(b);
+}));
+const tvView = async () => ({
+  settings: tvStation.settings,
+  ads: tvStation.data.ads,
+  programs: tvStation.data.programs,
+  thirds: tvStation.data.thirds,
+  slate: tvStation.slate,
+  pc: !ARM,
+  limits: mediaLimits(),
+  hw: streamer.hw,
+  schedules: store.data.schedules.filter((x) => x.enabled !== false).map((x) => ({ id: x.id, label: x.label || x.netName || `Node ${x.node} at ${x.connect}` })),
+  onAir: { program: tvStation.programNow(new Date(), [], scene.settings.fullFor), screen: scene.display ? `${scene.screenSize.width}x${scene.screenSize.height}` : null, encoders: [...streamer.run.values()].map((r) => r.encoder).filter(Boolean) },
+});
+api.get('/tv', wrap(tvView));
+api.put('/tv/settings', wrap(async (req) => {
+  const before = JSON.stringify(tvStation.settings.output);
+  tvStation.saveSettings(req.body || {});
+  // A new picture size, frame rate, bitrate or encoder: the streams that show the Scene start again.
+  if (JSON.stringify(tvStation.settings.output) !== before) await streamer.restartScene();
+  return tvView();
+}));
+for (const kind of ['ads', 'programs', 'thirds']) {
+  api.post(`/tv/${kind}`, wrap((req) => tvStation.add(kind, req.body || {})));
+  api.put(`/tv/${kind}/:id`, wrap((req) => tvStation.update(kind, req.params.id, req.body || {})));
+  api.delete(`/tv/${kind}/:id`, wrap((req) => tvStation.remove(kind, req.params.id)));
+}
+api.post('/tv/cue', wrap((req) => tvStation.cue(req.body || {})));
+api.post('/tv/slate', wrap((req) => tvStation.setSlate(req.body || {})));
+api.get('/tv/media-uses/:id', wrap((req) => ({ uses: tvStation.usesOf(req.params.id) })));
+api.get('/tv/asrun', wrap((req) => tvStation.asRun(req.query).slice(0, 2000)));
+api.get('/tv/asrun.csv', wrap((req, res) => {
+  res.set({ 'Content-Type': 'text/csv; charset=utf-8', 'Content-Disposition': `attachment; filename="as-run-${String(req.query.from || 'all').replace(/[^\d-]/g, '')}.csv"` });
+  res.send(tvStation.asRunCsv(req.query));
+}));
+api.post('/tv/hw-check', wrap(() => streamer.checkHw(true)));
+api.post('/tv/gpu-access', wrap(() => {
+  nodeManager.gpuAccess();
+  return { ok: true, setup: nodeManager.info };
+}));
 // One frame of what the virtual screen shows right now (to see what the stream is capturing)
 api.get('/scene/frame.png', wrap(async (req, res) => {
   const png = await scene.snapshot(streamer.ffmpegBin);
@@ -901,7 +1078,7 @@ function crud(name, sanitize, after, hooks = {}) {
     if (i < 0) throw new HttpError(404, `${name} item not found`);
     return i;
   };
-  api.get(`/${name}`, wrap(() => list()));
+  api.get(`/${name}`, wrap(() => (hooks.view ? list().map(hooks.view) : list())));
   api.post(`/${name}`, wrap(async (req) => {
     const item = { id: crypto.randomUUID(), ...sanitize(req.body || {}), createdAt: new Date().toISOString() };
     hooks.check?.(item, null, req.body || {});
@@ -1084,7 +1261,20 @@ function checkSchedule(item, prev, body) {
     throw new HttpError(409, `This would run at the same time as ${names}.`, { overlap });
   }
 }
-crud('schedules', sanitizeSchedule, () => scheduler.apply(), { check: checkSchedule });
+crud('schedules', sanitizeSchedule, () => scheduler.apply(), {
+  check: checkSchedule,
+  onUpdate: (prev, item) => netMisses.resetOnEdit(prev, item), // a new node or time is a replacement
+  view: (sch) => netMisses.view(sch, appSettings.current(store.data.settings.app).recorder.flagAfterMisses),
+});
+// Dismiss the "no net heard" flag on a schedule (the total is kept).
+api.post('/schedules/:id/clear-misses', wrap((req) => {
+  const sch = store.data.schedules.find((x) => x.id === req.params.id);
+  if (!sch) throw new HttpError(404, 'schedules item not found');
+  sch.missStreak = 0;
+  store.save();
+  broadcast('changed', 'schedules');
+  return netMisses.view(sch, appSettings.current(store.data.settings.app).recorder.flagAfterMisses);
+}));
 // Dry run of the overlap check for drafts (the Coverage view's suggestions), so "fits" there means the
 // same as it does when saving: every day the schedule runs over the next 4 weeks.
 api.post('/schedules/overlaps', wrap((req) => {
@@ -1851,9 +2041,13 @@ function sniffing(tlsServer, plain) {
     sock.on('error', () => {});
   });
 }
+// Weather station consoles upload over plain http only, so their address is answered on the plain-http
+// side of an https dashboard too (on the local network only, like the rest).
+const wxUploadHere = (req) => String(req.url || '').startsWith('/wx/') && !onPublicAddress(req);
 const cleanHost = (req) => String(req.headers.host || `localhost:${cfg.port}`).replace(/[^\w.:\[\]-]/g, '');
 if (tlsOpts) {
   const redirect = http.createServer((req, res) => {
+    if (wxUploadHere(req)) return wxStations.handleUpload(req, res);
     const host = cleanHost(req);
     res.writeHead(301, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain' });
     res.end(`This dashboard uses https: https://${host}${req.url}\n`);
@@ -1874,6 +2068,7 @@ if (tlsOpts) {
     });
     toHttp.on('upgrade', (req, sock) => sock.destroy());
     const toHttps = http.createServer((req, res) => {
+      if (wxUploadHere(req)) return wxStations.handleUpload(req, res);
       const host = cleanHost(req);
       res.writeHead(302, { Location: `https://${host}${req.url}`, 'Content-Type': 'text/plain', 'Cache-Control': 'no-store' });
       res.end(`This dashboard uses https: https://${host}${req.url}\n`);
@@ -2074,6 +2269,7 @@ scheduler.apply().then((r) => console.log(`[scheduler] ${r.armed} jobs armed`));
 refreshFavStats();
 setInterval(refreshFavStats, 120e3);
 
+wxStations.start(); // APRS-IS, when an APRS weather station is set
 listener.listen(cfg.port, cfg.host, () => {
   console.log(`[http] ASL dashboard for ${cfg.callsign ? `${cfg.callsign} ` : ''}node ${cfg.localNode} on ${tlsOpts ? 'https' : 'http'}://${cfg.host}:${cfg.port} (scheduler TZ ${cfg.timezone})`);
   if (!authEnabled) console.warn('[http] DASHBOARD_ADMIN_USER/DASHBOARD_ADMIN_PASSWORD not set: anyone who can reach this port can key your node.');

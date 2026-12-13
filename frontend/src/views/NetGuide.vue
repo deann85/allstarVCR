@@ -399,7 +399,7 @@ async function doImport(replace) {
     </div>
 
     <!-- Month calendar -->
-    <div v-if="isMonth" class="overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950">
+    <div v-if="isMonth" class="guide-scroll overflow-x-auto rounded-xl border border-zinc-800 bg-zinc-950">
       <div class="grid min-w-[46rem] grid-cols-7">
         <div
           v-for="d in ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat']"
@@ -449,7 +449,7 @@ async function doImport(replace) {
     </p>
 
     <!-- Guide grid -->
-    <div v-if="!isMonth" ref="scroller" class="relative max-h-[68vh] overflow-auto rounded-xl border border-zinc-800 bg-zinc-950">
+    <div v-if="!isMonth" ref="scroller" class="guide-scroll relative max-h-[68vh] overflow-auto rounded-xl border border-zinc-800 bg-zinc-950">
       <div class="relative" :style="{ width: `${LEFT_W + SLOTS * SLOT_W}px` }">
         <!-- header row (sticky top) -->
         <div class="sticky top-0 z-30 flex border-b border-zinc-700 bg-zinc-900" :style="{ height: `${HEAD_H}px` }">
