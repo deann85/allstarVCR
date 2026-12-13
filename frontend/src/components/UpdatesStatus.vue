@@ -1,7 +1,7 @@
 <script setup>
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { api } from '../lib/api';
-import { attempt } from '../lib/toast';
+import { attempt, toast } from '../lib/toast';
 import { fmtStamp, prefs, tz } from '../lib/ct';
 import Modal from './Modal.vue';
 import BetaPanel from './BetaPanel.vue';
@@ -76,6 +76,8 @@ async function updateNow() {
       clearInterval(fastTimer);
       updating.value = false;
       if (d?.result === 'updated') location.reload();
+      // Nothing installed: say why, instead of the button just coming back.
+      else if (d && d.lastRun !== startedRun) toast(d.betaNote ? `Not updated: ${d.betaNote}.` : `${d.result}: ${d.message}`, d.betaNote || d.result === 'error' ? 'warn' : 'ok');
     }
   }, 5000);
 }
@@ -134,6 +136,9 @@ const resultCls = { ok: 'text-emerald-400', updated: 'text-emerald-400', skipped
         </div>
         <div v-if="rel.available && rel.notes" class="mt-2 whitespace-pre-line text-xs text-zinc-300">{{ rel.notes }}</div>
         <div v-if="rel.error" class="mt-1 text-xs text-zinc-500">{{ rel.error }}</div>
+        <div v-if="dash?.betaNote" class="mt-2 rounded border border-warn-600/60 bg-warn-950/40 p-2 text-xs text-warn-200" role="alert">
+          Last update ({{ fmtStamp(dash.lastRun, prefs.h24) }}): {{ dash.betaNote }}.
+        </div>
         <div v-if="rel.available" class="mt-3 flex flex-wrap items-center gap-3">
           <button v-if="rel.repoConfigured" class="btn btn-sky btn-xs" :disabled="updating || rel.requested" @click="updateNow">
             {{ updating || rel.requested ? 'Updating…' : 'Update now' }}
