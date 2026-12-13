@@ -81,12 +81,24 @@ const national = computed(() => (data.value?.settings?.national && data.value?.n
 // The guide's top half shows the region's cities instead of one place ("Weather for: a region").
 const areaMode = computed(() => data.value?.settings?.wxArea === 'region');
 const areaCities = computed(() => (areaMode.value ? data.value?.regional?.cities || null : null));
-const playlist = computed(() => [
-  ...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []),
-  ...(regional.value ? [{ kind: 'regional', id: 'regional' }] : []),
-  ...(national.value ? [{ kind: 'national', id: 'national' }] : []),
-  ...(data.value?.media || []),
-]);
+const playlist = computed(() => [...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []), ...(data.value?.media || [])]);
+// The regional map and the national radar don't take turns: each comes up on its own interval (TV
+// Station -> Weather), in the first break after that many minutes, before the break's turn.
+const lastShown = { regional: -Infinity, national: -Infinity };
+function dueMaps(mark = true) {
+  const st = data.value?.settings || {};
+  const out = [];
+  for (const [k, on, every] of [
+    ['regional', regional.value, st.regionalEvery || 15],
+    ['national', national.value, st.nationalEvery || 30],
+  ]) {
+    if (on && Date.now() - lastShown[k] >= every * 60e3 - 5e3) {
+      if (mark) lastShown[k] = Date.now();
+      out.push({ kind: k, id: k });
+    }
+  }
+  return out;
+}
 const tv = computed(() => data.value?.tv || null);
 let fullIdx = 0;
 /** Sponsor spots for a break: up to the set number, picked by weight, no ad twice. */
@@ -104,7 +116,7 @@ function pickAds(max) {
 const queue = [];
 function nextBreak(only = null) {
   const list = playlist.value;
-  const items = only || [...pickAds(tv.value?.settings?.breaks?.adsPerBreak ?? 0), ...(list.length ? [list[fullIdx++ % list.length]] : [])];
+  const items = only || [...pickAds(tv.value?.settings?.breaks?.adsPerBreak ?? 0), ...dueMaps(), ...(list.length ? [list[fullIdx++ % list.length]] : [])];
   if (!items.length) return false;
   queue.splice(0, queue.length, ...items);
   playNext();
@@ -345,6 +357,10 @@ function step() {
     if (segment.value === 'guide') {
       if (segAge >= (st.guideFor || 300)) {
         nextBreak();
+        segAge = 0;
+      } else if (segAge >= 60 && dueMaps(false).length) {
+        // A map is due before the next break: a short break of its own (the schedule shows at least a minute).
+        nextBreak(dueMaps());
         segAge = 0;
       }
     } else if (segment.value !== 'program' && segAge >= breakLength(st)) itemDone();

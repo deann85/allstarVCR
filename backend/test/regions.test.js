@@ -37,6 +37,9 @@ test('scene settings: area options default off and only take known values', () =
   assert.deepStrictEqual([d.wxArea, d.region, d.regional, d.national], ['local', 'auto', false, false]);
   const s = sanitizeSettings({ wxArea: 'region', region: 'florida', regional: true, national: true });
   assert.deepStrictEqual([s.wxArea, s.region, s.regional, s.national], ['region', 'florida', true, true]);
+  assert.deepStrictEqual([d.regionalEvery, d.nationalEvery], [15, 30]);
+  const e = sanitizeSettings({ regionalEvery: 1, nationalEvery: 9999 });
+  assert.deepStrictEqual([e.regionalEvery, e.nationalEvery], [5, 240], 'every 5 minutes to 4 hours');
   const bad = sanitizeSettings({ wxArea: 'mars', region: '../x', regional: 'yes', national: 1 });
   assert.deepStrictEqual([bad.wxArea, bad.region, bad.regional, bad.national], ['local', 'auto', false, false]);
 });

@@ -6,7 +6,7 @@
  * the picture (720p/1080p, graphics chip), the library of pictures and videos, and the as-run log.
  * See backend/src/tv.js.
  */
-import { ref, computed, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted, watch } from 'vue';
 import { api } from '../lib/api';
 import { attempt, toast } from '../lib/toast';
 import { daysLabel, fmtTime, prefs, addDays, ctParts, tz } from '../lib/ct';
@@ -19,6 +19,7 @@ const TABS = [
   { id: 'ads', label: 'Ads' },
   { id: 'programs', label: 'Programs' },
   { id: 'screen', label: 'On screen' },
+  { id: 'weather', label: 'Weather' },
   { id: 'picture', label: 'Picture' },
   { id: 'library', label: 'Library' },
   { id: 'log', label: 'As-run log' },
@@ -67,6 +68,17 @@ async function saveSettings(patch) {
 }
 
 // ------------------------------------------------------------ control room
+// Weather tab: these live in the picture's own settings (PUT /api/scene, the whole set at once).
+const wxForm = ref(null);
+watch(scene, (x) => x && !wxForm.value && (wxForm.value = { ...x.settings }), { immediate: true });
+const wxChanged = computed(() => wxForm.value && scene.value && JSON.stringify(wxForm.value) !== JSON.stringify(scene.value.settings));
+async function saveWeather() {
+  const r = await attempt(() => api.put('/scene', wxForm.value), 'Saved');
+  if (r) {
+    scene.value = { ...scene.value, settings: r };
+    wxForm.value = { ...r };
+  }
+}
 const previewUrl = computed(() => (scene.value?.key ? `/scene?k=${scene.value.key}` : ''));
 const quick = ref({ line1: '', line2: '' });
 const slateText = ref({ text: 'We’ll be right back', sub: '' });
@@ -438,6 +450,64 @@ const adCounts = computed(() => {
         </section>
       </div>
     </div>
+
+    <!-- ============================================================ weather -->
+    <section v-else-if="tab === 'weather'" class="panel space-y-4 p-4">
+      <h2 class="font-semibold text-zinc-100">Weather</h2>
+      <p class="max-w-3xl text-xs text-zinc-400">
+        What the picture shows for the weather. The top half shows the forecast for your station's place, or a region's cities without any
+        exact place. In the breaks, the radar takes turns with your pictures; the regional weather map and the national radar come up on their
+        own, every so many minutes. From the National Weather Service; the lower 48 states only.
+      </p>
+      <div v-if="!wxForm" class="text-sm text-zinc-500">Loading…</div>
+      <template v-else>
+        <div class="grid gap-3 sm:grid-cols-3">
+          <label class="flex items-center gap-2 self-end pb-2 text-sm text-zinc-300"><input v-model="wxForm.weather" type="checkbox" /> Show the weather</label>
+          <label class="block"
+            ><span class="label">Weather for</span
+            ><select v-model="wxForm.wxArea" class="input mt-1" :disabled="!wxForm.weather">
+              <option value="local">This station's place (Map page)</option>
+              <option value="region">A region (no exact place shown)</option>
+            </select></label
+          >
+          <label class="block"
+            ><span class="label">Region</span
+            ><select v-model="wxForm.region" class="input mt-1" :disabled="!wxForm.weather">
+              <option value="auto">{{ scene.autoRegion ? `Around this station (${scene.autoRegion})` : 'Around this station (set its place on the Map page)' }}</option>
+              <option v-for="r in scene.regions || []" :key="r.id" :value="r.id">{{ r.name }}</option>
+            </select></label
+          >
+        </div>
+        <div class="divide-y divide-zinc-800 rounded-md border border-zinc-800" :class="wxForm.weather ? '' : 'opacity-50'">
+          <div class="flex flex-wrap items-center gap-3 p-3">
+            <label class="flex min-w-[14rem] flex-1 items-center gap-2 text-sm text-zinc-200"><input v-model="wxForm.radar" type="checkbox" :disabled="!wxForm.weather" /> Radar</label>
+            <span class="text-xs text-zinc-500">{{ wxForm.wxArea === 'region' ? 'Over the region' : 'Around your place' }}, taking turns with your pictures in the breaks</span>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 p-3">
+            <label class="flex min-w-[14rem] flex-1 items-center gap-2 text-sm text-zinc-200"><input v-model="wxForm.regional" type="checkbox" :disabled="!wxForm.weather" /> Regional weather map</label>
+            <label class="flex items-center gap-2 text-xs text-zinc-400">every <input v-model.number="wxForm.regionalEvery" type="number" min="5" max="240" class="input w-20 py-1" :disabled="!wxForm.weather || !wxForm.regional" /> minutes</label>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 p-3">
+            <label class="flex min-w-[14rem] flex-1 items-center gap-2 text-sm text-zinc-200"><input v-model="wxForm.national" type="checkbox" :disabled="!wxForm.weather" /> National radar</label>
+            <label class="flex items-center gap-2 text-xs text-zinc-400">every <input v-model.number="wxForm.nationalEvery" type="number" min="5" max="240" class="input w-20 py-1" :disabled="!wxForm.weather || !wxForm.national" /> minutes</label>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 p-3">
+            <span class="min-w-[14rem] flex-1 text-sm text-zinc-200">Each map stays on for</span>
+            <label class="flex items-center gap-2 text-xs text-zinc-400"><input v-model.number="wxForm.fullFor" type="number" min="10" max="120" class="input w-20 py-1" /> seconds (also your pictures)</label>
+          </div>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button class="btn btn-primary btn-xs" :disabled="!wxChanged" @click="saveWeather">Save</button>
+          <button v-if="wxChanged" class="btn btn-ghost btn-xs" @click="wxForm = { ...scene.settings }">Undo</button>
+          <a v-if="previewUrl" :href="`${previewUrl}&show=regional`" target="_blank" class="btn btn-ghost btn-xs">Preview the regional map</a>
+          <a v-if="previewUrl" :href="`${previewUrl}&show=national`" target="_blank" class="btn btn-ghost btn-xs">Preview the national radar</a>
+        </div>
+        <p class="text-xs text-zinc-500">
+          A map that is due comes up after the schedule has shown for at least a minute. A weather station of your own:
+          <router-link to="/settings/weather" class="text-amber-400 hover:underline">Settings → Weather</router-link>.
+        </p>
+      </template>
+    </section>
 
     <!-- ============================================================ picture -->
     <section v-else-if="tab === 'picture'" class="panel space-y-4 p-4">

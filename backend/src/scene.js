@@ -49,6 +49,9 @@ const DEFAULTS = {
   region: 'auto', // 'auto' = the region around the station's place, or a region id
   regional: false,
   national: false,
+  // How often they come up: in the first break after this many minutes since the last time.
+  regionalEvery: 15,
+  nationalEvery: 30,
 };
 /**
  * The NWS weather with the operator's own station as "now" (its readings; the NWS sky text and any
@@ -103,6 +106,8 @@ function sanitizeSettings(b = {}) {
     region: REGION_IDS.includes(b.region) ? b.region : 'auto',
     regional: b.regional === true,
     national: b.national === true,
+    regionalEvery: clampInt(b.regionalEvery, 5, 240, DEFAULTS.regionalEvery),
+    nationalEvery: clampInt(b.nationalEvery, 5, 240, DEFAULTS.nationalEvery),
   };
 }
 
@@ -180,7 +185,7 @@ class Scene {
       callsign: st.callsign || '',
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
-      settings: { radar: s.radar, weather: s.weather, layout: s.layout, wxArea: s.wxArea, regional: s.regional, national: s.national, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
+      settings: { radar: s.radar, weather: s.weather, layout: s.layout, wxArea: s.wxArea, regional: s.regional, national: s.national, regionalEvery: s.regionalEvery, nationalEvery: s.nationalEvery, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
       media: this.media ? this.media.playlist() : [],
