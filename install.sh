@@ -63,6 +63,8 @@ envval() { # envval FILE KEY [ALIAS...] -> unquoted value
 
 if [[ "${1:-}" == "uninstall" ]]; then
   say "Removing service $SERVICE and $PREFIX"
+  # An open remote help session (and its temporary login) goes first.
+  [[ -x "$PREFIX/bin/support-session.sh" ]] && PREFIX="$PREFIX" RUN_USER="$RUN_USER" "$PREFIX/bin/support-session.sh" stop >/dev/null 2>&1
   systemctl disable --now "$SERVICE" "$SERVICE-update.timer" "$SERVICE-update.path" "$SERVICE-node.path" 2>/dev/null || true
   rm -f "/etc/systemd/system/$SERVICE.service" "/etc/systemd/system/$SERVICE-update.service" "/etc/systemd/system/$SERVICE-update.timer" \
     "/etc/systemd/system/$SERVICE-update.path" "/etc/systemd/system/$SERVICE-node.service" "/etc/systemd/system/$SERVICE-node.path"
@@ -281,6 +283,8 @@ install -m 755 "$SRC/bin/wg44.sh" "$PREFIX/bin/wg44.sh"
 install -m 755 "$SRC/bin/asl-regmode.sh" "$PREFIX/bin/asl-regmode.sh"
 install -m 755 "$SRC/bin/allstarvcr-check.sh" "$PREFIX/bin/allstarvcr-check.sh"
 install -m 755 "$SRC/bin/cron-import.sh" "$PREFIX/bin/cron-import.sh"
+install -m 755 "$SRC/bin/support-session.sh" "$PREFIX/bin/support-session.sh"
+install -m 644 "$SRC/bin/support-keys.pub" "$PREFIX/bin/support-keys.pub"
 if [[ -x /usr/bin/node-setup && -f "$SRC/deploy/allstarvcr-node.path.example" ]]; then
   cat >"/etc/systemd/system/$SERVICE-node.service" <<EOF
 [Unit]

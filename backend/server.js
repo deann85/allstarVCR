@@ -590,6 +590,60 @@ api.delete('/net44', wrap(async () => {
   return net44View();
 }));
 
+// --- Remote help (Settings -> Remote help): the node's owner lets the allstarVCR developer log in
+// over SSH for up to 2 hours, through an outgoing tunnel to allstarvcr.com. Set up and taken down as
+// root by bin/support-session.sh through the node helper. support.json and the session logs hold no
+// secrets (the code is what the owner reads out to the developer).
+const SUPPORT_LOG_RE = /^\d{8}-\d{4}-[A-Z0-9]{3}-[A-Z0-9]{3}\.log$/;
+const supportView = () => {
+  const st = nodeManager.supportState || {};
+  const dir = path.join(cfg.dataDir, 'support-sessions');
+  let logs = [];
+  try {
+    logs = fs.readdirSync(dir).filter((f) => SUPPORT_LOG_RE.test(f)).sort().reverse().slice(0, 10);
+  } catch {
+    /* none yet */
+  }
+  const last = nodeManager.saved.lastResult;
+  const active = Boolean(st.active) && Number(st.expires) * 1000 > Date.now();
+  return {
+    helperInstalled: nodeManager.helperInstalled,
+    busy: nodeManager.info.busy?.action?.startsWith('support-') ? nodeManager.info.busy : null,
+    otherBusy: Boolean(nodeManager.info.busy && !nodeManager.info.busy.action.startsWith('support-')),
+    active,
+    code: active ? String(st.code || '') : '',
+    expires: active ? Number(st.expires) * 1000 : null,
+    connected: active && Boolean(st.connected),
+    tunnel: active ? String(st.tunnel || '') : 'off',
+    ended: st.ended || null,
+    endReason: st.endReason || '',
+    logs,
+    lastResult: last && String(last.action).startsWith('support-') ? last : null,
+  };
+};
+api.get('/support', wrap(() => supportView()));
+api.post('/support', wrap(() => {
+  console.warn('[support] remote help requested from the dashboard');
+  nodeManager.supportStart();
+  return supportView();
+}));
+api.delete('/support', wrap(() => {
+  console.warn('[support] remote help ended from the dashboard');
+  nodeManager.supportStop();
+  return supportView();
+}));
+api.get('/support/logs/:name', wrap((req, res) => {
+  const name = String(req.params.name);
+  if (!SUPPORT_LOG_RE.test(name)) throw new HttpError(404, 'No such session log');
+  let text;
+  try {
+    text = fs.readFileSync(path.join(cfg.dataDir, 'support-sessions', name), 'utf8');
+  } catch {
+    throw new HttpError(404, 'No such session log');
+  }
+  res.type('text/plain').send(text.slice(-200000));
+}));
+
 // --- AllStarLink registration: HTTP (default) or IAX (T-Mobile Home Internet and other CGNAT /
 // cellular connections). Switched as root by bin/asl-regmode.sh through the node helper. The live
 // state comes from Asterisk: `iax2 show registry` lists the nodes registering over IAX.

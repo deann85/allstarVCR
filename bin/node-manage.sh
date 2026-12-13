@@ -21,7 +21,8 @@
 #    asl3-tts package (Piper text to speech, for announcements) and sox's MP3 support.
 #    cron-import / cron-restore: moves the crontab's net links into the scheduler / puts them back,
 #    see bin/cron-import.sh. usb-mount / usb-eject: "uuid": a USB drive's filesystem UUID; mounts
-#    it at $USB_ROOT/<uuid> for recordings (and in /etc/fstab, so it's back after a reboot) / unmounts it)   (add without a password: reuse that node's password; AllStarLink gives every
+#    it at $USB_ROOT/<uuid> for recordings (and in /etc/fstab, so it's back after a reboot) / unmounts it)
+#    support-start / support-stop: "Get remote help", see bin/support-session.sh.   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -84,7 +85,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot | support-start | support-stop) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -526,6 +527,19 @@ if [[ "$action" == wg-* ]]; then
   log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
   last=$(tail -n 1 <<<"$out")
   case "$last" in OK\ *) result true "${last#OK }" ;; FAIL\ *) result false "${last#FAIL }" ;; *) result false "The tunnel setup stopped unexpectedly: ${last:0:200}" ;; esac
+  exit 0
+fi
+
+# ---------------------------------------------------------------- remote help (bin/support-session.sh)
+# support-start: an outgoing tunnel to the allstarVCR relay and a temporary, time-limited login for
+# the developer; support-stop: ends it now and removes the login.
+if [[ "$action" == support-* ]]; then
+  SUP="$(cd "$(dirname "$0")" && pwd)/support-session.sh"
+  [[ -f "$SUP" ]] || fail "This installation has no remote help yet (update allstarVCR)."
+  out=$(PREFIX="$PREFIX" RUN_USER="$RUN_USER" NODE_BIN="$NODE_BIN" bash "$SUP" "${action#support-}" 2>&1)
+  log "$(grep -v '^OK \|^FAIL ' <<<"$out" | tail -n 5 | paste -sd ' ')"
+  last=$(tail -n 1 <<<"$out")
+  case "$last" in OK\ *) result true "${last#OK }" ;; FAIL\ *) result false "${last#FAIL }" ;; *) result false "Remote help stopped unexpectedly: ${last:0:200}" ;; esac
   exit 0
 fi
 

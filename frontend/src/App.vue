@@ -11,6 +11,7 @@ import HeaderTalk from './components/HeaderTalk.vue';
 import TalkPad from './components/TalkPad.vue';
 import { talk } from './lib/talk';
 import { branding } from './lib/branding';
+import { support, loadSupport } from './lib/support';
 
 const links = [
   { to: '/', label: 'Dashboard' },
@@ -25,11 +26,15 @@ const links = [
 
 const now = ref(ctParts());
 let t;
-onMounted(() => (t = setInterval(() => (now.value = ctParts()), 1000)));
+onMounted(() => {
+  t = setInterval(() => (now.value = ctParts()), 1000);
+  loadSupport();
+});
 onUnmounted(() => clearInterval(t));
 const clock = computed(() => fmtClock(now.value, prefs.h24));
 const keyed = computed(() => live.status?.txKeyed || live.status?.rxKeyed);
 const reload = () => window.location.reload();
+const supportUntil = computed(() => (support.v?.expires ? new Date(support.v.expires).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' }) : ''));
 </script>
 
 <template>
@@ -74,6 +79,14 @@ const reload = () => window.location.reload();
         The dashboard was updated. Reload to get the new version.
         <button class="rounded bg-zinc-950 px-3 py-0.5 text-xs font-semibold text-warn-400 hover:bg-zinc-800" @click="reload">Reload</button>
       </div>
+      <router-link
+        v-if="support.v?.active"
+        to="/settings"
+        class="flex items-center justify-center gap-2 bg-amber-500/90 px-4 py-1 text-center text-xs font-medium text-zinc-950 hover:bg-amber-400"
+      >
+        <span class="h-2 w-2 rounded-full" :class="support.v.connected ? 'animate-pulse bg-red-600' : 'bg-zinc-900'"></span>
+        Remote help is on (code {{ support.v.code }}){{ support.v.connected ? ': the developer is logged in now' : '' }}. Ends at {{ supportUntil }}. Settings → Remote help to end it.
+      </router-link>
     </header>
 
     <main class="mx-auto w-full max-w-[1700px] flex-1 px-4 py-4">
