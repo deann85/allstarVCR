@@ -8,7 +8,7 @@
  * when the internet is down, so the picture never goes blank.
  */
 const UA = 'allstarVCR-scene (amateur radio node dashboard)';
-const TTL = { weather: 10 * 60e3, radar: 5 * 60e3, grid: 24 * 3600e3 };
+const TTL = { weather: 10 * 60e3, radar: 5 * 60e3, grid: 24 * 3600e3, city: 15 * 60e3, cityForecast: 60 * 60e3 };
 
 const cToF = (c) => (c == null ? null : Math.round((c * 9) / 5 + 32));
 const kmhToMph = (k) => (k == null ? null : Math.round(k * 0.621371));
@@ -55,6 +55,7 @@ class Weather {
     this.fetch = fetchImpl;
     this.now = now;
     this.cache = new Map(); // key -> { at, value }
+    this.loading = new Set(); // city lists being fetched in the background
   }
 
   async _cached(key, ttl, load) {
@@ -106,6 +107,65 @@ class Weather {
         updatedAt: new Date(this.now()).toISOString(),
       };
     });
+  }
+
+  /**
+   * One city on the regional or national map: the temperature now from its airport's latest report,
+   * and today's high and low and sky from the NWS forecast for that spot.
+   * @returns {{ name, lat, lon, side, tempF, text, hiF, loF, short }}
+   */
+  async city(c) {
+    return this._cached(`city:${c.st}`, TTL.city, async () => {
+      const [obs, periods] = await Promise.all([
+        getJson(`https://api.weather.gov/stations/${c.st}/observations/latest`, this.fetch)
+          .then((j) => shapeObservation(j.properties))
+          .catch(() => null),
+        this._grid(c.lat, c.lon)
+          .then((g) => this._cached(`fc:${g.forecast}`, TTL.cityForecast, () => getJson(g.forecast, this.fetch).then((j) => shapePeriods(j.properties?.periods))))
+          .catch(() => []),
+      ]);
+      const day = periods.find((p) => p.isDay);
+      const night = periods.find((p) => !p.isDay);
+      const v = {
+        tempF: obs?.tempF ?? null,
+        text: obs?.text || '',
+        hiF: day?.temp ?? null,
+        loF: night?.temp ?? null,
+        short: periods[0]?.short || '',
+      };
+      if (v.tempF == null && v.hiF == null && v.loF == null) throw new Error(`no weather for ${c.st}`);
+      return v;
+    }).then((v) => ({ name: c.name, lat: c.lat, lon: c.lon, side: c.side, ...v }));
+  }
+
+  /**
+   * The cities of a map, from the cache straight away (the page asks every few seconds and must not
+   * wait); a list that is missing or old is fetched in the background, a few cities at a time.
+   * @returns {Array|null} null until the first fetch is done
+   */
+  cities(key, list) {
+    const hit = this.cache.get(`cities:${key}`);
+    if ((!hit || this.now() - hit.at > TTL.city) && !this.loading.has(key)) {
+      this.loading.add(key);
+      this._loadCities(list)
+        .then((v) => v.length && this.cache.set(`cities:${key}`, { at: this.now(), value: v }))
+        .catch(() => {})
+        .finally(() => this.loading.delete(key));
+    }
+    return hit?.value || null;
+  }
+
+  async _loadCities(list, parallel = 4) {
+    const out = new Array(list.length).fill(null);
+    let next = 0;
+    const worker = async () => {
+      while (next < list.length) {
+        const i = next++;
+        out[i] = await this.city(list[i]).catch(() => null);
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(parallel, list.length) }, worker));
+    return out.filter(Boolean);
   }
 
   /** Radar frames (oldest first, last = newest) as tile URL templates. */

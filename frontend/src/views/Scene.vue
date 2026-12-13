@@ -9,12 +9,16 @@
  */
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { CATEGORIES } from '../lib/categories';
+import SceneMap from '../components/SceneMap.vue';
 
 const params = new URLSearchParams(location.search);
 const key = params.get('k') || '';
 // ?show=guide|radar|media pins one segment (previews, screenshots); ?show=media shows the first picture or
 // video. The old ?show=wx and ?show=forecast mean the guide.
-const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'guide', radar: 'radar', media: 'media' };
+const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'guide', radar: 'radar', regional: 'regional', national: 'national', media: 'media' };
+// The full-screen maps (SceneMap): the radar around the station's place (or its region), the regional
+// weather map and the national radar.
+const MAPS = ['radar', 'regional', 'national'];
 const forced = SHOWS[params.get('show')] || '';
 // The stream's own browser (backend/src/scene.js) reports what goes on the air: the as-run log, and a
 // video's sound for the stream. A TV's browser or a preview doesn't.
@@ -22,7 +26,7 @@ const streamMode = params.get('mode') === 'stream';
 const data = ref(null);
 const failed = ref(false);
 const nowMs = ref(Date.now());
-const segment = ref(forced || 'guide'); // 'guide' | 'radar' | 'media' | 'program'
+const segment = ref(forced || 'guide'); // 'guide' | 'radar' | 'regional' | 'national' | 'media' | 'program'
 const media = ref(null); // the picture or video on screen ({ id, kind, seconds, sound, ad? })
 const scale = ref(1);
 
@@ -72,7 +76,17 @@ const wx = computed(() => data.value?.weather || null);
 const radarOn = computed(() => Boolean(data.value?.settings?.radar && data.value?.radar?.frames?.length && data.value?.where));
 // The full-screen breaks take turns: the radar (when it's on and has a picture), then each of the
 // operator's pictures and videos in their order, then the radar again...
-const playlist = computed(() => [...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []), ...(data.value?.media || [])]);
+const regional = computed(() => (data.value?.settings?.regional && data.value?.regional?.cities?.length ? data.value.regional : null));
+const national = computed(() => (data.value?.settings?.national && data.value?.national?.cities?.length && data.value?.radar?.frames?.length ? data.value.national : null));
+// The guide's top half shows the region's cities instead of one place ("Weather for: a region").
+const areaMode = computed(() => data.value?.settings?.wxArea === 'region');
+const areaCities = computed(() => (areaMode.value ? data.value?.regional?.cities || null : null));
+const playlist = computed(() => [
+  ...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []),
+  ...(regional.value ? [{ kind: 'regional', id: 'regional' }] : []),
+  ...(national.value ? [{ kind: 'national', id: 'national' }] : []),
+  ...(data.value?.media || []),
+]);
 const tv = computed(() => data.value?.tv || null);
 let fullIdx = 0;
 /** Sponsor spots for a break: up to the set number, picked by weight, no ad twice. */
@@ -101,9 +115,9 @@ function playNext() {
   const it = queue.shift();
   segAge = 0;
   if (!it) return endBreak();
-  if (it.kind === 'radar') {
+  if (MAPS.includes(it.kind)) {
     media.value = null;
-    segment.value = 'radar';
+    segment.value = it.kind;
     report({ kind: 'break' });
   } else {
     media.value = it;
@@ -119,7 +133,7 @@ function leaving() {
 const MAX_VIDEO = 600;
 /** How long the current item lasts: pictures and the radar the set time, a video once through (or looped for its time). */
 function breakLength(st) {
-  if (segment.value === 'radar') return st.fullFor || 20;
+  if (MAPS.includes(segment.value)) return st.fullFor || 20;
   const m = media.value;
   if (!m) return 0;
   if (m.kind === 'image') return m.seconds || st.fullFor || 20;
@@ -203,7 +217,7 @@ function takeCue(c) {
   else if (c.type === 'ad' && !forced && !prog.value) {
     const a = (tv.value?.ads || []).find((x) => x.id === c.id);
     if (a) nextBreak([{ ...a.media, ad: { id: a.id, name: a.name, sponsor: a.sponsor } }]);
-  } else if (c.type === 'skip' && (segment.value === 'media' || segment.value === 'radar')) itemDone();
+  } else if (c.type === 'skip' && (segment.value === 'media' || MAPS.includes(segment.value))) itemDone();
   // A program started or cut short by hand: it is in the data, fetch it now rather than in 5 s.
   if (c.type === 'program' || c.type === 'skip') load();
 }
@@ -348,25 +362,7 @@ watch(() => data.value?.media, (list) => forced === 'media' && (media.value = li
 // Back on the guide: start the nets again from page one.
 watch(segment, (s) => s === 'guide' && restartPages());
 
-// Radar (full screen): dark base map + RainViewer frames, drawn with plain tiles around the node's place.
-const Z = 7;
-const RW = 1280;
-const RH = 720;
-const radarTiles = computed(() => {
-  const w = data.value?.where;
-  if (!w) return null;
-  const n = 2 ** Z * 256;
-  const cx = ((w.lon + 180) / 360) * n;
-  const s = Math.sin((w.lat * Math.PI) / 180);
-  const cy = (0.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n;
-  const x0 = cx - RW / 2;
-  const y0 = cy - RH / 2;
-  const tiles = [];
-  for (let ty = Math.floor(y0 / 256); ty <= Math.floor((y0 + RH) / 256); ty++)
-    for (let tx = Math.floor(x0 / 256); tx <= Math.floor((x0 + RW) / 256); tx++)
-      tiles.push({ tx: ((tx % 2 ** Z) + 2 ** Z) % 2 ** Z, ty, left: tx * 256 - x0, top: ty * 256 - y0 });
-  return tiles.filter((t) => t.ty >= 0 && t.ty < 2 ** Z);
-});
+// The maps (full screen, SceneMap): RainViewer frames over a dark base map.
 const frames = computed(() => (data.value?.radar?.frames || []).slice(-8));
 const tick0 = ref(0);
 const frameIdx = computed(() => Math.min(tick0.value, Math.max(0, frames.value.length - 1)));
@@ -375,10 +371,13 @@ const radarTime = computed(() => {
   return f ? fmt({ hour: 'numeric', minute: '2-digit' }).format(f.time * 1000) : '';
 });
 // Walk through the frames, and rest on the newest one a little longer.
-timers.push(setInterval(() => (tick0.value = segment.value === 'radar' ? (tick0.value + 1) % (frames.value.length + 3) : 0), 600));
-const tileUrl = (tpl, t) => tpl.replace('{z}', Z).replace('{x}', t.tx).replace('{y}', t.ty);
-// Esri's dark gray canvas (free for this kind of light use; credited on the picture)
-const baseUrl = (t) => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${Z}/${t.ty}/${t.tx}`;
+timers.push(setInterval(() => (tick0.value = MAPS.includes(segment.value) ? (tick0.value + 1) % (frames.value.length + 3) : 0), 600));
+// The local radar: around the station's place (zoom 7, with a pin), or over its region.
+const radarView = computed(() => {
+  const w = data.value?.where;
+  return w ? { center: { lat: w.lat, lon: w.lon }, zoom: w.area ? w.zoom : 7, pin: !w.area } : null;
+});
+const radarPlace = computed(() => (data.value?.where?.area ? data.value?.regional?.name || '' : wx.value?.place || ''));
 
 // ---------------------------------------------------------------- the scrolling nets
 const nets = computed(() => data.value?.nets || []);
@@ -564,7 +563,34 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
       <!-- ============ top half: the weather ============ -->
       <section class="top">
         <div class="wx">
-          <template v-if="wx">
+          <template v-if="areaMode && areaCities">
+            <div class="now area-now">
+              <div class="place">Regional weather</div>
+              <div class="temp">{{ data.regional.name }}</div>
+              <div class="cond">{{ dateLine }}</div>
+            </div>
+            <div class="acities">
+              <div v-for="c in areaCities.slice(0, banner ? 4 : 8)" :key="c.name" class="ac">
+                <div class="an">{{ c.name }}</div>
+                <div class="at">{{ c.tempF ?? c.hiF ?? '--' }}°</div>
+                <div class="as">{{ c.text || c.short }}</div>
+                <div class="ahl"><span v-if="c.hiF != null" class="hi">H {{ c.hiF }}°</span><span v-if="c.loF != null" class="lo">L {{ c.loF }}°</span></div>
+              </div>
+              <div v-if="banner" class="banner" :style="{ gridColumn: '3 / span 2', gridRow: '1 / span 2' }">
+                <transition name="fade" mode="out-in">
+                  <div :key="banner.id" class="bin">
+                    <template v-if="banner.media.kind === 'image'">
+                      <img class="mbg" :src="mediaUrl(banner.media)" alt="" />
+                      <img class="mfg" :src="mediaUrl(banner.media)" alt="" />
+                    </template>
+                    <video v-else class="mfg" :src="mediaUrl(banner.media)" autoplay muted loop playsinline></video>
+                    <div v-if="banner.sponsor" class="btag">{{ banner.sponsor }}</div>
+                  </div>
+                </transition>
+              </div>
+            </div>
+          </template>
+          <template v-else-if="wx">
             <div class="now">
               <div class="place">{{ wx.place }}<span v-if="wx.now?.own && wx.now.station !== wx.place" class="own"> · {{ wx.now.station }}</span></div>
               <div class="temp">{{ wx.now?.tempF ?? wx.forecast?.[0]?.temp ?? '--' }}<span>°F</span></div>
@@ -685,17 +711,23 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           </template>
           <video v-else class="mfg" :src="mediaUrl(progItem)" autoplay muted playsinline :loop="progItem.loop" @loadedmetadata="seekProgram"></video>
         </div>
-        <div v-else-if="segment === 'radar'" key="radar" class="full radar">
-          <div class="tiles">
-            <img v-for="t in radarTiles" :key="`b${t.tx},${t.ty}`" :src="baseUrl(t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
-            <template v-for="(f, i) in frames" :key="f.time">
-              <img v-for="t in radarTiles" v-show="i === frameIdx" :key="`r${f.time}${t.tx},${t.ty}`" class="rv" :src="tileUrl(f.url, t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
-            </template>
-            <div class="pin"></div>
-          </div>
-          <div class="credit">Map © Esri · Radar RainViewer</div>
-          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />RADAR · {{ radarTime }}<small v-if="wx?.place">{{ wx.place }}</small></div>
-          <div class="rtemp" v-if="wx">{{ wx.now?.tempF ?? '--' }}°F <small>{{ wx.now?.text }}</small></div>
+        <div v-else-if="segment === 'radar' && radarView" key="radar" class="full radar">
+          <SceneMap :center="radarView.center" :zoom="radarView.zoom" :pin="radarView.pin" :frames="frames" :frame-idx="frameIdx" />
+          <div class="credit">Map © Esri · Radar RainViewer · NWS</div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />RADAR · {{ radarTime }}<small v-if="radarPlace">{{ radarPlace }}</small></div>
+          <div class="rtemp" v-if="wx && !data?.where?.area">{{ wx.now?.tempF ?? '--' }}°F <small>{{ wx.now?.text }}</small></div>
+          <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
+        </div>
+        <div v-else-if="segment === 'regional' && data?.regional" key="regional" class="full radar">
+          <SceneMap fit :frames="frames" :frame-idx="frameIdx" :cities="data.regional.cities" />
+          <div class="credit">Map © Esri · Radar RainViewer · Weather NWS</div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />REGIONAL WEATHER<small>{{ data.regional.name }}</small></div>
+          <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
+        </div>
+        <div v-else-if="segment === 'national' && data?.national" key="national" class="full radar">
+          <SceneMap fit :frames="frames" :frame-idx="frameIdx" :cities="data.national.cities" detail="temp" />
+          <div class="credit">Map © Esri · Radar RainViewer · Weather NWS</div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />NATIONAL RADAR · {{ radarTime }}</div>
           <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
         </div>
       </transition>
@@ -763,10 +795,18 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .nowx { grid-column: 1 / -1; align-self: center; text-align: center; font-size: 30px; color: var(--muted); }
 
 .radar { background: var(--deep); }
-.tiles { position: absolute; inset: 0; overflow: hidden; }
-.tiles img { position: absolute; width: 256px; height: 256px; }
-.tiles img.rv { opacity: 0.85; }
-.pin { position: absolute; left: 632px; top: 352px; width: 16px; height: 16px; border-radius: 50%; background: var(--accent); border: 3px solid #fff; box-shadow: 0 0 0 4px rgba(251, 191, 36, 0.35); }
+/* "Weather for: a region": the region's cities instead of one place */
+.area-now { align-self: center; }
+.area-now .temp { font-size: 64px; }
+.area-now .cond { font-size: 26px; color: var(--muted); }
+.acities { display: grid; grid-template-columns: repeat(4, 1fr); grid-auto-rows: 138px; gap: 12px; align-self: center; }
+.ac { background: rgba(255, 255, 255, 0.06); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 14px; padding: 8px 12px; overflow: hidden; }
+.ac .an { font-size: 17px; font-weight: 700; letter-spacing: 1px; text-transform: uppercase; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ac .at { font-size: 46px; line-height: 1.05; font-weight: 700; color: #fff; }
+.ac .as { font-size: 16px; color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ac .ahl { font-size: 15px; font-weight: 700; display: flex; gap: 10px; }
+.ac .ahl .hi { color: var(--accent); }
+.ac .ahl .lo { color: var(--second); }
 .rlabel { position: absolute; left: 24px; top: 22px; display: flex; align-items: center; gap: 14px; background: rgba(5, 7, 11, 0.82); padding: 10px 20px; border-radius: 12px; border-left: 6px solid var(--accent); font-size: 30px; font-weight: 700; letter-spacing: 3px; color: var(--accent); }
 .rlabel img { height: 48px; max-width: 90px; object-fit: contain; }
 .rlabel small { font-size: 19px; font-weight: 400; letter-spacing: 1px; color: var(--text); }

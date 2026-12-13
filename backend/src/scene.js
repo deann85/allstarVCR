@@ -42,6 +42,13 @@ const DEFAULTS = {
   radarFor: 30,
   scroll: 40,
   layout: 'grid', // 'grid' (time grid like the Net Guide) or 'cards' (a list)
+  // Weather for an area instead of one place (regions.js): the top half shows the region's cities
+  // ('region') or the station's own place ('local'); the breaks can add a regional weather map and
+  // the national radar.
+  wxArea: 'local',
+  region: 'auto', // 'auto' = the region around the station's place, or a region id
+  regional: false,
+  national: false,
 };
 /**
  * The NWS weather with the operator's own station as "now" (its readings; the NWS sky text and any
@@ -72,6 +79,8 @@ function withStation(w, mine) {
   };
 }
 
+const { REGION_IDS, NATIONAL, byId, nearestRegion } = require('./regions');
+
 const clampInt = (v, lo, hi, d) => {
   const n = Math.round(Number(v));
   return Number.isFinite(n) ? Math.min(hi, Math.max(lo, n)) : d;
@@ -90,6 +99,10 @@ function sanitizeSettings(b = {}) {
     pageHold: clampInt(b.pageHold, 5, 60, DEFAULTS.pageHold),
     scroll: clampInt(b.scroll, 10, 120, DEFAULTS.scroll),
     layout: b.layout === 'cards' ? 'cards' : 'grid',
+    wxArea: b.wxArea === 'region' ? 'region' : 'local',
+    region: REGION_IDS.includes(b.region) ? b.region : 'auto',
+    regional: b.regional === true,
+    national: b.national === true,
   };
 }
 
@@ -167,7 +180,7 @@ class Scene {
       callsign: st.callsign || '',
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
-      settings: { radar: s.radar, weather: s.weather, layout: s.layout, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
+      settings: { radar: s.radar, weather: s.weather, layout: s.layout, wxArea: s.wxArea, regional: s.regional, national: s.national, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
       media: this.media ? this.media.playlist() : [],
@@ -190,12 +203,31 @@ class Scene {
       where: null,
     };
     if (s.weather) {
-      const w = await this.currentWeather();
-      Object.assign(out, { weather: w.weather, where: w.where });
-      if (w.error) out.weatherError = w.error;
-      if (s.radar && w.where) out.radar = await this.weather.radar().catch(() => null);
+      const region = s.wxArea === 'region' || s.regional ? this.region(s) : null;
+      if (s.wxArea === 'region') {
+        // No place of its own on the picture: the region's cities on top, the radar over the region.
+        if (region) Object.assign(out, { where: { ...region.center, zoom: region.zoom, area: true } });
+        else out.weatherError = 'Pick a region for the weather (Streaming → Weather picture)';
+      } else {
+        const w = await this.currentWeather();
+        Object.assign(out, { weather: w.weather, where: w.where });
+        if (w.error) out.weatherError = w.error;
+      }
+      if (region) out.regional = this.areaView(region);
+      if (s.national) out.national = this.areaView(NATIONAL);
+      if ((s.radar && out.where) || out.regional || out.national) out.radar = await this.weather.radar().catch(() => null);
     }
     return out;
+  }
+
+  /** The region for the picture: the one picked, or the one around the station's place. */
+  region(s = this.settings) {
+    return s.region !== 'auto' ? byId(s.region) : nearestRegion(this.location());
+  }
+
+  /** A regional or national map: where it is and its cities' weather (null until first fetched). */
+  areaView(r) {
+    return { id: r.id, name: r.name, center: r.center, zoom: r.zoom, scale: r.scale || 1, cities: this.weather.cities(r.id, r.cities) };
   }
 
   /**

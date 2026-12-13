@@ -924,7 +924,17 @@ api.delete('/branding', wrap(() => {
 // --- the Scene: the weather + nets picture for YouTube and TVs
 api.get('/scene', wrap(async () => {
   const t = await scene.checkTools();
-  return { settings: scene.settings, tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) }, key: scene.token, hlsPort: hlsPort(), browserError: scene.display ? scene.browserError || '' : '' };
+  const regions = require('./src/regions');
+  const auto = regions.nearestRegion(scene.location());
+  return {
+    settings: scene.settings,
+    regions: regions.REGIONS.map((r) => ({ id: r.id, name: r.name })),
+    autoRegion: auto ? auto.name : '',
+    tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) },
+    key: scene.token,
+    hlsPort: hlsPort(),
+    browserError: scene.display ? scene.browserError || '' : '',
+  };
 }));
 api.put('/scene', wrap((req) => scene.saveSettings(req.body || {})));
 api.post('/scene/key', wrap(() => ({ key: scene.newToken() })));
