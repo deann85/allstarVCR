@@ -221,6 +221,23 @@ class NodeManager {
     return this._request({ action: 'restart' });
   }
 
+  /** "Get remote help": a time-limited login for the allstarVCR developer (bin/support-session.sh). */
+  supportStart() {
+    return this._request({ action: 'support-start' });
+  }
+  supportStop() {
+    return this._request({ action: 'support-stop' });
+  }
+
+  /** The remote help session as the root helper recorded it (DATA_DIR/support.json, no secrets), or null. */
+  get supportState() {
+    try {
+      return JSON.parse(fs.readFileSync(path.join(this.cfg.dataDir, 'support.json'), 'utf8'));
+    } catch {
+      return null;
+    }
+  }
+
   /** Reboots the whole node. */
   reboot() {
     return this._request({ action: 'reboot' });
@@ -278,6 +295,7 @@ class NodeManager {
         fs.writeFileSync(path.join(this.cfg.dataDir, 'beta.json'), JSON.stringify({ joined, login: joined ? r.code.split('-')[0] : '', at: r.at }));
       }
       if (r.action === 'backup') r.mockMessage = this._mockBackup(r);
+      if (r.action.startsWith('support-')) r.mockMessage = this._mockSupport(r);
       if (r.action === 'usb-mount') require('./usb').mockMount(this.cfg, r.uuid);
       if (r.action === 'usb-eject') require('./usb').mockEject(this.cfg, r.uuid);
       if (r.action === 'regmode') {
@@ -386,6 +404,24 @@ class NodeManager {
     execFileSync('tar', ['-czf', path.join(dir, name), '-C', stage, 'manifest.json', 'etc', 'allstarvcr']);
     fs.rmSync(stage, { recursive: true, force: true });
     return `Backup saved: ${name} (simulated)`;
+  }
+
+  _mockSupport(r) {
+    const file = path.join(this.cfg.dataDir, 'support.json');
+    const dir = path.join(this.cfg.dataDir, 'support-sessions');
+    fs.mkdirSync(dir, { recursive: true });
+    const prev = this.supportState || {};
+    if (r.action === 'support-stop') {
+      if (prev.log) fs.appendFileSync(path.join(dir, prev.log), `${new Date().toLocaleString()}  Session ended: ended by the node's owner\n`);
+      fs.writeFileSync(file, JSON.stringify({ ...prev, active: false, connected: false, tunnel: 'off', ended: new Date().toISOString(), endReason: "ended by the node's owner" }));
+      return 'Remote help is off. The developer can no longer log in to this node. (simulated)';
+    }
+    const code = 'K7Q-M4P';
+    const expires = Math.floor(Date.now() / 1000) + 7200;
+    const log = `${new Date().toISOString().slice(0, 16).replace(/[-:]/g, '').replace('T', '-')}-${code}.log`;
+    fs.writeFileSync(path.join(dir, log), `allstarVCR remote help session ${code}\nStarted ${new Date().toLocaleString()} (simulated)\n\n${new Date().toLocaleString()}  Tunnel to the relay is up\n${new Date().toLocaleString()}  The developer logged in\n`);
+    fs.writeFileSync(file, JSON.stringify({ active: true, code, expires, started: new Date().toISOString(), connected: true, tunnel: 'up', log, endReason: '' }));
+    return `Remote help is on. Give the developer this code: ${code} (simulated)`;
   }
 
   _mockWg(r) {

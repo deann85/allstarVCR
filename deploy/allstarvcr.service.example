@@ -22,6 +22,9 @@ Environment=DATA_DIR=@PREFIX@/data
 Environment=STATIC_DIR=@PREFIX@/app/public
 # Settings -> Nodes can add recording nodes only when this helper unit is installed.
 Environment=NODE_HELPER_UNIT=/etc/systemd/system/@SERVICE@-node.path
+# "+": as root, outside the hardening below. Removes a remote help session (Settings -> Remote help)
+# that a reboot or power cut left behind; does nothing otherwise.
+ExecStartPre=-+/bin/bash -c '[ -x @PREFIX@/bin/support-session.sh ] && PREFIX=@PREFIX@ RUN_USER=@RUN_USER@ @PREFIX@/bin/support-session.sh sweep || true'
 ExecStart=@PREFIX@/node/bin/node @PREFIX@/app/server.js
 # Starts at boot and comes back after a crash or after the setup wizard saves (it exits to restart).
 Restart=always

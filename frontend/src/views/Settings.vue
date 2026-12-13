@@ -7,6 +7,7 @@ import { tz } from '../lib/ct';
 import NodesPanel from '../components/NodesPanel.vue';
 import NodePower from '../components/NodePower.vue';
 import Net44Panel from '../components/Net44Panel.vue';
+import SupportPanel from '../components/SupportPanel.vue';
 import RegistrationPanel from '../components/RegistrationPanel.vue';
 import BrandingPanel from '../components/BrandingPanel.vue';
 
@@ -242,6 +243,8 @@ async function forgetBrowser() {
       <RegistrationPanel />
 
       <Net44Panel />
+
+      <SupportPanel />
 
       <section class="panel p-4">
         <div class="panel-title">Station</div>
