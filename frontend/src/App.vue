@@ -13,6 +13,9 @@ import { talk } from './lib/talk';
 import { branding } from './lib/branding';
 import { support, loadSupport } from './lib/support';
 
+// A one-person pack is often named after the owner's call sign: don't show it twice in the header.
+const sameAsCall = (a, b) => Boolean(a && b) && String(a).trim().toUpperCase() === String(b).trim().toUpperCase();
+
 const links = [
   { to: '/', label: 'Dashboard' },
   { to: '/map', label: 'Map' },
@@ -48,7 +51,7 @@ const supportUntil = computed(() => (support.v?.expires ? new Date(support.v.exp
             :title="live.wsConnected ? 'Live' : 'Reconnecting to server…'"
           ></span>
           <img v-if="branding" :src="branding.logo" :alt="branding.name" class="h-8 max-w-[7rem] object-contain" />
-          <span v-if="branding" class="max-w-[14rem] truncate text-sm font-semibold text-zinc-100" :title="branding.tagline">{{ branding.shortName }}</span>
+          <span v-if="branding && !sameAsCall(branding.shortName, live.config?.callsign)" class="max-w-[14rem] truncate text-sm font-semibold text-zinc-100" :title="branding.tagline">{{ branding.shortName }}</span>
           <span class="font-mono text-sm font-bold tracking-widest text-amber-400">{{ live.config?.callsign || 'ASL' }}</span>
           <span class="font-mono text-sm tracking-wider text-zinc-300">{{ live.config?.localNode || '——' }}</span>
           <span v-if="live.config?.nodeDescription" class="hidden max-w-[16rem] truncate text-xs text-zinc-500 xl:inline">{{ live.config.nodeDescription }}</span>

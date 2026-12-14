@@ -663,7 +663,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           <div class="clock">{{ clock }} <small>{{ zone }}</small></div>
           <div class="date" :class="{ branded: brand }">
             <img v-if="brand" :src="brand.logo" alt="" class="blogo" />
-            <div>{{ dateLine }}<br /><b>{{ brand ? [brand.shortName, data?.callsign].filter(Boolean).join(' · ') : data?.callsign }}</b></div>
+            <div>{{ dateLine }}<br /><b>{{ brand ? [brand.shortName, data?.callsign].filter((x, i, a) => x && (i === 0 || String(x).trim().toUpperCase() !== String(a[0] || '').trim().toUpperCase())).join(' · ') : data?.callsign }}</b></div>
           </div>
           <div class="air" :class="{ on: onAir }">
             <template v-if="onAir"><i></i>ON AIR · {{ onAir.label }}<span v-if="talking" class="who">{{ talking }}</span></template>
