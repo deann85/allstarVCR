@@ -112,6 +112,16 @@ class HamvcrClient {
     return { ok: false, message: `hamVCR took the request but did not confirm it within ${Math.round(waitMs / 1000)} s${last ? ` (${last})` : ''}` };
   }
 
+  /** "Play on the radio" (hamVCR 0.1.11+): { enabled, port, keyed }. */
+  async air(set) {
+    try {
+      return set ? await this._call('POST', '/api/air', set) : await this._call('GET', '/api/air');
+    } catch (e) {
+      if (/answered 404/.test(e.message)) throw new Error('This hamVCR can\'t play on the radio yet: update it (Settings → Add-ons) to 0.1.11 or newer');
+      throw e;
+    }
+  }
+
   /** Back to hamVCR's own setting (only if this schedule still has it). */
   async release(id) {
     const r = await this._call('DELETE', `/api/tune?id=${encodeURIComponent(id)}`);

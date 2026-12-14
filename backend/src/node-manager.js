@@ -217,6 +217,12 @@ class NodeManager {
   }
 
   /** Restarts Asterisk now (also when no node change asked for it): links drop for ~20 s. */
+  /** "Play on the radio": a private USRP node for hamVCR's audio (on), or remove it (off). */
+  dvRadio(on, number) {
+    if (!/^1\d{3}$/.test(String(number))) throw Object.assign(new Error('The radio node should be a private node number, 1000 to 1999.'), { status: 400 });
+    return this._request({ action: 'dv-radio', mode: on ? 'on' : 'off', number: String(number) });
+  }
+
   restartAsterisk() {
     return this._request({ action: 'restart' });
   }
@@ -380,6 +386,7 @@ class NodeManager {
       this.nodes.remove(r.number);
       this.saved.restartNeeded = true;
     }
+    if (result.ok && r.action === 'dv-radio') this.saved.restartNeeded = true;
     if (r.action === 'restart' && result.ok) {
       this.saved.restartNeeded = false;
       // Check right away which nodes Asterisk runs now; removed nodes it no longer runs are forgotten.
@@ -488,7 +495,10 @@ class NodeManager {
         // AMI down or a failed poll empties `connections`; that says nothing about the links.
         return `waiting for node ${n}'s status${st?.amiError ? ` (${st.amiError})` : ''}`;
       }
-      if ((st.connections || []).length) return `node ${n} is linked to ${st.connections.map((c) => c.node).join(', ')}`;
+      // The "Play on the radio" link (dv-radio.js) is always up while that is on: it doesn't count.
+      const ignore = this.ignoreLink?.() || '';
+      const links = (st.connections || []).filter((c) => String(c.node) !== ignore);
+      if (links.length) return `node ${n} is linked to ${links.map((c) => c.node).join(', ')}`;
       // An unlinked node can still be in a local radio conversation.
       if (st.rxKeyed || st.txKeyed) return `node ${n} is ${st.txKeyed ? 'transmitting' : 'receiving'}`;
     }

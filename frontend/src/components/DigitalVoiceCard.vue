@@ -7,6 +7,7 @@
 import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { api } from '../lib/api';
 import { prefs, fmtStamp } from '../lib/ct';
+import { toast } from '../lib/toast';
 
 const s = ref(null);
 const now = ref(Date.now());
@@ -18,9 +19,38 @@ async function load() {
   if (r) s.value = r;
   now.value = Date.now();
 }
+// "Play on the radio" (opt-in): hamVCR's audio on this node's radio, local monitor only.
+const radio = ref(null);
+const confirmRadio = ref(false);
+const radioBusy = ref(false);
+async function loadRadio() {
+  const r = await api.get('/addons/hamvcr/radio').catch(() => null);
+  if (r) radio.value = r;
+}
+async function setRadio(on) {
+  radioBusy.value = true;
+  try {
+    radio.value = await api.post('/addons/hamvcr/radio', { enabled: on });
+    confirmRadio.value = false;
+    toast(on ? 'Setting up: digital voice will play on the radio after Asterisk restarts' : 'Digital voice is no longer played on the radio', 'ok');
+  } catch (e) {
+    toast(e.message, 'error', 8000);
+  } finally {
+    radioBusy.value = false;
+  }
+}
+const radioState = computed(() => {
+  const r = radio.value;
+  if (!r?.enabled) return '';
+  if (r.error) return r.error;
+  if (r.busy) return 'Setting up the radio node…';
+  if (r.waitingForRestart) return 'Waiting to restart Asterisk (when nothing is going on, or Settings → System → Restart Asterisk).';
+  return r.linked ? `On: node ${r.node} plays on the radio (heard here only, not on linked nodes).` : `Linking node ${r.node}…`;
+});
 onMounted(() => {
   load();
-  timer = setInterval(load, 5000);
+  loadRadio();
+  timer = setInterval(() => { load(); loadRadio(); }, 5000);
 });
 onUnmounted(() => clearInterval(timer));
 
@@ -83,6 +113,24 @@ const who = (x) => (x.name ? `${x.call} (${x.name})` : x.call);
         · {{ ago(s.lastHeard.start) }}
       </p>
       <p v-else class="mt-3 text-xs text-zinc-500">Nobody heard yet.</p>
+
+      <div v-if="radio" class="mt-3 border-t border-zinc-800 pt-3 text-xs">
+        <div class="flex items-center gap-2">
+          <span class="flex-1 text-zinc-300">Play on the radio</span>
+          <button v-if="radio.enabled" class="btn btn-xs" :disabled="radioBusy" @click="setRadio(false)">Turn off</button>
+          <button v-else-if="!confirmRadio" class="btn btn-xs" :disabled="radioBusy" @click="confirmRadio = true">Turn on…</button>
+        </div>
+        <p v-if="radio.enabled" class="mt-1" :class="radio.error ? 'text-red-300' : 'text-zinc-400'">{{ radioState }}</p>
+        <div v-else-if="confirmRadio" class="mt-2 rounded-lg border border-amber-700/60 bg-amber-950/30 p-2 text-amber-100">
+          <p>Your radio will <b>transmit</b> everything hamVCR hears on the digital room, as this station (you are its control operator).
+            It is heard on this node's radio only, not on the nodes it is linked to. A transmission longer than 3 minutes is cut off.
+            Asterisk restarts once to add a private node for it.</p>
+          <div class="mt-2 flex gap-2">
+            <button class="btn btn-primary btn-xs" :disabled="radioBusy" @click="setRadio(true)">Turn on</button>
+            <button class="btn btn-ghost btn-xs" @click="confirmRadio = false">Cancel</button>
+          </div>
+        </div>
+      </div>
     </template>
   </section>
 </template>

@@ -66,6 +66,7 @@ const cron = require('node-cron');
 const { HttpError } = v;
 const { isPrivateAddress, parseAllowList, onHomeSubnet, fromHomeNetwork } = require('./src/netguard');
 const { listenAll } = require('./src/listen');
+const { DvRadio } = require('./src/dv-radio');
 const remember = require('./src/remember');
 const favs = require('./src/favorites');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
@@ -197,6 +198,7 @@ const announcer = new Announcements({ store, cfg, ami, statusOf: (n) => control.
 scheduler.announcer = announcer;
 // The hamVCR add-on (digital voice schedules). AMI_MOCK: pretend, so the page can be tried out.
 let mockTune = null;
+let mockAir = { enabled: false, port: 0, keyed: false };
 const hamvcrClient = cfg.ami?.mock
   ? {
       status: async () => ({ tune: mockTune && mockTune.until > Date.now() ? mockTune : null }),
@@ -221,6 +223,7 @@ const hamvcrClient = cfg.ami?.mock
         }[list];
         return { list, title: list, source: 'sample (simulated)', updated: Date.now(), items: sample.map(([name, desc]) => ({ id: name, name, desc, host: list === 'M17' ? `${name.toLowerCase()}.example.net` : '', port: list === 'M17' ? 17000 : null })) };
       },
+      air: async (set) => (set ? (mockAir = { enabled: Boolean(set.enabled), port: set.enabled ? set.port : 0, keyed: false }) : mockAir),
       live: async () => {
         const t = mockTune && mockTune.until > Date.now() ? mockTune : null;
         return {
@@ -281,6 +284,9 @@ const nodeManager = new NodeManager({
     scheduler.apply();
   },
 });
+// "Play on the radio" (dv-radio.js): hamVCR's audio on this node's radio, off unless turned on.
+const dvRadio = new DvRadio({ store, nodes, control, nodeManager, hamvcr: hamvcrClient, onChange: () => broadcast('changed', 'nodes') });
+nodeManager.ignoreLink = () => dvRadio.linkNode();
 // Backup and restore (backup.js; the root helper makes and restores the files).
 const backups = new Backups({ cfg, store, nodeManager, recorder });
 // ------------------------------------------------------------------ automatic links
@@ -880,6 +886,15 @@ api.get('/addons/hamvcr/live', wrap(async () => {
   }
   dvLive = { ...dvLive, at: now, data };
   return data;
+}));
+// "Play on the radio": GET the state; POST { enabled } turns it on or off.
+api.get('/addons/hamvcr/radio', wrap(() => dvRadio.view()));
+api.post('/addons/hamvcr/radio', wrap(async (req) => {
+  try {
+    return req.body?.enabled === true ? await dvRadio.enable() : await dvRadio.disable();
+  } catch (e) {
+    throw new HttpError(e.status || 502, e.message);
+  }
 }));
 api.post('/addons/hamvcr', wrap((req) => {
   nodeManager.hamvcrInstall(req.body?.mode === 'm17' ? 'm17' : 'full');
@@ -2411,6 +2426,7 @@ ami.start();
 control.start();
 listeners.listen();
 nodeManager.start();
+dvRadio.start();
 backups.start();
 netmap.start();
 streamer.start().catch((e) => console.warn('[stream] start:', e.message));

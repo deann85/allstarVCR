@@ -27,7 +27,11 @@
 #    see bin/cron-import.sh. usb-mount / usb-eject: "uuid": a USB drive's filesystem UUID; mounts
 #    it at $USB_ROOT/<uuid> for recordings (and in /etc/fstab, so it's back after a reboot) / unmounts it)
 #    support-start / support-stop: "Get remote help", see bin/support-session.sh.
-#    hamvcr-install ("mode": full | m17) / hamvcr-remove: Settings -> Add-ons -> hamVCR, see bin/hamvcr-addon.sh.   (add without a password: reuse that node's password; AllStarLink gives every
+#    hamvcr-install ("mode": full | m17) / hamvcr-remove: Settings -> Add-ons -> hamVCR, see bin/hamvcr-addon.sh.
+#    dv-radio ("mode": on | off, "number": a private node 1000-1999): "Play on the radio" for hamVCR. on: a
+#      private node whose channel is USRP/127.0.0.1:34001:32001 (AllStarLink's own USRP interface type,
+#      which also loads chan_usrp); hamVCR sends what it hears there and the dashboard links it to the
+#      main node in local monitor mode (heard on the radio only). off: removes that node again.   (add without a password: reuse that node's password; AllStarLink gives every
 #                             node on one server the same one)
 # Result: $PREFIX/data/node-result.json  { id, action, number, ok, message, at }
 #
@@ -90,7 +94,7 @@ fail() {
 }
 
 [[ "$id" =~ ^[0-9a-f]{12}$ ]] || { log "ignoring a request without a valid id"; exit 1; }
-case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | time-sync | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot | support-start | support-stop | hamvcr-install | hamvcr-remove) ;; *) fail "Unknown request \"$action\"" ;; esac
+case "$action" in add | remove | restart | wg-enable | wg-disable | regmode | beta-join | beta-leave | install-ffmpeg | install-scene-browser | gpu-access | time-sync | sa818 | sa818-check | install-tts | cron-import | cron-restore | usb-mount | usb-eject | backup | restore | reboot | support-start | support-stop | hamvcr-install | hamvcr-remove | dv-radio) ;; *) fail "Unknown request \"$action\"" ;; esac
 
 # ---------------------------------------------------------------- SA818 radio module
 # HotSpotRadio-USB and SHARI-type boards carry an SA818 module, programmed over a serial port (the
@@ -560,6 +564,13 @@ if [[ "$action" == install-tts ]]; then
   fi
   fail "Installing text to speech failed: $(printf '%s' "$out" | grep -E '^E:' | tail -n 1 | cut -c1-200)"
 fi
+DVRADIO=""
+if [[ "$action" == dv-radio ]]; then
+  [[ "$mode" == on || "$mode" == off ]] || fail "Unknown choice \"$mode\" (on or off)"
+  [[ "$number" =~ ^1[0-9]{3}$ ]] || fail "The radio node should be a private node number, 1000 to 1999."
+  DVRADIO=$mode
+  if [[ "$mode" == on ]]; then action=add; else action=remove; fi
+fi
 if [[ "$action" == add || "$action" == remove ]]; then
   [[ "$number" =~ ^[1-9][0-9]{3,6}$ ]] || fail "The node number should be 4 to 7 digits."
 fi
@@ -715,6 +726,10 @@ fi
 
 # ---------------------------------------------------------------- add
 if [[ "$action" == add ]]; then
+  if [[ "$DVRADIO" == on ]] && have "$number" && grep -A12 "^\[$number\]" "$RPT" | grep -q '^rxchannel *= *USRP/'; then
+    result true "Node $number already plays digital voice on the radio."
+    exit 0
+  fi
   have "$number" && { fail "Node $number is already set up in rpt.conf."; }
   # No password given: use the one node $sameAs registers with (same AllStarLink server, same password).
   if (( number >= 2000 )) && [[ -z "$password" ]]; then
@@ -745,6 +760,11 @@ if [[ "$action" == add ]]; then
   if (( number >= 2000 )); then NEW_PASSWORD=$password; else NEW_PASSWORD=""; fi
   NEW_INTERFACE_TYPE=Pseudo
   NEW_DUPLEX=2
+  if [[ "$DVRADIO" == on ]]; then
+    # Digital voice from hamVCR: audio comes in over USRP; no telemetry or IDs sent back to it.
+    NEW_INTERFACE_TYPE=USRP
+    NEW_DUPLEX=0
+  fi
   NEW_CALLSIGN=${callsign^^}
   CURRENT_CALLSIGN=NOTSET
   NEW_CUSTOMIZATION_SELECTION=""
@@ -792,6 +812,11 @@ _END_OF_INPUT
   if [[ -f "$REGMODE" && "$(CONFIG_DIR="$CONFIG_DIR" bash "$REGMODE" status 2>/dev/null)" == iax ]]; then
     CONFIG_DIR="$CONFIG_DIR" NO_RELOAD=1 bash "$REGMODE" iax >/dev/null 2>&1 || log "could not switch node $number to IAX registration"
   fi
+  if [[ "$DVRADIO" == on ]]; then
+    grep -A12 "^\[$number\]" "$RPT" | grep -q '^rxchannel *= *USRP/' || { restore; fail "AllStarLink did not give node $number a USRP channel; nothing was changed."; }
+    result true "Node $number was added for digital voice on the radio. Asterisk restarts when nothing is going on."
+    exit 0
+  fi
   result true "Node $number was added. Asterisk restarts when nothing is going on."
   exit 0
 fi
@@ -826,6 +851,11 @@ if [[ "$action" == remove ]]; then
     restore
     fail "AllStarLink did not remove node $number correctly; nothing was changed."
   fi
+  if [[ "$DVRADIO" == off ]] && ! grep -q '^rxchannel *= *USRP/' "$RPT"; then
+    # node-setup only unloads "load => chan_usrp"; ASL3's modules.conf says "load = chan_usrp".
+    sed -i -E 's/^load(\s*)=(\s*)chan_usrp\.so/noload\1=\2chan_usrp.so/' "$CONFIG_DIR/modules.conf"
+  fi
+  [[ "$DVRADIO" == off ]] && { result true "Digital voice is no longer played on the radio (node $number removed). Asterisk restarts when nothing is going on."; exit 0; }
   result true "Node $number was removed. Asterisk restarts when nothing is going on."
   exit 0
 fi
