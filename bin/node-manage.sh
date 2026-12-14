@@ -473,7 +473,11 @@ fi
 # server's time (HTTP Date, right to the second), then network time keeps it right.
 if [[ "$action" == time-sync ]]; then
   note=""
-  if d=$(curl -fsSI --max-time 15 "https://$APT_HOST/latest.json" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n1) && [[ -n "$d" ]]; then
+  # https first; when the clock is far off https itself fails (certificate "not yet valid"/expired),
+  # so then plain http (only the Date header is used).
+  d=$(curl -fsSI --max-time 15 "https://$APT_HOST/latest.json" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n1)
+  [[ -n "$d" ]] || d=$(curl -sI --max-time 15 "http://$APT_HOST/latest.json" 2>/dev/null | tr -d '\r' | sed -n 's/^[Dd]ate: //p' | head -n1)
+  if [[ -n "$d" ]]; then
     server=$(date -u -d "$d" +%s 2>/dev/null || echo 0)
     off=$(( $(date -u +%s) - server ))
     if (( server > 0 && (off > 60 || off < -60) )); then

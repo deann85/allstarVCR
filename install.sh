@@ -65,10 +65,11 @@ if [[ "${1:-}" == "uninstall" ]]; then
   say "Removing service $SERVICE and $PREFIX"
   # An open remote help session (and its temporary login) goes first.
   [[ -x "$PREFIX/bin/support-session.sh" ]] && PREFIX="$PREFIX" RUN_USER="$RUN_USER" "$PREFIX/bin/support-session.sh" stop >/dev/null 2>&1
-  systemctl disable --now "$SERVICE" "$SERVICE-update.timer" "$SERVICE-update.path" "$SERVICE-node.path" "$SERVICE-term.socket" 2>/dev/null || true
+  systemctl disable --now "$SERVICE" "$SERVICE-update.timer" "$SERVICE-update.path" "$SERVICE-node.path" "$SERVICE-term.socket" "$SERVICE-clock.timer" 2>/dev/null || true
   rm -f "/etc/systemd/system/$SERVICE.service" "/etc/systemd/system/$SERVICE-update.service" "/etc/systemd/system/$SERVICE-update.timer" \
     "/etc/systemd/system/$SERVICE-update.path" "/etc/systemd/system/$SERVICE-node.service" "/etc/systemd/system/$SERVICE-node.path" \
-    "/etc/systemd/system/$SERVICE-term.socket" "/etc/systemd/system/$SERVICE-term@.service"
+    "/etc/systemd/system/$SERVICE-term.socket" "/etc/systemd/system/$SERVICE-term@.service" \
+    "/etc/systemd/system/$SERVICE-clock.service" "/etc/systemd/system/$SERVICE-clock.timer"
   # Our automatic OS security update settings (the unattended-upgrades package itself is left installed).
   rm -f "/etc/apt/apt.conf.d/52$SERVICE-security-updates" "/etc/systemd/system/apt-daily-upgrade.timer.d/$SERVICE.conf"
   rmdir /etc/systemd/system/apt-daily-upgrade.timer.d 2>/dev/null || true
@@ -306,6 +307,31 @@ install -m 755 "$SRC/bin/support-session.sh" "$PREFIX/bin/support-session.sh"
 install -m 755 "$SRC/bin/hamvcr-addon.sh" "$PREFIX/bin/hamvcr-addon.sh"
 install -m 755 "$SRC/bin/term-pty.py" "$PREFIX/bin/term-pty.py" # Settings -> Terminal (root-owned: the dashboard user cannot change it)
 install -m 644 "$SRC/bin/support-keys.pub" "$PREFIX/bin/support-keys.pub"
+install -m 755 "$SRC/bin/clock-guard.sh" "$PREFIX/bin/clock-guard.sh"
+# Clock guard: a node whose clock is far off (flat clock battery, network time blocked) can't use
+# https at all, so updates and AllStarLink registration fail. Shortly after boot and then hourly,
+# while network time isn't synced, bin/clock-guard.sh sets the clock from a web server's Date header.
+cat >"/etc/systemd/system/$SERVICE-clock.service" <<EOF
+[Unit]
+Description=allstarVCR clock guard (sets a far-off clock from the web when network time is not working)
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=$PREFIX/bin/clock-guard.sh
+EOF
+cat >"/etc/systemd/system/$SERVICE-clock.timer" <<EOF
+[Unit]
+Description=allstarVCR clock guard, after boot and hourly
+
+[Timer]
+OnBootSec=90s
+OnUnitActiveSec=1h
+
+[Install]
+WantedBy=timers.target
+EOF
 if [[ -x /usr/bin/node-setup && -f "$SRC/deploy/allstarvcr-node.path.example" ]]; then
   cat >"/etc/systemd/system/$SERVICE-node.service" <<EOF
 [Unit]
@@ -353,6 +379,7 @@ EOF
 fi
 systemctl daemon-reload
 enable_now "$SERVICE-update.path" >/dev/null 2>&1
+enable_now "$SERVICE-clock.timer" >/dev/null 2>&1
 [[ -f "/etc/systemd/system/$SERVICE-term.socket" ]] && enable_now "$SERVICE-term.socket" >/dev/null 2>&1
 [[ -f "/etc/systemd/system/$SERVICE-node.path" ]] && enable_now "$SERVICE-node.path" >/dev/null 2>&1
 
