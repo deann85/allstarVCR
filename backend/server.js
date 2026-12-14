@@ -64,13 +64,16 @@ const { scheduleTimesFromNet, addDays } = require('./src/schedule-utils');
 const cron = require('node-cron');
 
 const { HttpError } = v;
-const { isPrivateAddress, parseAllowList } = require('./src/netguard');
+const { isPrivateAddress, parseAllowList, onHomeSubnet, fromHomeNetwork } = require('./src/netguard');
 const remember = require('./src/remember');
 const favs = require('./src/favorites');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
 // True when a request reached us on a public address and isn't from an allow-listed remote address.
 const onPublicAddress = (req) =>
-  !cfg.allowPublicDashboard && !isPrivateAddress(req.socket.localAddress) && !remoteAllowed(req.socket.remoteAddress);
+  !cfg.allowPublicDashboard &&
+  !isPrivateAddress(req.socket.localAddress) &&
+  !onHomeSubnet(req.socket.localAddress, req.socket.remoteAddress) && // a phone on the home Wi-Fi over IPv6
+  !remoteAllowed(req.socket.remoteAddress);
 
 // ------------------------------------------------------------------ services
 
@@ -825,7 +828,7 @@ const hamvcrView = async () => {
 const terminals = new terminal.Terminals();
 // Only from the home network: the browser's own address, and every proxy hop it came through.
 const terminalFromHome = (req) =>
-  isPrivateAddress(req.socket.remoteAddress) &&
+  fromHomeNetwork(req.socket) &&
   String(req.headers['x-forwarded-for'] || '')
     .split(',')
     .map((x) => x.trim())

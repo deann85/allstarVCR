@@ -1,4 +1,6 @@
 'use strict';
+const net = require('net');
+const os = require('os');
 /**
  * Decides whether a connection arrived on a private address of this host. Used to keep the
  * dashboard off public interfaces (e.g. a 44Net address over WireGuard, or a global IPv6 address)
@@ -45,4 +47,36 @@ function parseAllowList(spec) {
   return (addr) => rules.some((r) => r(addr));
 }
 
-module.exports = { isPrivateAddress, parseAllowList };
+// Interfaces whose subnet is shared with people outside the home: VPNs and tunnels such as 44Net.
+const SHARED_IFACE = /^(wg|tun|tap|ppp|tailscale|zt|ipsec|gre|sit)/i;
+
+/**
+ * True when `remote` is a neighbour on the same home network as `local`, reached over IPv6. Phones and
+ * PCs on Wi-Fi often get global IPv6 addresses from the router (no private address at either end), so
+ * isPrivateAddress alone turned them away. The remote must be in the IPv6 subnet (/64 or narrower) of
+ * the local address, on a real network card. IPv4 is left to isPrivateAddress: a public IPv4 subnet
+ * (a hosting company's /24) is shared with strangers.
+ */
+function onHomeSubnet(local, remote, interfaces = os.networkInterfaces()) {
+  const strip = (a) => String(a || '').split('%')[0].toLowerCase();
+  const l = strip(local);
+  const r = strip(remote);
+  if (net.isIPv6(l) !== true || net.isIPv6(r) !== true || l.startsWith('::ffff:') || r.startsWith('::ffff:')) return false;
+  for (const [name, addrs] of Object.entries(interfaces || {})) {
+    if (SHARED_IFACE.test(name)) continue;
+    const mine = (addrs || []).find((x) => !x.internal && (x.family === 'IPv6' || x.family === 6) && strip(x.address) === l);
+    if (!mine) continue;
+    const prefix = Number(String(mine.cidr || '').split('/')[1]);
+    const subnet = new net.BlockList();
+    subnet.addSubnet(l, Number.isInteger(prefix) && prefix >= 64 && prefix <= 128 ? prefix : 64, 'ipv6');
+    return subnet.check(r, 'ipv6');
+  }
+  return false;
+}
+
+/** The browser is on the home network: a private address, or an IPv6 neighbour (onHomeSubnet). */
+function fromHomeNetwork(socket, interfaces) {
+  return isPrivateAddress(socket.remoteAddress) || onHomeSubnet(socket.localAddress, socket.remoteAddress, interfaces);
+}
+
+module.exports = { isPrivateAddress, parseAllowList, onHomeSubnet, fromHomeNetwork };

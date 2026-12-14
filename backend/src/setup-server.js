@@ -13,7 +13,7 @@ const net = require('net');
 const http = require('http');
 const express = require('express');
 const settings = require('./settings');
-const { isPrivateAddress } = require('./netguard');
+const { fromHomeNetwork } = require('./netguard');
 const usb = require('./usb');
 const { Backups, helperRequest, helperResult } = require('./backup');
 
@@ -203,7 +203,7 @@ function start(cfg) {
   const app = express();
   app.disable('x-powered-by');
   app.use((req, res, next) => {
-    if (isPrivateAddress(req.socket.remoteAddress)) return next();
+    if (fromHomeNetwork(req.socket)) return next();
     res.status(403).type('text').send('Setup is only available from the local network.');
   });
   app.use(express.urlencoded({ extended: false, limit: '20kb' }));
