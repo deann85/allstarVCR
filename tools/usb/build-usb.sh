@@ -30,7 +30,11 @@ ASL_REPOS_DEB=https://repo.allstarlink.org/public/asl-apt-repos.deb12_all.deb
 PACKAGES="asl3 asl3-pi-appliance asl3-tts asl3-update-nodelist allmon3 asl-apt-repos allstarvcr libsox-fmt-mp3
   openssh-server network-manager sudo avahi-daemon curl ca-certificates wpasupplicant wireless-regdb
   locales console-setup keyboard-configuration bash-completion nano less man-db rsync
-  unattended-upgrades apt-listchanges"
+  unattended-upgrades apt-listchanges
+  firmware-realtek firmware-misc-nonfree firmware-iwlwifi firmware-atheros firmware-brcm80211 firmware-bnx2 firmware-bnx2x"
+# Network firmware, always: Debian's installer only copies firmware a driver asked for during the
+# install, and with the network left off (offline install) a Realtek card never asks; it then has no
+# link after the first boot (seen on a Gateway SX2801). About 46 MB.
 
 say() { echo "==> $*"; }
 die() { echo "build-usb: $*" >&2; exit 1; }
