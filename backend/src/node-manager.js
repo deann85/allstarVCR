@@ -152,7 +152,7 @@ class NodeManager {
   /** Beta testing: the tester's code goes to the root helper once (request file, deleted first thing). */
   betaJoin(code) {
     code = String(code || '').trim().toLowerCase();
-    if (!/^[a-z0-9]{1,20}-[a-z2-9]{16}$/.test(code)) throw Object.assign(new Error("That doesn't look like a beta code. It looks like yourname-xxxxxxxxxxxxxxxx."), { status: 400 });
+    if (!/^[a-z0-9]{1,20}(_[0-9]{1,2})?-[a-z2-9]{16}$/.test(code)) throw Object.assign(new Error("That doesn't look like a beta code. It looks like yourname-xxxxxxxxxxxxxxxx."), { status: 400 });
     return this._request({ action: 'beta-join', code });
   }
 

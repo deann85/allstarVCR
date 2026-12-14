@@ -171,9 +171,9 @@ save_beta() {
   chown "$RUN_USER:$RUN_USER" "$PREFIX/data/beta.json" 2>/dev/null || true
 }
 if [[ "$action" == beta-join ]]; then
-  [[ "$code" =~ ^([a-z0-9]{1,20})-([a-z2-9]{16})$ ]] || fail "That doesn't look like a beta code. It looks like yourname-xxxxxxxxxxxxxxxx."
+  [[ "$code" =~ ^([a-z0-9]{1,20}(_[0-9]{1,2})?)-([a-z2-9]{16})$ ]] || fail "That doesn't look like a beta code. It looks like yourname-xxxxxxxxxxxxxxxx."
   login=${BASH_REMATCH[1]}
-  secret=${BASH_REMATCH[2]}
+  secret=${BASH_REMATCH[3]}
   [[ -f "$STABLE_SOURCES" ]] || fail "Turn on allstarVCR updates first: on the node run  curl -fsSL https://$APT_HOST/setup.sh | sudo bash"
   # Check the code with the server. The login goes to curl in a root-only file, never on a command line.
   netrc=$(mktemp)

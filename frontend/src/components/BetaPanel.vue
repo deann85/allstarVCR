@@ -27,7 +27,7 @@ onMounted(() => {
 onUnmounted(() => clearInterval(timer));
 
 const busy = computed(() => Boolean(v.value?.busy));
-const codeOk = computed(() => /^[a-z0-9]{1,20}-[a-z2-9]{16}$/.test(code.value.trim().toLowerCase()));
+const codeOk = computed(() => /^[a-z0-9]{1,20}(_[0-9]{1,2})?-[a-z2-9]{16}$/.test(code.value.trim().toLowerCase()));
 
 async function join() {
   if (!codeOk.value || busy.value) return;

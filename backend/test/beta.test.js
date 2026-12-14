@@ -58,4 +58,9 @@ test('a beta code is checked for shape before it goes to the root helper', () =>
   assert.throws(() => nm.betaJoin('kd0abc-short'), /doesn't look like a beta code/);
   nm.betaJoin('  KD0ABC-abcdefghijkmnpqr ');
   assert.deepStrictEqual(sent, { action: 'beta-join', code: 'kd0abc-abcdefghijkmnpqr' });
+  // One code per node: kd0abc_1, kd0abc_2, ...
+  nm.betaJoin('kd0abc_2-abcdefghijkmnpqr');
+  assert.deepStrictEqual(sent, { action: 'beta-join', code: 'kd0abc_2-abcdefghijkmnpqr' });
+  assert.throws(() => nm.betaJoin('kd0abc_-abcdefghijkmnpqr'), /doesn't look like a beta code/);
+  assert.throws(() => nm.betaJoin('kd0abc_x-abcdefghijkmnpqr'), /doesn't look like a beta code/);
 });
