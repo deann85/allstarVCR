@@ -32,7 +32,7 @@ const config = {
   configFile: envFile.file,
   needsSetup: setupReasons.length > 0,
   setupReasons,
-  host: env.APP_HOST || env.HOST || '0.0.0.0',
+  host: env.APP_HOST || env.HOST || '::', // IPv6 and IPv4 (src/listen.js falls back to IPv4 without IPv6)
   port: int(get('APP_PORT'), 8080),
   localNode,
   // Optional spare nodes on the same Asterisk (comma list). Normally added from Settings -> Nodes

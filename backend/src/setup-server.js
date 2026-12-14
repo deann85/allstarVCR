@@ -14,6 +14,7 @@ const http = require('http');
 const express = require('express');
 const settings = require('./settings');
 const { fromHomeNetwork } = require('./netguard');
+const { listenAll } = require('./listen');
 const usb = require('./usb');
 const { Backups, helperRequest, helperResult } = require('./backup');
 
@@ -292,7 +293,7 @@ function start(cfg) {
   app.use((req, res) => res.redirect('/setup'));
 
   const server = http.createServer(app);
-  server.listen(cfg.port, cfg.host, () => {
+  listenAll(server, cfg.port, cfg.host, () => {
     console.warn(`[setup] not configured yet: ${cfg.setupReasons.join('; ')}`);
     console.warn(`[setup] open http://<this node>:${cfg.port}/setup to finish setup, or run ./setup.sh (settings file: ${file})`);
   });

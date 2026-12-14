@@ -65,6 +65,7 @@ const cron = require('node-cron');
 
 const { HttpError } = v;
 const { isPrivateAddress, parseAllowList, onHomeSubnet, fromHomeNetwork } = require('./src/netguard');
+const { listenAll } = require('./src/listen');
 const remember = require('./src/remember');
 const favs = require('./src/favorites');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
@@ -2425,8 +2426,9 @@ refreshFavStats();
 setInterval(refreshFavStats, 120e3);
 
 wxStations.start(); // APRS-IS, when an APRS weather station is set
-listener.listen(cfg.port, cfg.host, () => {
-  console.log(`[http] ASL dashboard for ${cfg.callsign ? `${cfg.callsign} ` : ''}node ${cfg.localNode} on ${tlsOpts ? 'https' : 'http'}://${cfg.host}:${cfg.port} (scheduler TZ ${cfg.timezone})`);
+const shownHost = cfg.host.includes(':') ? `[${cfg.host}]` : cfg.host; // [::] = every IPv6 and IPv4 address
+listenAll(listener, cfg.port, cfg.host, () => {
+  console.log(`[http] ASL dashboard for ${cfg.callsign ? `${cfg.callsign} ` : ''}node ${cfg.localNode} on ${tlsOpts ? 'https' : 'http'}://${shownHost}:${cfg.port} (scheduler TZ ${cfg.timezone})`);
   if (!authEnabled) console.warn('[http] DASHBOARD_ADMIN_USER/DASHBOARD_ADMIN_PASSWORD not set: anyone who can reach this port can key your node.');
 });
 
@@ -2442,7 +2444,7 @@ if (tlsOpts) {
   tv.use((req, res) => res.status(404).end());
   const tvServer = http.createServer(tv);
   tvServer.on('error', (e) => console.error(`[scene] TV stream port ${cfg.sceneStreamPort}: ${e.message}`));
-  tvServer.listen(cfg.sceneStreamPort, cfg.host, () => console.log(`[scene] TV stream on http://${cfg.host}:${cfg.sceneStreamPort}`));
+  listenAll(tvServer, cfg.sceneStreamPort, cfg.host, () => console.log(`[scene] TV stream on http://${shownHost}:${cfg.sceneStreamPort}`));
 }
 
 // ------------------------------------------------------------------ public widget listener
