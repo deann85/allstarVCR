@@ -17,7 +17,7 @@
  * time-out still ends a transmission that is never stopped.
  */
 import { reactive, watch } from 'vue';
-import { talk, setPressing } from './talk';
+import { talk, setPressing, holdKey } from './talk';
 import { setMediaHook } from './media-keys';
 import { useSpeakerphoneOf } from './audio-devices';
 
@@ -93,7 +93,7 @@ function signal(d, down) {
   if (!talk.armed || document.hidden) return true; // same rule as the space bar: only on a showing page
   if (ptt.map.mode === 'toggle' || d.kind === 'media') {
     if (down) setPressing(!talk.pressing);
-  } else setPressing(down);
+  } else holdKey(down); // hold: a flickering release only unkeys after talk.js's grace period
   return true;
 }
 

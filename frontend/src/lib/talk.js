@@ -222,7 +222,35 @@ function stopListeningForTalk() {
   if (listen.on) stopListening();
 }
 
+// A held key or button that flickers (remote desktop such as TeamViewer, some wireless keyboards and
+// Bluetooth buttons send a held key as release + press pairs) must not unkey and rekey the node, which
+// sends courtesy beeps over the air: a release only counts once nothing pressed again for this long.
+export const RELEASE_GRACE_MS = 250;
+let releaseTimer = null;
+function cancelRelease() {
+  clearTimeout(releaseTimer);
+  releaseTimer = null;
+}
+/**
+ * Hold-to-talk from a key or a paired button: down keys at once, up unkeys after RELEASE_GRACE_MS
+ * unless it went down again meanwhile. (Losing focus, hiding the page or Talk going off still unkey
+ * at once: setPressing(false) cancels a pending release.)
+ */
+export function holdKey(down) {
+  if (down) {
+    cancelRelease();
+    setPressing(true);
+    return;
+  }
+  if (!talk.pressing || releaseTimer) return;
+  releaseTimer = setTimeout(() => {
+    releaseTimer = null;
+    setPressing(false);
+  }, RELEASE_GRACE_MS);
+}
+
 export function setPressing(on) {
+  if (!on) cancelRelease();
   on = Boolean(on) && talk.armed;
   if (on === talk.pressing) return;
   if (on && talk.othersTalking) {
@@ -252,12 +280,12 @@ const typing = (t) =>
 window.addEventListener('keydown', (e) => {
   if (!talk.armed || e.code !== 'Space' || typing(e.target)) return;
   e.preventDefault(); // no page scroll, no button "click" while talking
-  if (!e.repeat) setPressing(true);
+  holdKey(true); // a repeat while held keeps it keyed (and cancels a flicker's release)
 });
 window.addEventListener('keyup', (e) => {
   if (!talk.armed || e.code !== 'Space' || typing(e.target)) return;
   e.preventDefault();
-  setPressing(false);
+  holdKey(false);
 });
 // Any loss of focus unkeys: a stuck space bar must never leave the transmitter on.
 window.addEventListener('blur', () => setPressing(false));
