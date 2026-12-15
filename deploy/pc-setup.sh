@@ -59,7 +59,19 @@ W --msgbox "Welcome! AllStarLink and allstarVCR are installed on this computer.\
 
 # ---------------------------------------------------------------- network
 online() { curl -fsS --max-time 8 -o /dev/null https://repo.allstarlink.org/ 2>/dev/null; }
-until online; do
+# A computer whose clock is far off (flat clock battery, common on older PCs) fails every https check
+# ("certificate not yet valid" / "expired") even when the network works. If plain http gets through,
+# take the time from the server's Date header, then check again; network time keeps it right after.
+fix_clock() {
+  local d
+  d=$(curl -sI --max-time 8 http://repo.allstarlink.org/ 2>/dev/null | sed -n 's/^[Dd]ate: *//p' | tr -d '\r')
+  [[ -n "$d" ]] || return 1
+  date -s "$d" >/dev/null 2>&1 || return 1
+  hwclock --systohc 2>/dev/null || true
+  timedatectl set-ntp true 2>/dev/null || true
+  echo "clock set from repo.allstarlink.org: $(date)" >>"$LOG"
+}
+until online || { fix_clock && online; }; do
   # A node needs the internet (AllStarLink registration), and so does this setup.
   choice=$(W --menu "This computer isn't connected to the internet yet.\n\nPlug in an Ethernet cable and choose \"Check again\", or set up Wi-Fi." 15 72 2 \
     check "Check again" wifi "Set up Wi-Fi (or other network settings)")

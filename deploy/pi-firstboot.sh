@@ -75,7 +75,11 @@ case $rc in
   0) log "node configured; restarting Asterisk"
      systemctl restart asterisk
      systemctl try-restart allmon3 2>/dev/null || true ;;
-  3) log "node was already configured" ;;
+  3) log "node was already configured"
+     # The AMI secret may still have changed (a second setup run makes a new one): make Asterisk
+     # and Allmon3 read it, or the dashboard can't log in to AMI ("Authentication failed").
+     asterisk -rx "manager reload" >/dev/null 2>&1 || true
+     systemctl try-restart allmon3 2>/dev/null || true ;;
   *) log "WARNING: the node was not configured automatically (exit $rc, see above)."
      log "The dashboard is installed anyway. Configure the node with: sudo asl-menu" ;;
 esac
