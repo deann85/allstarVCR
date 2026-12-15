@@ -8,7 +8,7 @@ const tabs = [
   { to: '/settings/weather', label: 'Weather', beta: true },
   { to: '/settings/radio', label: 'Radio' },
   { to: '/settings/backup', label: 'Backup' },
-  { to: '/settings/ptt', label: 'Speakerphone & PTT' },
+  { to: '/settings/ptt', label: 'Speakerphone & PTT', beta: true },
   { to: '/settings/addons', label: 'Add-ons' },
   { to: '/settings/terminal', label: 'Terminal' },
 ];
