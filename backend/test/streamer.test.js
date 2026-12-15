@@ -215,3 +215,36 @@ test('graphics chip: rate-control modes and the readable part of an encoder erro
   assert.equal(hwError(err), 'Driver does not support any RC mode compatible with selected options (supported modes: CQP VBR).');
   assert.equal(hwError('something odd\nlast line'), 'last line');
 });
+
+test('digital voice: mixed in per the stream setting, only during a digital voice schedule when "scheduled"', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avcr-stream-'));
+  let opened = 0;
+  let closed = 0;
+  const dvFeed = { open: () => { opened++; return { read: (n) => { const b = Buffer.alloc(n); for (let i = 0; i < n; i += 2) b.writeInt16LE(100, i); return b; }, close: () => closed++ }; } };
+  let live = false;
+  const s = new Streamer({ store: { data: {}, save() {} }, cfg: { dataDir: dir, localNode: '123456' }, listeners: fakePool(), localNodes: () => ['123456'], dvFeed, dvLive: () => live });
+  const out = [];
+  const run = (dv) => {
+    const r = {};
+    s._tap({ node: '123456', dv }, r, (b) => out.push(b.readInt16LE(0)));
+    r.pump.stop();
+    return r;
+  };
+  const r0 = run('off');
+  r0.pump.sink(Buffer.alloc(320));
+  assert.equal(opened, 0);
+  const r1 = run('scheduled');
+  r1.pump.sink(Buffer.alloc(320));
+  live = true;
+  r1.pump.sink(Buffer.alloc(320));
+  const r2 = run('always');
+  live = false;
+  r2.pump.sink(Buffer.alloc(320));
+  assert.deepEqual(out, [0, 0, 100, 100]);
+  assert.equal(opened, 2);
+  s._teardown(r1);
+  s._teardown(r2);
+  assert.equal(closed, 2);
+  assert.equal(s._validate({ preset: 'tv', dv: 'scheduled' }).d.dv, 'scheduled');
+  assert.equal(s._validate({ preset: 'tv', dv: 'bogus' }).d.dv, 'off');
+});

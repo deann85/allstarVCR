@@ -22,6 +22,9 @@ let clock = null;
 const load = async () => {
   v.value = await api.get('/streams').catch(() => v.value);
 };
+// The hamVCR add-on: when installed, a stream can carry its digital voice too.
+const hamvcr = ref(null);
+api.get('/addons/hamvcr').then((h) => (hamvcr.value = h)).catch(() => {});
 const loadSetup = async () => {
   setup.value = (await api.get('/nodes').catch(() => null))?.setup || setup.value;
 };
@@ -88,6 +91,7 @@ function startNew(preset) {
   editing.value = {
     isNew: true,
     preset,
+    dv: 'off',
     name: '',
     node: String(live.config?.localNode || ''),
     host: '',
@@ -454,6 +458,16 @@ async function removePicture(s) {
           <select v-model="form.node" class="input mt-1">
             <option v-for="n in nodes" :key="n.number" :value="String(n.number)">{{ n.number }}{{ n.main ? ' (main)' : '' }}</option>
           </select>
+        </label>
+
+        <label v-if="hamvcr?.installed || (form.dv && form.dv !== 'off')" class="block">
+          <span class="label">Digital voice (hamVCR)</span>
+          <select v-model="form.dv" class="input mt-1">
+            <option value="off">Off: AllStar audio only</option>
+            <option value="scheduled">During digital voice schedules (e.g. a Fusion room net)</option>
+            <option value="always">Always: whatever hamVCR is tuned to</option>
+          </select>
+          <span class="mt-1 block text-xs text-zinc-500">Mixed into this stream only. Nothing goes out on your radio (that is "Play on the radio" on the Dashboard).</span>
         </label>
 
         <template v-if="formKind === 'icecast'">

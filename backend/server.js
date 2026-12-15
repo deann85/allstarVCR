@@ -67,6 +67,7 @@ const { HttpError } = v;
 const { isPrivateAddress, parseAllowList, onHomeSubnet, fromHomeNetwork } = require('./src/netguard');
 const { listenAll } = require('./src/listen');
 const { DvRadio } = require('./src/dv-radio');
+const { DvFeed } = require('./src/dv-feed');
 const remember = require('./src/remember');
 const favs = require('./src/favorites');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
@@ -190,6 +191,19 @@ const streamer = new Streamer({
   nodeStatus: (node) => control.statusOf(node),
   localNodes: () => nodes.numbers(),
   output: () => tvStation.settings.output,
+  // Digital voice on streams (a stream's "Digital voice" setting): hamVCR's live audio, never on the radio.
+  dvFeed: new DvFeed({ port: () => addons.hamvcrPort(cfg) }),
+  dvLive: (() => {
+    let at = 0;
+    let on = false;
+    return () => {
+      if (Date.now() - at > 5000) {
+        at = Date.now();
+        on = upcoming(allSchedules({ schedules: [], dvSchedules: store.data.dvSchedules }), [], { tz: cfg.timezone, days: 1 }).some((o) => o.state === 'live');
+      }
+      return on;
+    };
+  })(),
 });
 // Radio page: the SimpleUSB interface and an SA818 radio module.
 const radio = new RadioSetup({ ami, cfg, nodes, statusOf: (n) => control.statusOf(n) });
@@ -299,6 +313,7 @@ recorder.on('changed', () => dvRadio.poke());
 recorder.on('ended', () => dvRadio.poke());
 scheduler.on('changed', () => dvRadio.poke());
 nodeManager.ignoreLink = () => dvRadio.linkNode();
+streamer.dvOnNode = () => { const v = dvRadio.view(); return v.enabled && v.linked && !v.paused; };
 // Backup and restore (backup.js; the root helper makes and restores the files).
 const backups = new Backups({ cfg, store, nodeManager, recorder });
 // ------------------------------------------------------------------ automatic links

@@ -23,6 +23,7 @@ const path = require('path');
 const { spawn, execFile } = require('child_process');
 const { EventEmitter } = require('events');
 const { randomBytes } = require('crypto');
+const { mix } = require('./dv-feed');
 
 const SAMPLE_RATE = 8000; // what AudioSocket delivers (slin16 mono)
 const BYTES_PER_SEC = SAMPLE_RATE * 2;
@@ -39,6 +40,7 @@ const PRESETS = {
   tv: { kind: 'hls', label: 'TV / Chromecast (HLS)' },
 };
 const BITRATES = [16, 24, 32, 48, 64];
+const DV_MODES = ['off', 'scheduled', 'always'];
 const SAMPLE_RATES = [11025, 22050, 44100];
 const FONTS = ['/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf'];
 
@@ -225,10 +227,12 @@ class Streamer extends EventEmitter {
    * nodeStatus: (node) => status of a local node (connections, keyed) for the "now talking" caption
    */
   /** output: () => the TV station's picture settings ({ size, fps, kbps, hw }), see tv.js */
-  constructor({ store, cfg, listeners, scene = null, branding = null, station = () => ({}), nodeStatus = () => null, localNodes = () => [], output = () => null }) {
+  /** dvFeed: the hamVCR add-on's audio (dv-feed.js); dvLive: () => true while a digital voice schedule runs */
+  constructor({ store, cfg, listeners, scene = null, branding = null, station = () => ({}), nodeStatus = () => null, localNodes = () => [], output = () => null, dvFeed = null, dvLive = () => false }) {
     super();
-    Object.assign(this, { store, cfg, listeners, scene, branding, station, nodeStatus, localNodes, output });
+    Object.assign(this, { store, cfg, listeners, scene, branding, station, nodeStatus, localNodes, output, dvFeed, dvLive });
     this.clip = null; // { key, file, offset, at } the video whose sound is on the stream now
+    this.dvOnNode = () => false; // set by server.js: "Play on the radio" is playing hamVCR on the node
     this.hw = null; // the graphics chip's encoder, once checked: { kind: 'vaapi'|'nvenc'|null, why }
     this.hlsDir = path.join(cfg.dataDir, 'scene-hls');
     this.dir = path.join(cfg.dataDir, 'streams');
@@ -280,6 +284,9 @@ class Streamer extends EventEmitter {
       preset,
       kind: p.kind,
       node,
+      // Digital voice (the hamVCR add-on) mixed in: 'off', 'scheduled' (while a digital voice schedule
+      // runs, e.g. a Fusion room net) or 'always' (whatever hamVCR is tuned to). Never transmitted.
+      dv: DV_MODES.includes(body.dv) ? body.dv : prev?.dv || 'off',
       on: prev?.on ?? false,
       createdAt: prev?.createdAt || new Date().toISOString(),
     };
@@ -329,7 +336,7 @@ class Streamer extends EventEmitter {
   view(d) {
     const r = this.run.get(d.id) || {};
     const { id, name, preset, kind, node, on, createdAt } = d;
-    const out = { id, name, preset, kind, node, on, createdAt, label: PRESETS[preset]?.label || preset };
+    const out = { id, name, preset, kind, node, on, createdAt, dv: d.dv || 'off', label: PRESETS[preset]?.label || preset };
     if (kind === 'icecast') Object.assign(out, { host: d.host, port: d.port, mount: d.mount, tls: d.tls, user: d.user, bitrate: d.bitrate, sampleRate: d.sampleRate, public: d.public, description: d.description });
     else if (kind === 'hls') Object.assign(out, { video: 'scene' });
     else Object.assign(out, { url: d.url, caption: d.caption, video: d.video || 'card' });
@@ -477,6 +484,8 @@ class Streamer extends EventEmitter {
   _teardown(r) {
     r.untap?.();
     r.untap = null;
+    r.dv?.close();
+    r.dv = null;
     r.pump?.stop();
     r.pump = null;
     clearInterval(r.captionTimer);
@@ -533,6 +542,16 @@ class Streamer extends EventEmitter {
 
   /** Audio from the node into `sink` at a steady pace; remembers how to undo it. */
   _tap(d, r, sink) {
+    if (this.dvFeed && d.dv && d.dv !== 'off') {
+      const dv = (r.dv = this.dvFeed.open());
+      const plain = sink;
+      // Read the digital voice every tick (so nothing queues up while it isn't wanted), mix it in when it is.
+      sink = (pcm) => {
+        const v = dv.read(pcm.length);
+        // With "Play on the radio" on, the node's audio already has it (it plays on the node): don't double it.
+        return plain((d.dv === 'always' || this.dvLive()) && !this.dvOnNode() ? mix(pcm, v) : pcm);
+      };
+    }
     r.pump = new Pump(sink).start();
     const listener = this.listeners.get(d.node);
     r.untap = listener.addTap((frame) => r.pump?.push(frame));
