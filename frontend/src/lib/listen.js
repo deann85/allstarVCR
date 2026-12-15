@@ -1,3 +1,4 @@
+import { mediaHooked } from './media-keys';
 import { reactive } from 'vue';
 import { live } from './live';
 import { api } from './api';
@@ -147,7 +148,8 @@ function mediaSession(playing) {
         ['stop', () => stopListening()],
       ]) {
         try {
-          ms.setActionHandler(action, fn);
+          // a speakerphone's PTT button paired to this action takes it while Talk is on (ptt-button.js)
+          ms.setActionHandler(action, () => mediaHooked(action) || fn());
         } catch {
           /* not supported here */
         }

@@ -70,6 +70,7 @@ onUnmounted(() => {
         The browser shows the devices' names once this page may use a microphone.
         <button class="btn btn-xs mt-1" :disabled="asking" @click="names">Show the names</button>
       </div>
+      <RouterLink to="/settings/ptt" class="btn btn-xs w-full" @click="open = false">Speakerphone &amp; PTT button…</RouterLink>
       <p class="text-[11px] text-zinc-500">Remembered in this browser only: each computer or phone keeps its own.</p>
     </div>
   </div>

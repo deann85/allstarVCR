@@ -53,6 +53,7 @@ const router = createRouter({
         { path: 'weather', component: Weather, meta: { title: 'Weather' } },
         { path: 'radio', component: Radio, meta: { title: 'Radio' } },
         { path: 'backup', component: Backup, meta: { title: 'Backup' } },
+        { path: 'ptt', component: () => import('./views/PttButton.vue'), meta: { title: 'Speakerphone & PTT' } },
         { path: 'addons', component: Addons, meta: { title: 'Add-ons' } },
         // Loaded only when opened: the terminal library is large.
         { path: 'terminal', component: () => import('./views/Terminal.vue'), meta: { title: 'Terminal' } },
@@ -62,6 +63,7 @@ const router = createRouter({
     { path: '/streaming', redirect: '/settings/streaming' },
     { path: '/radio', redirect: '/settings/radio' },
     { path: '/backup', redirect: '/settings/backup' },
+    { path: '/ptt', redirect: '/settings/ptt' },
     { path: '/announcements', redirect: '/settings/announcements' },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

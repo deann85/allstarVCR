@@ -9,6 +9,7 @@ import UpdatesStatus from './components/UpdatesStatus.vue';
 import HeaderListen from './components/HeaderListen.vue';
 import HeaderTalk from './components/HeaderTalk.vue';
 import AudioDevices from './components/AudioDevices.vue';
+import './lib/ptt-button'; // a paired speakerphone PTT button works on every page
 import TalkPad from './components/TalkPad.vue';
 import { talk } from './lib/talk';
 import { branding } from './lib/branding';

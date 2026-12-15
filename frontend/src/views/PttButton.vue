@@ -1,0 +1,170 @@
+<script setup>
+/**
+ * Speakerphone & PTT button: send Listen and Talk through a Bluetooth / USB speakerphone, and pair its
+ * PTT button by pressing it (lib/ptt-button.js). Everything here is remembered in this browser only.
+ */
+import { computed, onMounted, onUnmounted } from 'vue';
+import { devices, refreshDevices, allowNames, setOutput, setInput } from '../lib/audio-devices';
+import { talk } from '../lib/talk';
+import { ptt, startPairing, stopPairing, confirmPairing, setMode, forgetButton, connectHid, canHold } from '../lib/ptt-button';
+
+onMounted(refreshDevices);
+onUnmounted(() => ptt.pairing && stopPairing());
+
+// a speaker and a microphone with the same name are almost always one speakerphone
+const pairs = computed(() =>
+  devices.outputs
+    .map((o) => ({ out: o, inp: devices.inputs.find((i) => i.label === o.label || stripRole(i.label) === stripRole(o.label)) }))
+    .filter((p) => p.inp && !/default|communications/i.test(p.out.label))
+);
+function stripRole(l) {
+  return String(l || '')
+    .replace(/\b(speaker|speakers|headphones|microphone|mic|hands-?free|headset|stereo|output|input)\b/gi, '')
+    .replace(/[()\s-]+/g, ' ')
+    .trim()
+    .toLowerCase();
+}
+const usingBoth = (p) => devices.output === p.out.id && devices.input === p.inp.id;
+function useBoth(p) {
+  setOutput(p.out.id);
+  setInput(p.inp.id);
+}
+
+const c = computed(() => ptt.candidate);
+const holdPossible = computed(() => c.value && canHold(c.value));
+const modeWords = (m) => (m === 'toggle' ? 'Press once to talk, press again to stop' : 'Hold to talk, let go to stop');
+const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report' };
+</script>
+
+<template>
+  <div class="space-y-4">
+    <section class="panel p-4">
+      <div class="panel-title">Speakerphone &amp; PTT button</div>
+      <p class="text-sm text-zinc-400">
+        Talk through a Bluetooth or USB speakerphone: the node is heard on it, your voice is picked up by it, and its button keys the transmitter. Pair the speakerphone with
+        this computer or phone first (its own Bluetooth settings), then set it up here. Remembered in this browser only.
+      </p>
+    </section>
+
+    <!-- 1. audio -->
+    <section class="panel p-4">
+      <div class="panel-title">1 · Sound through the speakerphone</div>
+      <div v-if="!devices.named" class="mb-3 rounded-md border border-zinc-800 bg-zinc-950/60 p-2 text-sm text-zinc-400">
+        The browser shows the devices' names once this page may use a microphone.
+        <button class="btn btn-xs ml-1" @click="allowNames">Show the names</button>
+      </div>
+      <div v-if="pairs.length" class="mb-3 flex flex-wrap gap-2">
+        <button v-for="p in pairs" :key="p.out.id" class="btn btn-xs" :class="usingBoth(p) ? 'btn-primary' : ''" :aria-pressed="usingBoth(p)" @click="useBoth(p)">
+          {{ usingBoth(p) ? '✓ ' : '' }}Use {{ p.out.label }} for both
+        </button>
+      </div>
+      <div class="grid gap-3 sm:grid-cols-2">
+        <label class="flex flex-col gap-1 text-sm">
+          <span class="label">🔊 Listen plays on</span>
+          <select class="input" :value="devices.output" :disabled="!devices.canPickOutput" @change="setOutput($event.target.value)">
+            <option value="">Computer's default speaker</option>
+            <option v-for="d in devices.outputs" :key="d.id" :value="d.id">{{ d.label }}</option>
+          </select>
+          <span v-if="!devices.canPickOutput" class="text-xs text-amber-300">
+            This browser can't pick a speaker (Safari, Firefox, and all browsers on iPhone and iPad). Make the speakerphone the computer's or phone's sound output in its own settings instead.
+          </span>
+        </label>
+        <label class="flex flex-col gap-1 text-sm">
+          <span class="label">🎙 Talk uses</span>
+          <select class="input" :value="devices.input" @change="setInput($event.target.value)">
+            <option value="">Computer's default microphone</option>
+            <option v-for="d in devices.inputs" :key="d.id" :value="d.id">{{ d.label }}</option>
+          </select>
+          <span class="text-xs text-zinc-500">{{ talk.armed ? 'Takes effect the next time you turn Talk on.' : 'Used the next time you turn Talk on.' }}</span>
+        </label>
+      </div>
+      <p class="mt-2 text-xs text-zinc-500">
+        Bluetooth: when the microphone is in use, most speakerphones switch to "hands-free" sound, which is narrower. That's normal for Bluetooth and fine for a repeater.
+      </p>
+    </section>
+
+    <!-- 2. PTT button -->
+    <section class="panel p-4">
+      <div class="panel-title">2 · PTT button</div>
+
+      <div v-if="ptt.map && !ptt.pairing" class="space-y-3">
+        <div class="flex flex-wrap items-center gap-3">
+          <span class="h-4 w-4 rounded-full border-2" :class="ptt.down ? 'border-red-300 bg-red-500' : 'border-zinc-600 bg-zinc-800'" aria-hidden="true"></span>
+          <div class="text-sm">
+            <div class="font-semibold">{{ ptt.map.label }}</div>
+            <div class="text-xs text-zinc-400" role="status">
+              {{ ptt.down ? 'Pressed' : 'Not pressed' }} · press it to test{{ talk.armed ? ' (Talk is on: this transmits)' : ' (Talk is off: nothing is sent)' }}
+            </div>
+          </div>
+        </div>
+        <fieldset class="space-y-1 text-sm">
+          <legend class="label mb-1">How it talks</legend>
+          <label class="flex items-center gap-2" :class="!canHold(ptt.map) && 'opacity-50'">
+            <input type="radio" name="pttmode" value="hold" :checked="ptt.map.mode === 'hold'" :disabled="!canHold(ptt.map)" @change="setMode('hold')" />
+            {{ modeWords('hold') }}
+          </label>
+          <label class="flex items-center gap-2">
+            <input type="radio" name="pttmode" value="toggle" :checked="ptt.map.mode === 'toggle'" @change="setMode('toggle')" />
+            {{ modeWords('toggle') }}
+          </label>
+          <p v-if="!canHold(ptt.map)" class="text-xs text-zinc-500">This button only sends a tap (no "let go"), so it can only start and stop.</p>
+        </fieldset>
+        <p v-if="ptt.map.kind === 'hid' && !ptt.hid.device" class="text-xs text-amber-300">
+          {{ ptt.map.product || 'The device' }} isn't connected to this page right now.
+          <button class="btn btn-xs ml-1" @click="connectHid">Connect it</button>
+        </p>
+        <p v-if="ptt.map.kind === 'media'" class="text-xs text-zinc-500">Media buttons only reach the page while it is playing sound: turn Talk on (it turns Listen on too).</p>
+        <div class="flex flex-wrap gap-2">
+          <button class="btn btn-xs" @click="startPairing">Pair a different button</button>
+          <button class="btn btn-ghost btn-xs" @click="forgetButton">Forget this button</button>
+        </div>
+      </div>
+
+      <div v-else-if="!ptt.pairing" class="space-y-2 text-sm">
+        <p class="text-zinc-400">
+          Speakerphone buttons reach the browser in different ways (a media key, a call button, or a raw USB/Bluetooth report), so press yours once and allstarVCR learns which it is.
+        </p>
+        <button class="btn btn-primary btn-xs" @click="startPairing">Pair the PTT button</button>
+      </div>
+
+      <!-- pairing -->
+      <div v-else class="space-y-3" role="region" aria-label="Pairing the PTT button">
+        <div v-if="!c" class="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-100" role="status">
+          <span class="h-2 w-2 animate-pulse rounded-full bg-amber-400"></span>
+          Press the PTT button on the speakerphone now… ({{ ptt.pairLeft }} s)
+        </div>
+        <div v-else class="space-y-2 rounded-md border border-emerald-500/30 bg-emerald-500/10 p-3 text-sm" role="status">
+          <div>
+            Heard <b>{{ c.label }}</b> ({{ kindWords[c.kind] }}){{ c.presses > 1 ? `, ${c.presses} times` : '' }}.
+          </div>
+          <div class="text-xs text-zinc-300">
+            {{ c.presses > 1 ? 'Same button again: that looks right.' : 'Press it once more to be sure, or confirm below.' }}
+            <template v-if="c.kind !== 'media'"> {{ holdPossible ? 'It reports when you let go, so hold-to-talk works.' : c.released ? 'It only sends a quick tap.' : '' }}</template>
+          </div>
+          <div class="flex flex-wrap gap-2">
+            <button v-if="holdPossible" class="btn btn-primary btn-xs" @click="confirmPairing('hold')">Yes, that's my PTT · hold to talk</button>
+            <button class="btn btn-xs" :class="!holdPossible && 'btn-primary'" @click="confirmPairing('toggle')">Yes, that's my PTT · press on / press off</button>
+            <button class="btn btn-ghost btn-xs" @click="startPairing">No, try again</button>
+          </div>
+        </div>
+        <p v-if="ptt.heard" class="text-xs text-zinc-500" aria-live="polite">Last heard: {{ ptt.heard }}</p>
+
+        <div class="rounded-md border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
+          <p class="mb-1 font-semibold text-zinc-300">Nothing happens when you press it?</p>
+          <ul class="list-disc space-y-1 pl-4">
+            <li>Keep this page in front: keys only reach the page that has focus.</li>
+            <li v-if="ptt.hid.supported">
+              USB speakerphones and some Bluetooth ones send their buttons as a HID report the page can only see once you pick the device:
+              <button class="btn btn-xs ml-1" @click="connectHid">Pick the speakerphone…</button>
+              <span v-if="ptt.hid.device" class="ml-1 text-emerald-300">Connected: {{ ptt.hid.device.name }}{{ ptt.hid.reports ? ` · ${ptt.hid.reports} reports` : '' }}</span>
+              <span v-if="ptt.hid.error" class="ml-1 text-red-300">{{ ptt.hid.error }}</span>
+            </li>
+            <li v-else>Chrome or Edge on a computer can also read the speakerphone's buttons directly (WebHID). This browser can't.</li>
+            <li>Some speakerphones keep the call button to themselves (it answers phone calls in the Bluetooth hands-free profile) and never pass it on to any program. Then use the space bar, the on-screen TX button, or a USB foot switch / keyboard button.</li>
+          </ul>
+        </div>
+        <button class="btn btn-ghost btn-xs" @click="stopPairing">Cancel</button>
+      </div>
+    </section>
+  </div>
+</template>

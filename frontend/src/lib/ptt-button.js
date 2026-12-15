@@ -1,0 +1,301 @@
+/**
+ * A speakerphone's (or any gadget's) PTT button for Talk. Remembered in this browser only.
+ *
+ * Buttons on Bluetooth and USB speakerphones reach a web page in one of three ways, and which one
+ * depends on the gadget, the computer and the browser, so the button is paired by pressing it (the
+ * PTT page, views/PttButton.vue) instead of being guessed:
+ *   key    a keyboard event: media keys (Play/Pause, Next...), F13-F24, or a plain key
+ *   media  a Media Session action: play/pause, stop, next/previous, hang up, mute microphone
+ *          (Bluetooth headsets' call button often arrives as one of these)
+ *   hid    a raw HID input report over WebHID (Chrome and Edge on computers, after the user picks the
+ *          device once): the byte and bit that change when it is pressed
+ *
+ * In use, the button keys Talk exactly like the space bar or the on-screen TX button (talk.js
+ * setPressing), with the same rules: only while Talk is on and this page is showing.
+ * Hold mode: transmit while held (needs a button that reports its release).
+ * Toggle mode: press to start, press again to stop (for buttons that only send a tap). The node's own
+ * time-out still ends a transmission that is never stopped.
+ */
+import { reactive, watch } from 'vue';
+import { talk, setPressing } from './talk';
+import { setMediaHook } from './media-keys';
+
+const KEY = 'pttButton';
+const PAIR_SECONDS = 30;
+const TAP_MS = 150; // a press shorter than this is a tap: the button doesn't report a real release
+
+function load() {
+  try {
+    const m = JSON.parse(localStorage.getItem(KEY) || 'null');
+    return m && m.kind && m.id ? m : null;
+  } catch {
+    return null;
+  }
+}
+
+export const ptt = reactive({
+  map: load(), // the paired button: { kind, id, label, mode: 'hold'|'toggle', ...details } or null
+  pairing: false,
+  pairLeft: 0, // seconds left to press it
+  candidate: null, // what pairing heard: { kind, id, label, presses, released, tap, ...details }
+  down: false, // the paired button is pressed now (the test light)
+  heard: '', // the last thing heard while pairing, for the page
+  hid: {
+    supported: typeof navigator !== 'undefined' && Boolean(navigator.hid) && typeof window !== 'undefined' && window.isSecureContext,
+    device: null, // { name, vendorId, productId }
+    error: '',
+    reports: 0,
+  },
+  mediaSupported: typeof navigator !== 'undefined' && Boolean(navigator.mediaSession),
+});
+
+const save = () => (ptt.map ? localStorage.setItem(KEY, JSON.stringify(ptt.map)) : localStorage.removeItem(KEY));
+
+// ------------------------------------------------------------ names people recognise
+const KEY_NAMES = {
+  MediaPlayPause: 'Play/Pause key',
+  MediaPlay: 'Play key',
+  MediaPause: 'Pause key',
+  MediaStop: 'Stop key',
+  MediaTrackNext: 'Next track key',
+  MediaTrackPrevious: 'Previous track key',
+  AudioVolumeMute: 'Mute key',
+  AudioVolumeUp: 'Volume up key',
+  AudioVolumeDown: 'Volume down key',
+  MicrophoneToggle: 'Microphone mute key',
+  Space: 'Space bar',
+  Enter: 'Enter key',
+};
+const MEDIA_NAMES = {
+  playpause: 'Play/Pause button (Media Session)',
+  stop: 'Stop button (Media Session)',
+  nexttrack: 'Next track button (Media Session)',
+  previoustrack: 'Previous track button (Media Session)',
+  togglemicrophone: 'Microphone mute button (Media Session)',
+  hangup: 'Hang-up button (Media Session)',
+};
+function keyLabel(code, key) {
+  return KEY_NAMES[code] || KEY_NAMES[key] || (/^F\d+$/.test(code) ? `${code} key` : `Key "${key || code}"${code && code !== key ? ` (${code})` : ''}`);
+}
+
+// ------------------------------------------------------------ one place every source reports to
+let pairTimer = null;
+let downAt = 0;
+
+/** A button went down (true) or up (false). d = details to remember if this one gets paired. */
+function signal(d, down) {
+  if (ptt.pairing) return learn(d, down);
+  if (!ptt.map || d.id !== ptt.map.id) return false;
+  if (down === ptt.down && d.kind !== 'media') return true;
+  ptt.down = down;
+  if (d.kind === 'media') setTimeout(() => (ptt.down = false), 300); // a tap: flash the test light
+  if (!talk.armed || document.hidden) return true; // same rule as the space bar: only on a showing page
+  if (ptt.map.mode === 'toggle' || d.kind === 'media') {
+    if (down) setPressing(!talk.pressing);
+  } else setPressing(down);
+  return true;
+}
+
+function learn(d, down) {
+  ptt.heard = `${down ? 'Pressed' : 'Released'}: ${d.label}`;
+  const c = ptt.candidate;
+  if (down) {
+    downAt = performance.now();
+    if (c && c.id === d.id) c.presses += 1;
+    else ptt.candidate = { ...d, presses: 1, released: false, tap: d.kind === 'media' };
+  } else if (c && c.id === d.id) {
+    c.released = true;
+    c.tap = performance.now() - downAt < TAP_MS; // went up at once: it only sends taps
+  }
+  return true;
+}
+
+// ------------------------------------------------------------ keyboard (media keys, F-keys, others)
+const NOT_TEXT = /^(checkbox|radio|button|submit|reset|range|color|file|image)$/i;
+const typing = (t) =>
+  t && (t.isContentEditable || t.tagName === 'TEXTAREA' || t.tagName === 'SELECT' || (t.tagName === 'INPUT' && !NOT_TEXT.test(t.type)));
+const SPECIAL = /^(Media|Audio|Microphone|F\d+$|Launch|Browser)/; // never typed into a text box
+
+function onKey(e, down) {
+  if (e.key === 'Tab' || e.key === 'Escape' || /^(Shift|Control|Alt|Meta)/.test(e.key)) return;
+  const id = `key:${e.code || e.key}`;
+  if (!ptt.pairing) {
+    if (!ptt.map || ptt.map.id !== id) return;
+    if (ptt.map.code === 'Space') return; // talk.js already handles the space bar
+    if (!SPECIAL.test(e.code || e.key) && typing(e.target)) return;
+  }
+  e.preventDefault();
+  if (down && e.repeat) return;
+  signal({ kind: 'key', id, code: e.code, key: e.key, label: keyLabel(e.code, e.key) }, down);
+}
+if (typeof window !== 'undefined') {
+  window.addEventListener('keydown', (e) => onKey(e, true), true);
+  window.addEventListener('keyup', (e) => onKey(e, false), true);
+  // a held button must never stay keyed when the page goes away (talk.js unkeys Talk itself)
+  window.addEventListener('blur', () => (ptt.down = false));
+}
+
+// ------------------------------------------------------------ Media Session actions
+// play / pause / stop belong to Listen (phones' lock screen); it asks media-keys.js first, so the
+// PTT button can take them while Talk is on. The others are only ours, and only while needed.
+const OWN_ACTIONS = ['nexttrack', 'previoustrack', 'togglemicrophone', 'hangup'];
+const mediaId = (a) => (a === 'play' || a === 'pause' ? 'playpause' : a);
+function onMedia(action) {
+  const a = mediaId(action);
+  const d = { kind: 'media', id: `media:${a}`, action: a, label: MEDIA_NAMES[a] || `${a} (Media Session)` };
+  if (!ptt.pairing && !(ptt.map?.kind === 'media' && ptt.map.id === d.id && talk.armed)) return false;
+  return signal(d, true);
+}
+let ownInstalled = false;
+function mediaNeeded() {
+  const want = ptt.pairing || (ptt.map?.kind === 'media' && talk.armed);
+  setMediaHook(want ? onMedia : null);
+  const ms = ptt.mediaSupported && navigator.mediaSession;
+  if (!ms || want === ownInstalled) return;
+  for (const a of OWN_ACTIONS) {
+    try {
+      ms.setActionHandler(a, want ? () => onMedia(a) : null);
+    } catch {
+      /* this browser doesn't have that action */
+    }
+  }
+  // with nothing playing (computers: Listen uses Web Audio) the browser only sends play / pause to a
+  // page whose own handlers are set; set them while pairing and take them off again afterwards
+  for (const a of ['play', 'pause', 'stop']) {
+    try {
+      if (want && !ms.metadata) ms.setActionHandler(a, () => onMedia(a));
+      else if (!want && !ms.metadata) ms.setActionHandler(a, null);
+    } catch {
+      /* not supported */
+    }
+  }
+  ownInstalled = want;
+}
+
+// ------------------------------------------------------------ WebHID (computers, Chrome / Edge)
+let hidDev = null;
+const lastReport = new Map(); // reportId -> bytes
+
+function onReport(e) {
+  ptt.hid.reports += 1;
+  const bytes = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength).slice();
+  const prev = lastReport.get(e.reportId) || new Uint8Array(bytes.length);
+  lastReport.set(e.reportId, bytes);
+  const dev = e.device;
+  if (ptt.pairing) {
+    // the first bit that changed: pressed = its new value
+    for (let i = 0; i < bytes.length; i++) {
+      const x = bytes[i] ^ (prev[i] || 0);
+      if (!x) continue;
+      const mask = x & -x;
+      const on = bytes[i] & mask ? 1 : 0;
+      const c = ptt.candidate;
+      const id = `hid:${dev.vendorId}:${dev.productId}:${e.reportId}:${i}:${mask}`;
+      // a known bit going back to rest is the release
+      const down = c?.id === id ? on === c.on : true;
+      signal({ kind: 'hid', id, vendorId: dev.vendorId, productId: dev.productId, product: dev.productName, reportId: e.reportId, byte: i, mask, on: c?.id === id ? c.on : on, label: `${dev.productName || 'HID device'}: report ${e.reportId}, byte ${i}, bit ${Math.log2(mask)}` }, down);
+      return;
+    }
+    return;
+  }
+  const m = ptt.map;
+  if (m?.kind !== 'hid' || m.vendorId !== dev.vendorId || m.productId !== dev.productId || m.reportId !== e.reportId) return;
+  const down = ((bytes[m.byte] & m.mask) ? 1 : 0) === m.on;
+  signal({ kind: 'hid', id: m.id, label: m.label }, down);
+}
+async function openHid(dev) {
+  try {
+    if (!dev.opened) await dev.open();
+    if (hidDev && hidDev !== dev) hidDev.removeEventListener('inputreport', onReport);
+    hidDev = dev;
+    lastReport.clear();
+    dev.addEventListener('inputreport', onReport);
+    ptt.hid.device = { name: dev.productName || 'HID device', vendorId: dev.vendorId, productId: dev.productId };
+    ptt.hid.error = '';
+    ptt.hid.reports = 0;
+    return true;
+  } catch (e) {
+    ptt.hid.error = `Couldn't open ${dev.productName || 'the device'}: ${e.message}`;
+    return false;
+  }
+}
+/** Shows the browser's device picker (needs a click). */
+export async function connectHid() {
+  if (!ptt.hid.supported) return false;
+  try {
+    const [dev] = await navigator.hid.requestDevice({ filters: [] });
+    return dev ? openHid(dev) : false;
+  } catch (e) {
+    ptt.hid.error = e.message;
+    return false;
+  }
+}
+/** A device paired before: reopen it without asking (the browser remembers the permission). */
+async function reopenHid() {
+  if (!ptt.hid.supported || ptt.map?.kind !== 'hid') return;
+  const devs = await navigator.hid.getDevices().catch(() => []);
+  const d = devs.find((x) => x.vendorId === ptt.map.vendorId && x.productId === ptt.map.productId);
+  if (d) await openHid(d);
+}
+if (ptt.hid.supported) {
+  navigator.hid.addEventListener('connect', () => reopenHid());
+  navigator.hid.addEventListener('disconnect', (e) => {
+    if (e.device === hidDev) {
+      hidDev = null;
+      ptt.hid.device = null;
+      ptt.down = false;
+      if (talk.pressing && ptt.map?.kind === 'hid') setPressing(false); // unplugged mid-transmission: unkey
+    }
+  });
+  reopenHid();
+}
+
+// ------------------------------------------------------------ pairing
+export function startPairing() {
+  ptt.pairing = true;
+  ptt.candidate = null;
+  ptt.heard = '';
+  ptt.pairLeft = PAIR_SECONDS;
+  if (talk.pressing) setPressing(false);
+  clearInterval(pairTimer);
+  pairTimer = setInterval(() => {
+    ptt.pairLeft -= 1;
+    if (ptt.pairLeft <= 0) stopPairing();
+  }, 1000);
+  mediaNeeded();
+}
+export function stopPairing() {
+  clearInterval(pairTimer);
+  ptt.pairing = false;
+  mediaNeeded();
+}
+/** Keep what pairing heard. mode: 'hold' or 'toggle' (a tap-only button is always toggle). */
+export function confirmPairing(mode) {
+  const c = ptt.candidate;
+  if (!c) return false;
+  const { presses, ...keep } = c;
+  ptt.map = { ...keep, mode: !canHold(c) ? 'toggle' : mode === 'toggle' ? 'toggle' : 'hold' };
+  save();
+  stopPairing();
+  ptt.candidate = null;
+  return true;
+}
+export function setMode(mode) {
+  if (!ptt.map) return;
+  ptt.map.mode = mode === 'toggle' ? 'toggle' : 'hold';
+  save();
+}
+export function forgetButton() {
+  if (talk.pressing) setPressing(false);
+  ptt.map = null;
+  ptt.down = false;
+  save();
+  mediaNeeded();
+}
+/** Can this button do hold-to-talk? (it reports a real release) */
+export const canHold = (m) => Boolean(m) && m.kind !== 'media' && !m.tap && m.released !== false;
+
+watch(
+  () => talk.armed,
+  () => mediaNeeded()
+);
