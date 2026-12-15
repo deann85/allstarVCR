@@ -260,6 +260,24 @@ async function removePicture(s) {
       </div>
     </section>
 
+    <section v-if="hamvcr?.installed" class="panel border-violet-700/50 bg-violet-950/20 p-4 text-sm">
+      <h2 class="font-semibold text-violet-200">Digital voice nets on your streams</h2>
+      <p class="mt-1 max-w-3xl text-zinc-300">
+        Your streams can also carry what hamVCR hears: a Fusion room, DMR talkgroup or other digital net, for example a KCWide net
+        next to your AllStar nets. Edit a stream and pick <b>Digital voice (hamVCR)</b>:
+      </p>
+      <ul class="mt-1 max-w-3xl list-disc pl-5 text-zinc-400">
+        <li><b class="text-zinc-200">During digital voice schedules</b>: while a schedule from Scheduler → Digital voice runs, the net is mixed in with your AllStar audio. The rest of the time, AllStar only.</li>
+        <li><b class="text-zinc-200">Always</b>: whatever hamVCR is tuned to, all the time.</li>
+        <li><b class="text-zinc-200">Off</b> (new and existing streams): AllStar audio only.</li>
+      </ul>
+      <p class="mt-1 max-w-3xl text-zinc-400">
+        Nothing goes out on your radio: it's only added to the stream. (To transmit it on your radio as well, use "Play on the radio" on the
+        Dashboard; then streams already hear it through the node and it isn't added twice.) Your digital voice schedules also show on the
+        <router-link to="/calendar" class="text-amber-400 hover:underline">Calendar</router-link> and in the Weather picture's net guide.
+      </p>
+    </section>
+
     <div v-if="needFfmpeg" class="panel flex flex-wrap items-center gap-3 border-warn-700/60 bg-warn-950/30 p-4 text-sm">
       <div class="flex-1 text-warn-200">
         <div class="font-semibold">Video streams need ffmpeg</div>
