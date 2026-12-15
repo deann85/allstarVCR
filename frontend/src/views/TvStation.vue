@@ -475,21 +475,32 @@ const adCounts = computed(() => {
             ><select v-model="wxForm.region" class="input mt-1" :disabled="!wxForm.weather">
               <option value="auto">{{ scene.autoRegion ? `Around this station (${scene.autoRegion})` : 'Around this station (set its place on the Map page)' }}</option>
               <option v-for="r in scene.regions || []" :key="r.id" :value="r.id">{{ r.name }}</option>
+              <option value="all">All regions, taking turns (a national feed)</option>
             </select></label
           >
         </div>
+        <p v-if="wxForm.region === 'all'" class="max-w-3xl rounded-md border border-zinc-800 bg-zinc-900/50 p-3 text-xs text-zinc-400">
+          Every region takes its turn: {{ wxForm.wxArea === 'region' ? "the top half moves to the next region's cities every few seconds (below), the radar break covers the whole country, and " : '' }}each
+          time the regional weather map comes up it shows the next region. Turn on the national radar too for a full national feed. The first
+          time round, a map may show only the newest radar picture while the rest loads: the picture keeps within the radar service's limit
+          of requests a minute, and once seen the radar is kept for the next time round.
+        </p>
         <div class="divide-y divide-zinc-800 rounded-md border border-zinc-800" :class="wxForm.weather ? '' : 'opacity-50'">
           <div class="flex flex-wrap items-center gap-3 p-3">
             <label class="flex min-w-[14rem] flex-1 items-center gap-2 text-sm text-zinc-200"><input v-model="wxForm.radar" type="checkbox" :disabled="!wxForm.weather" /> Radar</label>
-            <span class="text-xs text-zinc-500">{{ wxForm.wxArea === 'region' ? 'Over the region' : 'Around your place' }}, taking turns with your pictures in the breaks</span>
+            <span class="text-xs text-zinc-500">{{ wxForm.wxArea !== 'region' ? 'Around your place' : wxForm.region === 'all' ? 'Over the whole country' : 'Over the region' }}, taking turns with your pictures in the breaks</span>
           </div>
           <div class="flex flex-wrap items-center gap-3 p-3">
             <label class="flex min-w-[14rem] flex-1 items-center gap-2 text-sm text-zinc-200"><input v-model="wxForm.regional" type="checkbox" :disabled="!wxForm.weather" /> Regional weather map</label>
-            <label class="flex items-center gap-2 text-xs text-zinc-400">every <input v-model.number="wxForm.regionalEvery" type="number" min="5" max="240" class="input w-20 py-1" :disabled="!wxForm.weather || !wxForm.regional" /> minutes</label>
+            <label class="flex items-center gap-2 text-xs text-zinc-400">every <input v-model.number="wxForm.regionalEvery" type="number" min="1" max="240" class="input w-20 py-1" :disabled="!wxForm.weather || !wxForm.regional" /> minutes</label>
           </div>
           <div class="flex flex-wrap items-center gap-3 p-3">
             <label class="flex min-w-[14rem] flex-1 items-center gap-2 text-sm text-zinc-200"><input v-model="wxForm.national" type="checkbox" :disabled="!wxForm.weather" /> National radar</label>
-            <label class="flex items-center gap-2 text-xs text-zinc-400">every <input v-model.number="wxForm.nationalEvery" type="number" min="5" max="240" class="input w-20 py-1" :disabled="!wxForm.weather || !wxForm.national" /> minutes</label>
+            <label class="flex items-center gap-2 text-xs text-zinc-400">every <input v-model.number="wxForm.nationalEvery" type="number" min="1" max="240" class="input w-20 py-1" :disabled="!wxForm.weather || !wxForm.national" /> minutes</label>
+          </div>
+          <div v-if="wxForm.region === 'all' && wxForm.wxArea === 'region'" class="flex flex-wrap items-center gap-3 p-3">
+            <span class="min-w-[14rem] flex-1 text-sm text-zinc-200">Top half: next region every</span>
+            <label class="flex items-center gap-2 text-xs text-zinc-400"><input v-model.number="wxForm.areaHold" type="number" min="5" max="120" class="input w-20 py-1" /> seconds</label>
           </div>
           <div class="flex flex-wrap items-center gap-3 p-3">
             <span class="min-w-[14rem] flex-1 text-sm text-zinc-200">Each map stays on for</span>
@@ -503,7 +514,8 @@ const adCounts = computed(() => {
           <a v-if="previewUrl" :href="`${previewUrl}&show=national`" target="_blank" class="btn btn-ghost btn-xs">Preview the national radar</a>
         </div>
         <p class="text-xs text-zinc-500">
-          A map that is due comes up after the schedule has shown for at least a minute. A weather station of your own:
+          A map that is due comes up after the schedule has shown for at least a minute, so every 1 minute means about as often as it can.
+          The schedule's own time between breaks is under Streaming → Weather picture (1 minute or more). A weather station of your own:
           <router-link to="/settings/weather" class="text-amber-400 hover:underline">Settings → Weather</router-link>.
         </p>
       </template>

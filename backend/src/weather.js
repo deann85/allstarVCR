@@ -56,6 +56,22 @@ class Weather {
     this.now = now;
     this.cache = new Map(); // key -> { at, value }
     this.loading = new Set(); // city lists being fetched in the background
+    // One queue for every city fetch, so a dozen maps loading at once (all regions taking turns)
+    // still ask the NWS a few cities at a time.
+    this.slots = 4;
+    this.waiting = [];
+  }
+
+  async _slot(fn) {
+    if (this.slots <= 0) await new Promise((r) => this.waiting.push(r));
+    else this.slots--;
+    try {
+      return await fn();
+    } finally {
+      const next = this.waiting.shift();
+      if (next) next();
+      else this.slots++;
+    }
   }
 
   async _cached(key, ttl, load) {
@@ -161,7 +177,7 @@ class Weather {
     const worker = async () => {
       while (next < list.length) {
         const i = next++;
-        out[i] = await this.city(list[i]).catch(() => null);
+        out[i] = await this._slot(() => this.city(list[i])).catch(() => null);
       }
     };
     await Promise.all(Array.from({ length: Math.min(parallel, list.length) }, worker));

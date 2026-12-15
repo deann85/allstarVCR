@@ -1,5 +1,6 @@
 <script setup>
-import { computed, ref, watch } from 'vue';
+import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { BUDGET, SPARE, take } from './radarBudget';
 
 /**
  * A full-screen map for the Scene (1280x720): Esri's dark gray base map, the RainViewer radar frames
@@ -80,12 +81,49 @@ const tiles = computed(() => {
 });
 // Esri's dark gray canvas (free for this kind of light use; credited on the picture)
 const baseUrl = (t) => `https://server.arcgisonline.com/ArcGIS/rest/services/Canvas/World_Dark_Gray_Base/MapServer/tile/${view.value.Z}/${t.ty}/${t.tx}`;
-const tileUrl = (tpl, t) => tpl.replace('{z}', view.value.Z).replace('{x}', t.tx).replace('{y}', t.ty);
-// Frames load one step ahead of the animation (not all at once: dozens of tiles each).
-// Once loaded a frame stays (the animation loops back to the first one).
-const loaded = ref(1);
-watch(() => props.frameIdx, (i) => (loaded.value = Math.max(loaded.value, i + 1)), { immediate: true });
-const shownFrames = computed(() => props.frames.slice(0, loaded.value + 1));
+// The radar comes as 512 px tiles one zoom out: each covers four base-map tiles at the same
+// sharpness, so a map needs a quarter of the requests (RainViewer counts requests, radarBudget.js).
+const radarTiles = computed(() => {
+  const { Z, vw, vh, x0, y0 } = view.value;
+  const zr = Math.max(0, Z - 1);
+  const size = Z >= 1 ? 512 : 256;
+  const max = 2 ** zr;
+  const out = [];
+  for (let ty = Math.floor(y0 / size); ty <= Math.floor((y0 + vh) / size); ty++)
+    for (let tx = Math.floor(x0 / size); tx <= Math.floor((x0 + vw) / size); tx++)
+      if (ty >= 0 && ty < max) out.push({ z: zr, size, tx: ((tx % max) + max) % max, ty, left: tx * size - x0, top: ty * size - y0 });
+  return out;
+});
+const tileUrl = (tpl, t) => (t.size === 512 ? tpl.replace('/256/', '/512/') : tpl).replace('{z}', t.z).replace('{x}', t.tx).replace('{y}', t.ty);
+// Radar frames are asked for within RainViewer's limit (radarBudget.js): the newest frame first,
+// then the ones before it, one at a time while this minute's budget allows. Frames [from .. last] are
+// shown; until the older ones are in, the animation waits on the oldest one there is, so a map over
+// a new area may show only the newest radar at first and animate on later visits (tiles are cached).
+const emit = defineEmits(['frame']);
+const from = ref(Infinity);
+const frameTiles = (f) => radarTiles.value.map((t) => tileUrl(f.url, t));
+function grant() {
+  const n = props.frames.length;
+  if (!n) return;
+  const next = Math.min(from.value, n) - 1;
+  // The newest frame may use all of the budget; the older ones (the animation) leave room for the
+  // newest frame of the maps that come next.
+  if (next >= 0 && take(frameTiles(props.frames[next]), next === n - 1 ? BUDGET : SPARE)) from.value = next;
+}
+// A new view (the cities came in) or a new list of frames: start again from the newest.
+watch(
+  () => `${view.value.Z}/${Math.round(view.value.x0)}/${Math.round(view.value.y0)}|${props.frames.map((f) => f.time).join(',')}`,
+  () => {
+    from.value = Infinity;
+    grant();
+  },
+  { immediate: true },
+);
+const timer = setInterval(grant, 500);
+onBeforeUnmount(() => clearInterval(timer));
+const shownIdx = computed(() => (from.value === Infinity ? -1 : Math.max(props.frameIdx, from.value)));
+watch(shownIdx, (i) => emit('frame', i), { immediate: true });
+const shownFrames = computed(() => (from.value === Infinity ? [] : props.frames.slice(from.value).map((f, j) => ({ f, i: from.value + j }))));
 
 // Text widths, measured with the label fonts (letter-spaced names are measured per letter).
 const ctx = typeof document !== 'undefined' ? document.createElement('canvas').getContext('2d') : null;
@@ -138,8 +176,8 @@ const labels = computed(() => {
   <div class="map">
     <div class="area" :style="{ width: view.vw + 'px', height: view.vh + 'px', transform: `scale(${view.scale})` }">
       <img v-for="t in tiles" :key="`b${view.Z}/${t.tx},${t.ty}`" :src="baseUrl(t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
-      <template v-for="(f, i) in shownFrames" :key="f.time">
-        <img v-for="t in tiles" v-show="i === frameIdx" :key="`r${f.time}/${view.Z}/${t.tx},${t.ty}`" class="rv" :src="tileUrl(f.url, t)" :style="{ left: t.left + 'px', top: t.top + 'px' }" alt="" />
+      <template v-for="{ f, i } in shownFrames" :key="f.time">
+        <img v-for="t in radarTiles" v-show="i === shownIdx" :key="`r${f.time}/${t.z}/${t.tx},${t.ty}`" class="rv" :src="tileUrl(f.url, t)" :style="{ left: t.left + 'px', top: t.top + 'px', width: t.size + 'px', height: t.size + 'px' }" alt="" />
       </template>
     </div>
     <div v-if="pin" class="pin" :style="{ left: W / 2 - 8 + 'px', top: H / 2 - 8 + 'px' }"></div>

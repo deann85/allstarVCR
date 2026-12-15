@@ -38,8 +38,11 @@ test('scene settings: area options default off and only take known values', () =
   const s = sanitizeSettings({ wxArea: 'region', region: 'florida', regional: true, national: true });
   assert.deepStrictEqual([s.wxArea, s.region, s.regional, s.national], ['region', 'florida', true, true]);
   assert.deepStrictEqual([d.regionalEvery, d.nationalEvery], [15, 30]);
-  const e = sanitizeSettings({ regionalEvery: 1, nationalEvery: 9999 });
-  assert.deepStrictEqual([e.regionalEvery, e.nationalEvery], [5, 240], 'every 5 minutes to 4 hours');
+  const e = sanitizeSettings({ regionalEvery: 0, nationalEvery: 9999 });
+  assert.deepStrictEqual([e.regionalEvery, e.nationalEvery], [1, 240], 'every 1 minute to 4 hours');
+  assert.equal(sanitizeSettings({ regionalEvery: 2 }).regionalEvery, 2, 'under five minutes is allowed');
+  assert.equal(sanitizeSettings({ region: 'all' }).region, 'all', 'all regions taking turns');
+  assert.deepStrictEqual([d.areaHold, sanitizeSettings({ areaHold: 1 }).areaHold, sanitizeSettings({ areaHold: 999 }).areaHold], [15, 5, 120]);
   const bad = sanitizeSettings({ wxArea: 'mars', region: '../x', regional: 'yes', national: 1 });
   assert.deepStrictEqual([bad.wxArea, bad.region, bad.regional, bad.national], ['local', 'auto', false, false]);
 });
@@ -98,4 +101,56 @@ test('scene: "Weather for: a region" shows the region, not the place, and the ma
   s2.saveSettings({ wxArea: 'region' });
   assert.match((await s2.data()).weatherError, /Pick a region/);
   fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('scene: "All regions" sends every region for the page to rotate, and the radar break covers the country', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'avcr-regions-'));
+  const store = { data: { settings: {}, schedules: [], nets: [] }, save() {} };
+  const weather = new Weather({ fetchImpl: fakeFetch([]) });
+  const scene = new Scene({ store, cfg: { dataDir: dir, timezone: 'America/Chicago', port: 1, localNode: '123456' }, nodes: () => [], location: () => ({ lat: 35.15, lon: -86.57 }), weather });
+  scene.saveSettings({ wxArea: 'region', region: 'all', regional: true, national: true, regionalEvery: 1, nationalEvery: 2, areaHold: 10 });
+  await scene.data();
+  while (weather.loading.size) await new Promise((r) => setTimeout(r, 5));
+  const d = await scene.data();
+  assert.equal(d.regions.length, REGIONS.length, 'every region');
+  assert.deepStrictEqual(d.regions.map((r) => r.id), REGIONS.map((r) => r.id), 'in order');
+  assert.ok(d.regions.every((r) => r.cities.length), 'each with its cities');
+  assert.deepStrictEqual(d.where, { ...NATIONAL.center, zoom: NATIONAL.zoom, area: true, name: NATIONAL.name });
+  assert.equal(d.regional.id, REGIONS[0].id, 'older pages still get one region');
+  assert.equal(d.weatherError, undefined);
+  assert.deepStrictEqual([d.settings.region, d.settings.areaHold, d.settings.regionalEvery, d.settings.nationalEvery], ['all', 10, 1, 2]);
+
+  // All regions on the regional map, the station's own place on top: the place still comes from the NWS.
+  scene.saveSettings({ wxArea: 'local', region: 'all', regional: true });
+  const l = await scene.data();
+  assert.equal(l.regions.length, REGIONS.length);
+  assert.ok(l.weather, 'the station place weather is still shown');
+  assert.equal(l.where.area, undefined);
+
+  // One region: no list.
+  scene.saveSettings({ wxArea: 'region', region: 'florida', regional: true });
+  assert.equal((await scene.data()).regions, undefined);
+  fs.rmSync(dir, { recursive: true, force: true });
+});
+
+test('weather: all the city lists share one queue, a few cities at a time', async () => {
+  let open = 0;
+  let most = 0;
+  const base = fakeFetch([]);
+  const slow = async (url) => {
+    open++;
+    most = Math.max(most, open);
+    await new Promise((r) => setTimeout(r, 2));
+    try {
+      return await base(url);
+    } finally {
+      open--;
+    }
+  };
+  const w = new Weather({ fetchImpl: slow });
+  for (const r of REGIONS) w.cities(r.id, r.cities);
+  while (w.loading.size) await new Promise((r) => setTimeout(r, 5));
+  // Each city asks for its report and its forecast (and the grid) together: 4 cities = at most ~12 requests.
+  assert.ok(most <= 12, `at most 4 cities at once across all regions (saw ${most} requests open)`);
+  for (const r of REGIONS) assert.equal(w.cities(r.id, r.cities).length, r.cities.length, r.id);
 });

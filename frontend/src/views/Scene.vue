@@ -76,11 +76,19 @@ const wx = computed(() => data.value?.weather || null);
 const radarOn = computed(() => Boolean(data.value?.settings?.radar && data.value?.radar?.frames?.length && data.value?.where));
 // The full-screen breaks take turns: the radar (when it's on and has a picture), then each of the
 // operator's pictures and videos in their order, then the radar again...
-const regional = computed(() => (data.value?.settings?.regional && data.value?.regional?.cities?.length ? data.value.regional : null));
+// "All regions" (a national feed): every region with its cities in, taking turns.
+const regionList = computed(() => (data.value?.regions || []).filter((r) => r.cities?.length));
+const regional = computed(() => (data.value?.settings?.regional && (regionList.value.length || data.value?.regional?.cities?.length) ? data.value.regional || regionList.value[0] : null));
+let mapRegIdx = 0;
+const mapRegionId = ref(''); // the region on the regional map now (all regions taking turns)
+const shownRegional = computed(() => regionList.value.find((r) => r.id === mapRegionId.value) || data.value?.regional || null);
 const national = computed(() => (data.value?.settings?.national && data.value?.national?.cities?.length && data.value?.radar?.frames?.length ? data.value.national : null));
 // The guide's top half shows the region's cities instead of one place ("Weather for: a region").
 const areaMode = computed(() => data.value?.settings?.wxArea === 'region');
-const areaCities = computed(() => (areaMode.value ? data.value?.regional?.cities || null : null));
+// With all regions taking turns, the top half moves to the next one every areaHold seconds.
+const areaIdx = ref(0);
+const areaRegion = computed(() => (!areaMode.value ? null : regionList.value.length ? regionList.value[areaIdx.value % regionList.value.length] : data.value?.regional || null));
+const areaCities = computed(() => areaRegion.value?.cities || null);
 const playlist = computed(() => [...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []), ...(data.value?.media || [])]);
 // The regional map and the national radar don't take turns: each comes up on its own interval (TV
 // Station -> Weather), in the first break after that many minutes, before the break's turn.
@@ -94,7 +102,9 @@ function dueMaps(mark = true) {
   ]) {
     if (on && Date.now() - lastShown[k] >= every * 60e3 - 5e3) {
       if (mark) lastShown[k] = Date.now();
-      out.push({ kind: k, id: k });
+      // The regional map with all regions: the next region each time it comes up.
+      const region = k === 'regional' && mark && regionList.value.length ? regionList.value[mapRegIdx++ % regionList.value.length] : null;
+      out.push({ kind: k, id: k, region });
     }
   }
   return out;
@@ -128,6 +138,7 @@ function playNext() {
   segAge = 0;
   if (!it) return endBreak();
   if (MAPS.includes(it.kind)) {
+    if (it.kind === 'regional') mapRegionId.value = it.region?.id || '';
     media.value = null;
     segment.value = it.kind;
     report({ kind: 'break' });
@@ -349,6 +360,7 @@ const bug = computed(() => {
 // One tick a second drives both the segments and the pages, reading the settings as they are now.
 let segAge = 0;
 let pageAge = 0;
+let areaAge = 0;
 function step() {
   const st = data.value?.settings || {};
   segAge++;
@@ -364,6 +376,10 @@ function step() {
         segAge = 0;
       }
     } else if (segment.value !== 'program' && segAge >= breakLength(st)) itemDone();
+  }
+  if (regionList.value.length > 1 && ++areaAge >= (st.areaHold || 15)) {
+    areaAge = 0;
+    areaIdx.value = (areaIdx.value + 1) % regionList.value.length;
   }
   autoThirds();
   rotateBanner();
@@ -382,8 +398,9 @@ watch(segment, (s) => s === 'guide' && restartPages());
 const frames = computed(() => (data.value?.radar?.frames || []).slice(-8));
 const tick0 = ref(0);
 const frameIdx = computed(() => Math.min(tick0.value, Math.max(0, frames.value.length - 1)));
+const shownFrame = ref(-1); // the frame SceneMap is showing (it may hold on a newer one, radarBudget.js)
 const radarTime = computed(() => {
-  const f = frames.value[frameIdx.value];
+  const f = frames.value[shownFrame.value];
   return f ? fmt({ hour: 'numeric', minute: '2-digit' }).format(f.time * 1000) : '';
 });
 // Walk through the frames, and rest on the newest one a little longer.
@@ -393,7 +410,7 @@ const radarView = computed(() => {
   const w = data.value?.where;
   return w ? { center: { lat: w.lat, lon: w.lon }, zoom: w.area ? w.zoom : 7, pin: !w.area } : null;
 });
-const radarPlace = computed(() => (data.value?.where?.area ? data.value?.regional?.name || '' : wx.value?.place || ''));
+const radarPlace = computed(() => (data.value?.where?.area ? data.value.where.name || data.value?.regional?.name || '' : wx.value?.place || ''));
 
 // ---------------------------------------------------------------- the scrolling nets
 const nets = computed(() => data.value?.nets || []);
@@ -582,7 +599,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           <template v-if="areaMode && areaCities">
             <div class="now area-now">
               <div class="place">Regional weather</div>
-              <div class="temp">{{ data.regional.name }}</div>
+              <div class="temp">{{ areaRegion.name }}</div>
               <div class="cond">{{ dateLine }}</div>
             </div>
             <div class="acities">
@@ -728,22 +745,22 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           <video v-else class="mfg" :src="mediaUrl(progItem)" autoplay muted playsinline :loop="progItem.loop" @loadedmetadata="seekProgram"></video>
         </div>
         <div v-else-if="segment === 'radar' && radarView" key="radar" class="full radar">
-          <SceneMap :center="radarView.center" :zoom="radarView.zoom" :pin="radarView.pin" :frames="frames" :frame-idx="frameIdx" />
+          <SceneMap :center="radarView.center" :zoom="radarView.zoom" :pin="radarView.pin" :frames="frames" :frame-idx="frameIdx" @frame="shownFrame = $event" />
           <div class="credit">Map © Esri · Radar RainViewer · NWS</div>
-          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />RADAR · {{ radarTime }}<small v-if="radarPlace">{{ radarPlace }}</small></div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />RADAR<template v-if="radarTime"> · {{ radarTime }}</template><small v-if="radarPlace">{{ radarPlace }}</small></div>
           <div class="rtemp" v-if="wx && !data?.where?.area">{{ wx.now?.tempF ?? '--' }}°F <small>{{ wx.now?.text }}</small></div>
           <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
         </div>
-        <div v-else-if="segment === 'regional' && data?.regional" key="regional" class="full radar">
-          <SceneMap fit :frames="frames" :frame-idx="frameIdx" :cities="data.regional.cities" />
+        <div v-else-if="segment === 'regional' && shownRegional" :key="'regional' + shownRegional.id" class="full radar">
+          <SceneMap fit :frames="frames" :frame-idx="frameIdx" @frame="shownFrame = $event" :cities="shownRegional.cities" />
           <div class="credit">Map © Esri · Radar RainViewer · Weather NWS</div>
-          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />REGIONAL WEATHER<small>{{ data.regional.name }}</small></div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />REGIONAL WEATHER<small>{{ shownRegional.name }}</small></div>
           <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
         </div>
         <div v-else-if="segment === 'national' && data?.national" key="national" class="full radar">
-          <SceneMap fit :frames="frames" :frame-idx="frameIdx" :cities="data.national.cities" detail="temp" />
+          <SceneMap fit :frames="frames" :frame-idx="frameIdx" @frame="shownFrame = $event" :cities="data.national.cities" detail="temp" />
           <div class="credit">Map © Esri · Radar RainViewer · Weather NWS</div>
-          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />NATIONAL RADAR · {{ radarTime }}</div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />NATIONAL RADAR<template v-if="radarTime"> · {{ radarTime }}</template></div>
           <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
         </div>
       </transition>
