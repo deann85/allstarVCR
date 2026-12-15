@@ -19,6 +19,7 @@
 import { reactive, watch } from 'vue';
 import { talk, setPressing } from './talk';
 import { setMediaHook } from './media-keys';
+import { useSpeakerphoneOf } from './audio-devices';
 
 const KEY = 'pttButton';
 const PAIR_SECONDS = 30;
@@ -276,6 +277,7 @@ export function confirmPairing(mode) {
   const { presses, ...keep } = c;
   ptt.map = { ...keep, mode: !canHold(c) ? 'toggle' : mode === 'toggle' ? 'toggle' : 'hold' };
   save();
+  useSpeakerphoneOf(ptt.map); // the speakerphone's own speaker and microphone go with its button
   stopPairing();
   ptt.candidate = null;
   return true;

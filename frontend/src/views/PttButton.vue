@@ -26,8 +26,8 @@ function stripRole(l) {
 }
 const usingBoth = (p) => devices.output === p.out.id && devices.input === p.inp.id;
 function useBoth(p) {
-  setOutput(p.out.id);
-  setInput(p.inp.id);
+  setOutput(p.out.id, { pair: false });
+  setInput(p.inp.id, { pair: false });
 }
 
 const c = computed(() => ptt.candidate);

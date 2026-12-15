@@ -9,6 +9,7 @@
  */
 import { reactive } from 'vue';
 import { micOpened, micClosed } from './audio-session';
+import { partnerOf, choiceAfterPairing } from './speakerphone-match';
 
 const OUT_KEY = 'audioOutput';
 const IN_KEY = 'audioInput';
@@ -44,7 +45,7 @@ export async function refreshDevices() {
     let n = 0;
     return list
       .filter((d) => d.kind === kind && d.deviceId && d.deviceId !== 'default' && d.deviceId !== 'communications')
-      .map((d) => ({ id: d.deviceId, label: d.label || `${word} ${++n}` }));
+      .map((d) => ({ id: d.deviceId, label: d.label || `${word} ${++n}`, group: d.groupId || '' }));
   };
   devices.outputs = pick('audiooutput', 'Speaker');
   devices.inputs = pick('audioinput', 'Microphone');
@@ -66,14 +67,31 @@ export async function allowNames() {
   await refreshDevices();
 }
 
-export function setOutput(id) {
+function storeOutput(id) {
   devices.output = id || '';
   localStorage.setItem(OUT_KEY, devices.output);
   for (const fn of outputListeners) fn(outputId());
 }
-export function setInput(id) {
+function storeInput(id) {
   devices.input = id || '';
   localStorage.setItem(IN_KEY, devices.input);
+}
+/**
+ * Picking a speakerphone's (or headset's) speaker also picks its microphone, and the other way round
+ * (lib/speakerphone-match.js), so it is heard on and talks through the same gadget. pair: false sets
+ * only the one asked for. Returns the partner that was picked too, or null.
+ */
+export function setOutput(id, { pair = true } = {}) {
+  storeOutput(id);
+  const p = pair ? partnerOf(id, devices.outputs, devices.inputs) : null;
+  if (p && devices.input !== p.id) storeInput(p.id);
+  return p;
+}
+export function setInput(id, { pair = true } = {}) {
+  storeInput(id);
+  const p = pair ? partnerOf(id, devices.inputs, devices.outputs) : null;
+  if (p && devices.output !== p.id) storeOutput(p.id);
+  return p;
 }
 
 /** The speaker to use now: the chosen one if it is plugged in, else '' (default). */
@@ -104,4 +122,12 @@ if (devices.canList) {
     await refreshDevices();
     for (const fn of outputListeners) fn(outputId()); // a chosen speaker plugged back in
   });
+}
+
+/** A speakerphone's button was just paired: use its speaker and microphone too (when they can be told). */
+export function useSpeakerphoneOf(button) {
+  const c = choiceAfterPairing(button, devices);
+  if (c.output && c.output !== devices.output) storeOutput(c.output);
+  if (c.input && c.input !== devices.input) storeInput(c.input);
+  return c;
 }
