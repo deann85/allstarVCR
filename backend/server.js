@@ -285,7 +285,19 @@ const nodeManager = new NodeManager({
   },
 });
 // "Play on the radio" (dv-radio.js): hamVCR's audio on this node's radio, off unless turned on.
-const dvRadio = new DvRadio({ store, nodes, control, nodeManager, hamvcr: hamvcrClient, onChange: () => broadcast('changed', 'nodes') });
+const dvRadio = new DvRadio({
+  store, nodes, control, nodeManager, hamvcr: hamvcrClient, onChange: () => broadcast('changed', 'nodes'),
+  // Digital voice stays off the main node's radio while it records or carries a scheduled net.
+  busy: () => {
+    const m = String(control.main);
+    if (recorder.list.some((r) => r.status === 'recording' && String(r.node) === m)) return 'allstarVCR is recording on this node';
+    if (Object.keys(scheduler.linksOf(m)).length) return 'a schedule has a net linked on this node';
+    return '';
+  },
+});
+recorder.on('changed', () => dvRadio.poke());
+recorder.on('ended', () => dvRadio.poke());
+scheduler.on('changed', () => dvRadio.poke());
 nodeManager.ignoreLink = () => dvRadio.linkNode();
 // Backup and restore (backup.js; the root helper makes and restores the files).
 const backups = new Backups({ cfg, store, nodeManager, recorder });

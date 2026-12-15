@@ -45,6 +45,7 @@ const radioState = computed(() => {
   if (r.error) return r.error;
   if (r.busy) return 'Setting up the radio node…';
   if (r.waitingForRestart) return 'Waiting to restart Asterisk (when nothing is going on, or Settings → System → Restart Asterisk).';
+  if (r.paused) return `Paused: ${r.paused}. It plays again when that ends.`;
   return r.linked ? `On: node ${r.node} plays on the radio (heard here only, not on linked nodes).` : `Linking node ${r.node}…`;
 });
 onMounted(() => {
@@ -124,6 +125,7 @@ const who = (x) => (x.name ? `${x.call} (${x.name})` : x.call);
         <div v-else-if="confirmRadio" class="mt-2 rounded-lg border border-amber-700/60 bg-amber-950/30 p-2 text-amber-100">
           <p>Your radio will <b>transmit</b> everything hamVCR hears on the digital room, as this station (you are its control operator).
             It is heard on this node's radio only, not on the nodes it is linked to. A transmission longer than 3 minutes is cut off.
+            It pauses while allstarVCR records or a schedule has a net linked on this node.
             Asterisk restarts once to add a private node for it.</p>
           <div class="mt-2 flex gap-2">
             <button class="btn btn-primary btn-xs" :disabled="radioBusy" @click="setRadio(true)">Turn on</button>
