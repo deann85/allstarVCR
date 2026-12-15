@@ -1,4 +1,5 @@
 import { micOpened, micClosed } from './audio-session';
+import { inputConstraint } from './audio-devices';
 import { reactive, watch } from 'vue';
 import { live } from './live';
 import { listen, duck, startListening, stopListening } from './listen';
@@ -147,7 +148,11 @@ export async function armTalk(localNode = '') {
   ctx.resume().catch(() => {});
   micOpened();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 } });
+    const want = { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 };
+    // The microphone picked for Talk; if it can't be opened, the computer's default.
+    stream = await navigator.mediaDevices.getUserMedia({ audio: inputConstraint(want) }).catch((e) =>
+      e.name === 'NotAllowedError' ? Promise.reject(e) : navigator.mediaDevices.getUserMedia({ audio: want })
+    );
   } catch (e) {
     micClosed();
     stopListeningForTalk();

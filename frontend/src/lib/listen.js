@@ -2,6 +2,7 @@ import { reactive } from 'vue';
 import { live } from './live';
 import { api } from './api';
 import { attempt, toast } from './toast';
+import { routeTo, onOutputChange } from './audio-devices';
 
 /**
  * Live node audio in the browser. The server streams 16-bit 8 kHz mono PCM over /ws/listen
@@ -81,6 +82,7 @@ function audioEl() {
   if (el) return el;
   el = new Audio();
   el.preload = 'none';
+  routeTo(el); // the speaker picked for Listen (Chrome, Edge)
   el.setAttribute('playsinline', '');
   el.addEventListener('playing', () => listen.on && (el.muted ? maybeUnmute() : ((listen.state = 'live'), (listen.error = null))));
   el.addEventListener('progress', maybeUnmute);
@@ -281,6 +283,7 @@ export async function startListening(localNode = '') {
     ctx = new AC();
   }
   await ctx.resume().catch(() => {});
+  await routeTo(ctx); // the speaker picked for Listen (Chrome, Edge)
   wr = rd = underruns = 0;
   priming = true;
   // Buffer size: ~100 ms per callback whatever the context rate (power of two, 256..16384).
@@ -365,6 +368,12 @@ export async function tuneIn(node) {
     listen.busy = false;
   }
 }
+
+// A different speaker picked while listening: move the sound there now.
+onOutputChange((id) => {
+  routeTo(ctx, id);
+  routeTo(el, id);
+});
 
 export function stopListening() {
   releaseTarget();

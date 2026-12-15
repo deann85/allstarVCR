@@ -8,6 +8,7 @@ import OverlapGuard from './components/OverlapGuard.vue';
 import UpdatesStatus from './components/UpdatesStatus.vue';
 import HeaderListen from './components/HeaderListen.vue';
 import HeaderTalk from './components/HeaderTalk.vue';
+import AudioDevices from './components/AudioDevices.vue';
 import TalkPad from './components/TalkPad.vue';
 import { talk } from './lib/talk';
 import { branding } from './lib/branding';
@@ -62,6 +63,7 @@ const supportUntil = computed(() => (support.v?.expires ? new Date(support.v.exp
         <div class="ml-auto flex flex-wrap items-center justify-end gap-x-3 gap-y-1">
           <HeaderListen />
           <HeaderTalk v-if="live.config?.talk" />
+          <AudioDevices />
           <UpdatesStatus variant="chip" />
           <span v-if="live.config?.amiMock" class="badge bg-violet-500/20 text-violet-300" title="AMI_MOCK=true: commands are simulated">Simulated AMI</span>
           <button class="btn btn-ghost btn-xs font-mono" title="Toggle 12/24-hour time" @click="prefs.h24 = !prefs.h24">

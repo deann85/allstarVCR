@@ -7,6 +7,7 @@ import { fmtStamp, prefs } from '../lib/ct';
 import { toWav, uploadAnnouncement } from '../lib/wav';
 import { micOpened, micClosed, isPhone } from '../lib/audio-session';
 import { talk, disarmTalk } from '../lib/talk';
+import { inputConstraint } from '../lib/audio-devices';
 
 /**
  * Announcement library: record from the microphone, import a file, or type text for the node to
@@ -191,7 +192,10 @@ function closeMic() {
 async function startMic() {
   micOpened();
   try {
-    stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: false, noiseSuppression: true, autoGainControl: true } });
+    const want = { echoCancellation: false, noiseSuppression: true, autoGainControl: true };
+    stream = await navigator.mediaDevices.getUserMedia({ audio: inputConstraint(want) }).catch((e) =>
+      e.name === 'NotAllowedError' ? Promise.reject(e) : navigator.mediaDevices.getUserMedia({ audio: want })
+    );
   } catch (e) {
     micClosed();
     toast(`The microphone could not be opened: ${e.message}`, 'error', 7000);
