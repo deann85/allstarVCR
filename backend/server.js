@@ -56,7 +56,7 @@ const { Announcements, SCRIPTS } = require('./src/announcements');
 const announceSchedule = require('./src/announce-schedule');
 const appSettings = require('./src/app-settings');
 const { systemStatus } = require('./src/system');
-const { upcoming, netSessions, dayBounds, scheduleOverlaps } = require('./src/occurrences');
+const { upcoming, allSchedules, netSessions, dayBounds, scheduleOverlaps } = require('./src/occurrences');
 const netMisses = require('./src/net-misses');
 const widget = require('./src/widget');
 const { Waveforms } = require('./src/waveform');
@@ -1155,7 +1155,10 @@ const tvView = async () => ({
   pc: !ARM,
   limits: mediaLimits(),
   hw: streamer.hw,
-  schedules: store.data.schedules.filter((x) => x.enabled !== false).map((x) => ({ id: x.id, label: x.label || x.netName || `Node ${x.node} at ${x.connect}` })),
+  schedules: [
+    ...store.data.schedules.filter((x) => x.enabled !== false).map((x) => ({ id: x.id, label: x.label || x.netName || `Node ${x.node} at ${x.connect}` })),
+    ...(store.data.dvSchedules || []).filter((x) => x.enabled !== false).map((x) => ({ id: x.id, label: `${x.label} (digital voice)` })),
+  ],
   onAir: { program: tvStation.programNow(new Date(), [], scene.settings.fullFor), screen: scene.display ? `${scene.screenSize.width}x${scene.screenSize.height}` : null, encoders: [...streamer.run.values()].map((r) => r.encoder).filter(Boolean) },
 });
 api.get('/tv', wrap(tvView));
@@ -1715,7 +1718,7 @@ api.get('/calendar', wrap((req) => {
     };
   }
   const days = Math.min(Math.max(parseInt(req.query.days, 10) || 7, 1), 31);
-  return { now: new Date().toISOString(), days, occurrences: upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, days }) };
+  return { now: new Date().toISOString(), days, occurrences: upcoming(allSchedules(store.data), store.data.nets, { tz: cfg.timezone, days }) };
 }));
 const widgetCtx = () => ({ store, cfg, nodedb, control, branding });
 api.get('/widget', wrap(() => ({

@@ -17,7 +17,7 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 const { spawn, execFile } = require('child_process');
-const { upcoming } = require('./occurrences');
+const { upcoming, allSchedules } = require('./occurrences');
 const { Weather } = require('./weather');
 
 const SIZE = { width: 1280, height: 720 };
@@ -169,7 +169,7 @@ class Scene {
     const s = this.settings;
     const tz = this.cfg.timezone;
     const st = this.station() || {};
-    const occ = upcoming(this.store.data.schedules, this.store.data.nets, { tz, days: s.netDays, now }).filter((o) => o.public !== false && o.state !== 'past');
+    const occ = upcoming(allSchedules(this.store.data), this.store.data.nets, { tz, days: s.netDays, now }).filter((o) => o.public !== false && o.state !== 'past');
 
     // On the air: the session that's running now, and who is talking on the nodes.
     const live = occ.filter((o) => o.state === 'live');
@@ -186,7 +186,7 @@ class Scene {
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
       settings: { radar: s.radar, weather: s.weather, layout: s.layout, wxArea: s.wxArea, regional: s.regional, national: s.national, regionalEvery: s.regionalEvery, nationalEvery: s.nationalEvery, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
-      onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
+      onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || live[0].dv?.target || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
       media: this.media ? this.media.playlist() : [],
       // TV station: ads, the program on now, lower thirds, ticker, bug, slate (see tv.js). Nets that
@@ -194,10 +194,12 @@ class Scene {
       tv: this.tv ? this.tv.view(now, occ.filter((o) => o.state === 'live').map((o) => ({ at: o.startAt, scheduleId: o.scheduleId })), s.fullFor ?? DEFAULTS.fullFor) : null,
       nets: occ.slice(0, 80).map((o) => ({
         id: o.id,
-        node: o.node,
+        // a digital voice net (hamVCR) has no node: its mode is the channel ("Fusion"), the room or talkgroup its name
+        node: o.dv ? o.dv.short : o.node,
+        ...(o.dv ? { kind: 'dv', channel: `dv:${o.dv.target}` } : {}),
         label: o.net?.name || o.label,
         category: o.net?.category || '',
-        hub: o.net?.hub || '',
+        hub: o.net?.hub || o.dv?.target || '',
         netControl: o.net?.netControl || '',
         startAt: o.startAt,
         endAt: o.endAt,

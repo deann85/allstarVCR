@@ -30,7 +30,7 @@ onMounted(() => {
   }, 60e3);
 });
 onUnmounted(() => clearInterval(timer));
-watch(() => [live.rev.schedules, live.rev.nets], load);
+watch(() => [live.rev.schedules, live.rev.nets, live.rev.dvSchedules], load);
 
 const dates = computed(() => Array.from({ length: DAYS }, (_, i) => addDays(now.value.date, i)));
 
@@ -78,14 +78,18 @@ const counts = computed(() => ({
 }));
 
 function blockCls(o) {
+  if (o.kind === 'dv') return 'border-violet-400/80 bg-violet-900/70';
   if (o.recordOnly) return 'border-red-500/80 bg-red-950/60 border-dashed';
   return o.mode === 'monitor' ? 'border-sky-400/80 bg-sky-900/70' : 'border-emerald-400/80 bg-emerald-900/70';
 }
 const range = (o) => `${fmtTime(o.start, prefs.h24)}${o.end ? `–${fmtTime(o.end, prefs.h24)}` : ' →'}`;
 const title = (o) => o.net?.name || o.label;
+/** Where it is: "node 2560", or for a digital voice (hamVCR) net its room or talkgroup. */
+const where = (o) => (o.kind === 'dv' ? o.dv.target : `node ${o.node}`);
+const how = (o) => (o.kind === 'dv' ? 'digital voice (hamVCR)' : o.recordOnly ? 'record only' : o.mode);
 
 async function patch(o, body, msg) {
-  const r = await attempt(() => api.put(`/schedules/${o.scheduleId}`, body), msg);
+  const r = await attempt(() => api.put(`/${o.kind === 'dv' ? 'dvSchedules' : 'schedules'}/${o.scheduleId}`, body), msg);
   if (r) {
     await load();
     selected.value = occ.value.find((x) => x.id === o.id) || null;
@@ -99,13 +103,14 @@ async function patch(o, body, msg) {
       <div>
         <h1 class="text-lg font-semibold text-zinc-100">Calendar</h1>
         <p class="text-sm text-zinc-500">
-          Your scheduled connections for the next 7 days ({{ tz.name }}) · {{ counts.total }} sessions, {{ counts.pub }} on your public widget
+          Your AllStar and digital voice schedules for the next 7 days ({{ tz.name }}) · {{ counts.total }} sessions, {{ counts.pub }} on your public widget
         </p>
       </div>
       <div class="flex flex-wrap items-center gap-3 text-xs text-zinc-400">
         <span class="flex items-center gap-1.5"><i class="h-3 w-3 rounded-sm border border-emerald-400 bg-emerald-900"></i>Transceive</span>
         <span class="flex items-center gap-1.5"><i class="h-3 w-3 rounded-sm border border-sky-400 bg-sky-900"></i>Monitor</span>
         <span class="flex items-center gap-1.5"><i class="h-3 w-3 rounded-sm border border-dashed border-red-500 bg-red-950"></i>Record only</span>
+        <span class="flex items-center gap-1.5"><i class="h-3 w-3 rounded-sm border border-violet-400 bg-violet-900"></i>Digital voice</span>
         <span class="flex items-center gap-1.5"><b class="text-red-400">●</b> Recorded</span>
         <span class="flex items-center gap-1.5"><b class="text-amber-400">◉</b> On public widget</span>
       </div>
@@ -155,7 +160,7 @@ async function patch(o, body, msg) {
                 left: `calc(${(s.lane / s.lanes) * 100}% + 2px)`,
                 width: `calc(${100 / s.lanes}% - 4px)`,
               }"
-              :title="`${title(s.o)} · ${range(s.o)} · node ${s.o.node}`"
+              :title="`${title(s.o)} · ${range(s.o)} · ${where(s.o)}`"
               @click="selected = s.o"
             >
               <div class="flex items-center gap-1">
@@ -164,7 +169,7 @@ async function patch(o, body, msg) {
                 <b v-if="s.o.public && !s.o.recordOnly" class="text-amber-400" title="On public widget">◉</b>
                 <span class="truncate font-semibold text-white">{{ s.spill ? '… ' : '' }}{{ title(s.o) }}</span>
               </div>
-              <div class="truncate font-mono text-[10px] text-white/70">{{ range(s.o) }} · {{ s.o.node }}</div>
+              <div class="truncate font-mono text-[10px] text-white/70">{{ range(s.o) }} · {{ s.o.kind === 'dv' ? s.o.dv.short : s.o.node }}</div>
             </button>
             <div
               v-if="d === now.date && nowMin >= hourRange[0] * 60"
@@ -196,11 +201,11 @@ async function patch(o, body, msg) {
               :class="o.state === 'past' && 'opacity-50'"
               @click="selected = o"
             >
-              <span class="h-8 w-1 shrink-0 rounded" :class="o.recordOnly ? 'bg-red-500' : o.mode === 'monitor' ? 'bg-sky-400' : 'bg-emerald-400'"></span>
+              <span class="h-8 w-1 shrink-0 rounded" :class="o.kind === 'dv' ? 'bg-violet-400' : o.recordOnly ? 'bg-red-500' : o.mode === 'monitor' ? 'bg-sky-400' : 'bg-emerald-400'"></span>
               <span class="w-36 shrink-0 font-mono text-xs text-zinc-300">{{ range(o) }}<sup v-if="o.endDate && o.endDate !== o.date" class="text-amber-400"> +1</sup></span>
               <span class="min-w-0 flex-1">
                 <span class="block truncate font-medium text-zinc-100">{{ title(o) }}</span>
-                <span class="block font-mono text-xs text-zinc-500">node {{ o.node }} · {{ o.recordOnly ? 'record only' : o.mode }}</span>
+                <span class="block font-mono text-xs text-zinc-500">{{ where(o) }} · {{ how(o) }}</span>
               </span>
               <span v-if="o.state === 'live'" class="badge animate-pulse bg-red-600 text-white">live</span>
               <span v-if="o.record" class="badge bg-red-600/20 text-red-300">● rec</span>
@@ -220,7 +225,10 @@ async function patch(o, body, msg) {
           <div class="font-mono text-zinc-200">
             {{ fmtDate(selected.date, { weekday: 'long', month: 'short', day: 'numeric' }) }} · {{ range(selected) }} <span class="text-amber-400">{{ tz.abbr }}</span>
           </div>
-          <div class="mt-1 text-zinc-400">
+          <div v-if="selected.kind === 'dv'" class="mt-1 text-zinc-400">
+            Digital voice: hamVCR tunes to <span class="font-mono text-violet-300">{{ selected.dv.target }}</span> and records it.
+          </div>
+          <div v-else class="mt-1 text-zinc-400">
             Node <span class="font-mono text-amber-300">{{ selected.node }}</span> ·
             {{ selected.recordOnly ? 'record only (another schedule connects)' : selected.mode === 'monitor' ? 'monitor' : 'transceive' }}
             <span v-if="!selected.end"> · stays connected (no disconnect time)</span>
@@ -235,7 +243,7 @@ async function patch(o, body, msg) {
         <label class="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3" :class="selected.recordOnly && 'opacity-50'">
           <span>
             <span class="font-semibold text-amber-300">◉ Show on public widget</span>
-            <span class="block text-xs text-zinc-500">{{ selected.recordOnly ? 'Record-only sessions are never shown publicly.' : 'Applies to every airing of this schedule.' }}</span>
+            <span class="block text-xs text-zinc-500">{{ selected.recordOnly ? 'Record-only sessions are never shown publicly.' : 'Applies to every airing of this schedule, here and in the TV station guide.' }}</span>
           </span>
           <button
             type="button"
@@ -250,7 +258,7 @@ async function patch(o, body, msg) {
           </button>
         </label>
 
-        <label class="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3" :class="selected.recordOnly && 'opacity-50'">
+        <label v-if="selected.kind !== 'dv'" class="flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-950/60 p-3" :class="selected.recordOnly && 'opacity-50'">
           <span>
             <span class="font-semibold text-red-300">● Record</span>
             <span class="block text-xs text-zinc-500">Listen-only recording while connected.</span>

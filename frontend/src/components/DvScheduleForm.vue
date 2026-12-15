@@ -13,6 +13,7 @@ const props = defineProps({ initial: { type: Object, required: true } });
 const emit = defineEmits(['save', 'cancel']);
 
 const f = reactive(JSON.parse(JSON.stringify(props.initial)));
+if (f.public === undefined) f.public = true;
 if (!f.date) f.date = ctParts().date;
 
 const MODES = [
@@ -174,6 +175,13 @@ function submit() {
     <p class="text-xs text-zinc-500">
       hamVCR has one receiver: while this runs it records only this network. Two schedules at the same time: the one that starts last wins.
     </p>
+
+    <label class="flex items-center gap-3">
+      <button type="button" class="switch" :class="f.public && 'switch-on'" role="switch" :aria-checked="f.public" @click="f.public = !f.public">
+        <span class="switch-knob"></span>
+      </button>
+      <span class="text-sm">Show it on the public widget and the TV station's guide <span class="text-zinc-500">(it is always on the Calendar)</span></span>
+    </label>
 
     <label class="flex items-center gap-3">
       <button type="button" class="switch" :class="f.enabled && 'switch-on'" role="switch" :aria-checked="f.enabled" @click="f.enabled = !f.enabled">

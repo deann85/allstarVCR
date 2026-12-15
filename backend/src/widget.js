@@ -6,7 +6,7 @@
  * public, with name, time and node. Nothing about recordings, other links or the station's setup.
  * Rendered as a standalone HTML page (for an <iframe>) or an SVG image (for an <img>).
  */
-const { upcoming } = require('./occurrences');
+const { upcoming, allSchedules } = require('./occurrences');
 const { zoneLabels } = require('./time');
 
 const esc = (s) =>
@@ -34,12 +34,13 @@ const DEFAULTS = { enabled: false, callsign: '', title: '', days: 7, theme: 'dar
 function widgetData({ store, cfg, nodedb, control, branding = null, now = new Date() }) {
   const w = { ...DEFAULTS, ...(store.data.settings.widget || {}) };
   const linked = new Set((control.status?.connections || []).map((c) => c.node));
-  const sessions = upcoming(store.data.schedules, store.data.nets, { tz: cfg.timezone, days: w.days, now })
+  const sessions = upcoming(allSchedules(store.data), store.data.nets, { tz: cfg.timezone, days: w.days, now })
     .filter((o) => o.public && !o.recordOnly && o.state !== 'past')
     .map((o) => ({
       name: o.net?.name || o.label,
       node: o.node,
-      hub: o.net?.hub || '',
+      hub: o.net?.hub || o.dv?.target || '',
+      ...(o.dv ? { dv: o.dv } : {}),
       netControl: o.net?.netControl || '',
       website: o.net?.website || '',
       date: o.date,
@@ -48,7 +49,7 @@ function widgetData({ store, cfg, nodedb, control, branding = null, now = new Da
       startAt: o.startAt,
       endAt: o.endAt,
       mode: o.mode,
-      live: o.state === 'live' && linked.has(o.node),
+      live: o.state === 'live' && (o.kind === 'dv' || linked.has(o.node)),
     }));
   const tf = new Intl.DateTimeFormat('en-CA', { timeZone: cfg.timezone, year: 'numeric', month: '2-digit', day: '2-digit' });
   const today = tf.format(now);
@@ -104,7 +105,7 @@ function renderHtml(d, { theme } = {}) {
         (s) => `<li class="row${s.live ? ' live' : ''}">
       <div class="when"><span class="ct">${esc(timeRange(s.start, s.end))} ${esc(d.zone.abbr)}</span><span class="local" data-start="${esc(s.startAt)}" data-end="${esc(s.endAt || '')}"></span></div>
       <div class="what"><span class="name">${s.website ? `<a href="${esc(s.website)}" target="_blank" rel="noopener">${esc(s.name)}</a>` : esc(s.name)}</span>
-        <span class="meta">AllStar node <b>${esc(s.node)}</b>${s.hub ? ` · ${esc(s.hub)}` : ''}${s.netControl ? ` · NCS ${esc(s.netControl)}` : ''}</span></div>
+        <span class="meta">${s.dv ? `Digital voice · <b>${esc(s.hub)}</b>` : `AllStar node <b>${esc(s.node)}</b>${s.hub ? ` · ${esc(s.hub)}` : ''}`}${s.netControl ? ` · NCS ${esc(s.netControl)}` : ''}</span></div>
       ${s.live ? '<span class="badge">ON AIR</span>' : ''}
     </li>`
       )
@@ -193,7 +194,7 @@ function renderSvg(d, { theme } = {}) {
         `<rect x="12" y="${y}" width="${W - 24}" height="34" rx="7" fill="${c.panel}" stroke="${s.live ? c.live : c.border}"/>`,
         `<text x="22" y="${y + 22}" font-family="ui-monospace,Menlo,Consolas,monospace" font-size="12.5" font-weight="600" fill="${c.text}">${esc(timeRange(s.start, s.end))}</text>`,
         `<text x="170" y="${y + 15}" font-size="13" font-weight="600" fill="${c.text}">${esc(name)}</text>`,
-        `<text x="170" y="${y + 28}" font-size="11" fill="${c.muted}">AllStar node ${esc(s.node)}${s.hub ? ` · ${esc(s.hub.slice(0, 30))}` : ''}</text>`
+        `<text x="170" y="${y + 28}" font-size="11" fill="${c.muted}">${s.dv ? `Digital voice · ${esc(s.hub.slice(0, 30))}` : `AllStar node ${esc(s.node)}${s.hub ? ` · ${esc(s.hub.slice(0, 30))}` : ''}`}</text>`
       );
       if (s.live) body.push(`<rect x="${W - 76}" y="${y + 9}" width="52" height="16" rx="3" fill="${c.live}"/><text x="${W - 50}" y="${y + 21}" text-anchor="middle" font-size="9.5" font-weight="700" fill="#fff">ON AIR</text>`);
       y += 40;

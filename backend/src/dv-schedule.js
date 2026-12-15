@@ -10,9 +10,9 @@
  *     connect: 'HH:MM' (start), disconnect: 'HH:MM' (end, required), oneTime, date, days: [0..6],
  *     skipDates, enabled }
  *
- * Kept apart from AllStar schedules: there is no node to link, and the public widget, calendar,
- * overlap check and Net Guide deal with AllStar connections. The timing (planFor, cronExpr) is the
- * same as theirs.
+ * Kept apart from AllStar schedules for running (there is no node to link) and for the overlap
+ * check and Net Guide; but the Calendar, the public widget and the TV station's guide show both
+ * (occurrences.allSchedules), unless `public` is false. The timing (planFor, cronExpr) is the same.
  */
 const v = require('./validate');
 const { toMin } = require('./schedule-utils');
@@ -34,6 +34,7 @@ function sanitize(b) {
     days: oneTime ? [] : v.days(b.days),
     skipDates: oneTime ? [] : [...new Set((Array.isArray(b.skipDates) ? b.skipDates : []).filter((d) => typeof d === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(d)))].sort().slice(-100),
     enabled: b.enabled !== false,
+    public: b.public !== false, // on the public widget and the TV station's guide
   };
   if (out.connect === out.disconnect) throw new v.HttpError(400, 'The end time must differ from the start time');
   if (mode === 'DMR') out.tg = v.int(b.tg, 1, 99999999, 'Talkgroup');

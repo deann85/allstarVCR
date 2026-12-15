@@ -1,10 +1,33 @@
 'use strict';
 /**
  * Expands schedules into concrete sessions ("occurrences") over the next N days, in Central Time.
- * Used by the Calendar page and the public widget.
+ * Used by the Calendar page, the public widget and the TV station's net guide.
  */
 const { ctParts, zonedToUtc } = require('./time');
 const { toMin, addDays } = require('./schedule-utils');
+const { describe: dvDescribe } = require('./dv-schedule');
+
+const DV_SHORT = { DMR: 'DMR', YSF: 'Fusion', P25: 'P25', NXDN: 'NXDN', DSTAR: 'D-STAR', M17: 'M17' };
+
+/**
+ * AllStar schedules and digital voice (hamVCR) schedules together, so one calendar / TV guide shows
+ * both (e.g. an AllStar net and a Fusion room net the same evening). A digital voice schedule has no
+ * node: its sessions carry kind 'dv' and dv { mode, short, target } instead.
+ */
+function allSchedules(data) {
+  const dv = (data.dvSchedules || []).map((d) => ({
+    ...d,
+    node: '',
+    netId: '',
+    mode: 'digital',
+    record: true, // hamVCR records whatever it is tuned to
+    recordOnly: false,
+    localNode: '',
+    kind: 'dv',
+    dv: { mode: d.mode, short: DV_SHORT[d.mode] || d.mode, target: dvDescribe(d) },
+  }));
+  return [...(data.schedules || []), ...dv];
+}
 
 const dowOf = (dateStr) => new Date(`${dateStr}T12:00:00Z`).getUTCDay();
 
@@ -71,6 +94,7 @@ function upcoming(schedules, nets, { tz, days = 7, now = new Date(), from = null
         openEnd: !endAt,
         effEndAt: effEnd.toISOString(),
         ...(skip.has(date) ? { skipped: true } : {}),
+        ...(s.kind === 'dv' ? { kind: 'dv', dv: s.dv } : {}),
       });
     }
   }
@@ -162,4 +186,4 @@ function scheduleOverlaps(draft, schedules, nets, { tz, now = new Date(), days =
   return [...hits.values()];
 }
 
-module.exports = { upcoming, netSessions, dayBounds, scheduleOverlaps, carried };
+module.exports = { upcoming, allSchedules, netSessions, dayBounds, scheduleOverlaps, carried };

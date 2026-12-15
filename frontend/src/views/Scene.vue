@@ -435,7 +435,7 @@ const gridRows = computed(() => {
     const s = new Date(n.startAt).getTime();
     const e = n.endAt ? new Date(n.endAt).getTime() : s + 3600e3;
     if (e <= gridStart.value || s >= end) continue;
-    const key = n.node || n.label;
+    const key = n.channel || n.node || n.label;
     if (!by.has(key)) by.set(key, { key, node: n.node || '', name: n.hub || n.label, blocks: [] });
     const left = (Math.max(s, gridStart.value) - gridStart.value) / 3600e3 * PX_H;
     const right = (Math.min(e, end) - gridStart.value) / 3600e3 * PX_H;
@@ -474,7 +474,7 @@ const rows = computed(() => {
     out.push({
       key: n.id,
       label: n.label,
-      cat: catLabel(n.category),
+      cat: n.kind === 'dv' ? 'Digital voice' : catLabel(n.category),
       color: CAT_COLOR[n.category] || CAT_COLOR.general,
       hub: n.hub,
       netControl: n.netControl,

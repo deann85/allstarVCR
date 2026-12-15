@@ -359,6 +359,7 @@ const actionCls = (a) =>
         <template v-else-if="dvNow?.tune">Recording now: <b class="text-zinc-200">{{ dvNow.tune.label }}</b> until {{ dvEnd }}.</template>
         <template v-else-if="dvNow && !dvNow.reachable" ><span class="text-red-400">{{ dvNow.error }}</span></template>
         <template v-else>hamVCR is on its own setting. Schedules here switch it to a net's talkgroup, room or reflector, then back.</template>
+        <router-link to="/calendar" class="text-amber-400 hover:underline">See them with your AllStar nets on the Calendar →</router-link>
       </p>
       <p v-if="!dvs.length" class="px-4 pb-4 pt-2 text-sm text-zinc-500">No digital voice schedules yet: <button class="text-amber-400 underline" @click="editingDv = blankDv()">add one</button>.</p>
       <ul class="mt-2 divide-y divide-zinc-800/80">
