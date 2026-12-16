@@ -21,6 +21,7 @@ import { reactive, watch } from 'vue';
 import { talk, setPressing, holdKey } from './talk';
 import { setMediaHook } from './media-keys';
 import { useSpeakerphoneOf } from './audio-devices';
+import { api } from './api';
 
 const KEY = 'pttButton';
 const PAIR_SECONDS = 30;
@@ -49,7 +50,34 @@ export const ptt = reactive({
     reports: 0,
   },
   mediaSupported: typeof navigator !== 'undefined' && Boolean(navigator.mediaSession),
+  raw: [], // while pairing: everything the browser received, newest last (shown on the page, sent to the node's log)
 });
+
+// ------------------------------------------------------------ what the browser really received
+// A speakerphone whose button isn't heard is impossible to help with blind, so pairing keeps a plain
+// list of every key, media button and HID report that arrived, shows it, and sends it to the node's
+// log when pairing ends (POST /api/ptt-diag).
+let rawStart = 0;
+function raw(what, detail = '') {
+  if (!ptt.pairing) return;
+  if (ptt.raw.length >= 60) ptt.raw.shift();
+  ptt.raw.push({ t: Math.round(performance.now() - rawStart), what, detail: String(detail).slice(0, 120) });
+}
+function sendRaw(result) {
+  const nav = typeof navigator !== 'undefined' ? navigator : {};
+  api
+    .post('/ptt-diag', {
+      result,
+      events: ptt.raw.map((r) => `${r.t} ${r.what} ${r.detail}`.trim()),
+      secure: typeof window !== 'undefined' && window.isSecureContext,
+      focus: typeof document !== 'undefined' && document.hasFocus(),
+      hid: ptt.hid.supported ? (ptt.hid.device ? `${ptt.hid.device.name} (${ptt.hid.reports} reports)` : 'no device picked') : 'not available',
+      media: ptt.mediaSupported,
+      anchor: anchor ? (anchor.paused ? 'paused' : 'playing') : 'none',
+      ua: nav.userAgent || '',
+    })
+    .catch(() => {});
+}
 
 const save = () => (ptt.map ? localStorage.setItem(KEY, JSON.stringify(ptt.map)) : localStorage.removeItem(KEY));
 
@@ -119,6 +147,7 @@ const typing = (t) =>
 const SPECIAL = /^(Media|Audio|Microphone|F\d+$|Launch|Browser)/; // never typed into a text box
 
 function onKey(e, down) {
+  raw(down ? 'keydown' : 'keyup', `key=${e.key} code=${e.code}${e.repeat ? ' repeat' : ''}`);
   if (e.key === 'Tab' || e.key === 'Escape' || /^(Shift|Control|Alt|Meta)/.test(e.key)) return;
   const id = `key:${e.code || e.key}`;
   if (!ptt.pairing) {
@@ -131,6 +160,7 @@ function onKey(e, down) {
   signal({ kind: 'key', id, code: e.code, key: e.key, label: keyLabel(e.code, e.key) }, down);
 }
 if (typeof window !== 'undefined') {
+  window.addEventListener('beforeinput', (e) => raw('typed', `${e.inputType} ${e.data ?? ''}`), true);
   window.addEventListener('keydown', (e) => onKey(e, true), true);
   window.addEventListener('keyup', (e) => onKey(e, false), true);
   // a held button must never stay keyed when the page goes away (talk.js unkeys Talk itself)
@@ -140,9 +170,10 @@ if (typeof window !== 'undefined') {
 // ------------------------------------------------------------ Media Session actions
 // play / pause / stop belong to Listen (phones' lock screen); it asks media-keys.js first, so the
 // PTT button can take them while Talk is on. The others are only ours, and only while needed.
-const OWN_ACTIONS = ['nexttrack', 'previoustrack', 'togglemicrophone', 'hangup'];
+const OWN_ACTIONS = ['nexttrack', 'previoustrack', 'seekbackward', 'seekforward', 'togglemicrophone', 'hangup'];
 const mediaId = (a) => (a === 'play' || a === 'pause' ? 'playpause' : a);
 function onMedia(action) {
+  raw('media', action);
   const a = mediaId(action);
   const d = { kind: 'media', id: `media:${a}`, action: a, label: MEDIA_NAMES[a] || `${a} (Media Session)` };
   if (!ptt.pairing && !(ptt.map?.kind === 'media' && ptt.map.id === d.id && talk.armed)) return false;
@@ -182,8 +213,16 @@ function keyAnchor(on) {
   if (!anchor) {
     anchor = new Audio(silentWav());
     anchor.loop = true;
+    // a media button nobody handles makes the browser pause or resume the clip itself: worth knowing
+    anchor.addEventListener('pause', () => raw('silent clip', 'paused'));
+    anchor.addEventListener('playing', () => raw('silent clip', 'playing'));
   }
-  anchor.play().catch(() => {}); // no click yet: the next pairing / Talk click starts it
+  anchor.play().catch((e) => raw('silent clip', `did not start: ${e.message}`)); // no click yet: the next pairing / Talk click starts it
+  try {
+    navigator.mediaSession.playbackState = 'playing';
+  } catch {
+    /* not supported */
+  }
 }
 
 let ownInstalled = false;
@@ -220,6 +259,7 @@ const lastReport = new Map(); // reportId -> bytes
 function onReport(e) {
   ptt.hid.reports += 1;
   const bytes = new Uint8Array(e.data.buffer, e.data.byteOffset, e.data.byteLength).slice();
+  raw('hid', `report ${e.reportId}: ${[...bytes.slice(0, 12)].map((b) => b.toString(16).padStart(2, '0')).join(' ')}`);
   const prev = lastReport.get(e.reportId) || new Uint8Array(bytes.length);
   lastReport.set(e.reportId, bytes);
   const dev = e.device;
@@ -294,6 +334,8 @@ if (ptt.hid.supported) {
 // ------------------------------------------------------------ pairing
 export function startPairing() {
   ptt.pairing = true;
+  ptt.raw = [];
+  rawStart = performance.now();
   ptt.candidate = null;
   ptt.heard = '';
   ptt.pairLeft = PAIR_SECONDS;
@@ -305,8 +347,9 @@ export function startPairing() {
   }, 1000);
   mediaNeeded();
 }
-export function stopPairing() {
+export function stopPairing(result) {
   clearInterval(pairTimer);
+  if (ptt.pairing) sendRaw(typeof result === 'string' ? result : ptt.candidate ? `heard ${ptt.candidate.label}` : 'nothing heard');
   ptt.pairing = false;
   mediaNeeded();
 }

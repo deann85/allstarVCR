@@ -148,6 +148,13 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report' }
           </div>
         </div>
         <p v-if="ptt.heard" class="text-xs text-zinc-500" aria-live="polite">Last heard: {{ ptt.heard }}</p>
+        <div class="rounded-md border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
+          <p class="mb-1 font-semibold text-zinc-300">What this browser received</p>
+          <p v-if="!ptt.raw.length">Nothing yet. If this stays empty while you press the button, the button is not reaching the browser at all.</p>
+          <ul v-else class="max-h-40 space-y-0.5 overflow-y-auto font-mono">
+            <li v-for="(r, i) in ptt.raw" :key="i">{{ (r.t / 1000).toFixed(1) }} s · {{ r.what }} {{ r.detail }}</li>
+          </ul>
+        </div>
 
         <div class="rounded-md border border-zinc-800 bg-zinc-950/60 p-3 text-xs text-zinc-400">
           <p class="mb-1 font-semibold text-zinc-300">Nothing happens when you press it?</p>

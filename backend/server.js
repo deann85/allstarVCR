@@ -519,6 +519,13 @@ const publicConfig = () => ({
 
 api.get('/config', wrap(() => publicConfig()));
 
+// Speakerphone & PTT page: everything this browser received while a button was being paired, written
+// to the log so a stubborn speakerphone can be looked at through remote help. Nothing is stored.
+api.post('/ptt-diag', (req, res) => {
+  console.log(`[ptt-diag] ${JSON.stringify(req.body || {}).slice(0, 8000)}`);
+  res.json({ ok: true });
+});
+
 // "Forget this browser": drops the saved login cookie. The browser may still hold the login-box
 // password until it is closed; after that it asks again.
 api.post('/logout', (req, res) => {
