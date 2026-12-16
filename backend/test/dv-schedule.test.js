@@ -85,7 +85,7 @@ test('HamvcrClient: a tune hamVCR could not apply is reported as failed', async 
 });
 
 test('scheduler: fires digital voice schedules through hamVCR and logs them', async () => {
-  const d = { id: 'd1', ...dv.sanitize({ ...base, mode: 'YSF', room: 'REDBUD-LINK', oneTime: true, date: '2026-12-15', days: undefined }) };
+  const d = { id: 'd1', ...dv.sanitize({ ...base, mode: 'YSF', room: 'REDBUD-LINK', oneTime: true, date: '2099-12-15', days: undefined }) };
   const store = { data: { schedules: [], history: [], settings: {}, dvSchedules: [d] }, save() {} };
   const sc = new Scheduler({ store, control: { status: {} }, cfg: { timezone: 'America/Chicago' } });
   const sent = [];
