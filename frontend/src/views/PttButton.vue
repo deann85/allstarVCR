@@ -6,7 +6,7 @@
 import { computed, onMounted, onUnmounted } from 'vue';
 import { devices, refreshDevices, allowNames, setOutput, setInput } from '../lib/audio-devices';
 import { talk } from '../lib/talk';
-import { ptt, startPairing, stopPairing, confirmPairing, setMode, forgetButton, connectHid, canHold } from '../lib/ptt-button';
+import { ptt, startPairing, stopPairing, confirmPairing, setMode, forgetButton, connectHid, connectSerial, canHold } from '../lib/ptt-button';
 
 onMounted(refreshDevices);
 onUnmounted(() => ptt.pairing && stopPairing());
@@ -33,7 +33,7 @@ function useBoth(p) {
 const c = computed(() => ptt.candidate);
 const holdPossible = computed(() => c.value && canHold(c.value));
 const modeWords = (m) => (m === 'toggle' ? 'Press once to talk, press again to stop' : 'Hold to talk, let go to stop');
-const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report' };
+const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', serial: 'a Bluetooth serial message' };
 </script>
 
 <template>
@@ -113,6 +113,10 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report' }
           {{ ptt.map.product || 'The device' }} isn't connected to this page right now.
           <button class="btn btn-xs ml-1" @click="connectHid">Connect it</button>
         </p>
+        <p v-if="ptt.map.kind === 'serial' && !ptt.serial.open" class="text-xs text-amber-300">
+          The speaker mic's serial link isn't open right now (is the mic switched on?). It is tried again every few seconds.
+          <button class="btn btn-xs ml-1" @click="connectSerial">Pick its port again</button>
+        </p>
         <p v-if="ptt.map.kind === 'media'" class="text-xs text-zinc-500">Media buttons only reach the page while it is playing sound: turn Talk on (it turns Listen on too).</p>
         <div class="flex flex-wrap gap-2">
           <button class="btn btn-xs" @click="startPairing">Pair a different button</button>
@@ -165,6 +169,15 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report' }
               <button class="btn btn-xs ml-1" @click="connectHid">Pick the speakerphone…</button>
               <span v-if="ptt.hid.device" class="ml-1 text-emerald-300">Connected: {{ ptt.hid.device.name }}{{ ptt.hid.reports ? ` · ${ptt.hid.reports} reports` : '' }}</span>
               <span v-if="ptt.hid.error" class="ml-1 text-red-300">{{ ptt.hid.error }}</span>
+            </li>
+            <li v-if="ptt.serial.supported">
+              Bluetooth speaker mics made for push-to-talk phone apps send their button over a serial link. Pick the mic's port, then press the button:
+              <button class="btn btn-xs ml-1" @click="connectSerial">Pick the Bluetooth serial port…</button>
+              <span v-if="ptt.serial.open" class="ml-1 text-emerald-300">Port open{{ ptt.serial.messages ? ` · ${ptt.serial.messages} messages` : ' · nothing received yet' }}</span>
+              <span v-if="ptt.serial.error" class="ml-1 text-red-300">{{ ptt.serial.error }}</span>
+              <span class="mt-1 block">
+                Windows lists two ports for one mic ("Standard Serial over Bluetooth link"). Only one of them carries the button: if nothing shows up above when you press it, pick the other one.
+              </span>
             </li>
             <li v-else>Chrome or Edge on a computer can also read the speakerphone's buttons directly (WebHID). This browser can't.</li>
             <li>Some speakerphones keep the call button to themselves (it answers phone calls in the Bluetooth hands-free profile) and never pass it on to any program. Then use the space bar, the on-screen TX button, or a USB foot switch / keyboard button.</li>

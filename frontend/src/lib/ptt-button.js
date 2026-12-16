@@ -10,6 +10,9 @@
  *          browser only passes them to a page that is playing sound, see keyAnchor below)
  *   hid    a raw HID input report over WebHID (Chrome and Edge on computers, after the user picks the
  *          device once): the byte and bit that change when it is pressed
+ *   serial a short message over the gadget's Bluetooth serial link (Web Serial: Chrome and Edge on
+ *          computers, after the user picks its COM port once). Speaker mics made for push-to-talk
+ *          phone apps work this way: one message when pressed, usually another when let go
  *
  * In use, the button keys Talk exactly like the space bar or the on-screen TX button (talk.js
  * setPressing), with the same rules: only while Talk is on and this page is showing.
@@ -49,6 +52,12 @@ export const ptt = reactive({
     error: '',
     reports: 0,
   },
+  serial: {
+    supported: typeof navigator !== 'undefined' && Boolean(navigator.serial) && typeof window !== 'undefined' && window.isSecureContext,
+    open: false,
+    error: '',
+    messages: 0,
+  },
   mediaSupported: typeof navigator !== 'undefined' && Boolean(navigator.mediaSession),
   raw: [], // while pairing: everything the browser received, newest last (shown on the page, sent to the node's log)
 });
@@ -72,6 +81,7 @@ function sendRaw(result) {
       secure: typeof window !== 'undefined' && window.isSecureContext,
       focus: typeof document !== 'undefined' && document.hasFocus(),
       hid: ptt.hid.supported ? (ptt.hid.device ? `${ptt.hid.device.name} (${ptt.hid.reports} reports)` : 'no device picked') : 'not available',
+      serial: ptt.serial.supported ? (ptt.serial.open ? `open (${ptt.serial.messages} messages)` : ptt.serial.error || 'no port open') : 'not available',
       media: ptt.mediaSupported,
       anchor: anchor ? (anchor.paused ? 'paused' : 'playing') : 'none',
       ua: nav.userAgent || '',
@@ -331,6 +341,137 @@ if (ptt.hid.supported) {
   reopenHid();
 }
 
+// ------------------------------------------------------------ Bluetooth serial (computers, Chrome / Edge)
+// The speaker mic shows up as a COM port ("Standard Serial over Bluetooth link" on Windows, usually two
+// of them: only the outgoing one carries the button). Whatever it sends when the button goes down is
+// learned as "pressed"; a different message that follows is "let go". Nothing is ever written to it.
+let serPort = null;
+let serReader = null;
+let serBuf = [];
+let serFlush = null;
+let serRetry = null;
+
+function serialName(bytes) {
+  const text = String.fromCharCode(...bytes).trim();
+  if (text && /^[\x20-\x7e]+$/.test(text)) return text.slice(0, 40);
+  return bytes.slice(0, 16).map((b) => b.toString(16).padStart(2, '0')).join(' ');
+}
+function onSerialMessage(bytes) {
+  if (!bytes.length) return;
+  ptt.serial.messages += 1;
+  const msg = serialName(bytes);
+  raw('serial', msg);
+  const label = 'Bluetooth serial button';
+  if (ptt.pairing) {
+    const c = ptt.candidate?.kind === 'serial' ? ptt.candidate : null;
+    if (!c || msg === c.downMsg) return signal({ kind: 'serial', id: `serial:${msg}`, downMsg: msg, upMsg: '', label }, true);
+    if (!c.upMsg) c.upMsg = msg;
+    if (msg !== c.upMsg) return;
+    signal({ kind: 'serial', id: c.id, label }, false);
+    c.tap = false; // its own "let go" message: a real release however quick the press was
+    return;
+  }
+  const m = ptt.map;
+  if (m?.kind !== 'serial') return;
+  if (msg === m.downMsg) {
+    signal({ kind: 'serial', id: m.id, label }, true);
+    if (!m.upMsg) setTimeout(() => signal({ kind: 'serial', id: m.id, label }, false), 300); // tap only: ready for the next press
+  } else if (m.upMsg && msg === m.upMsg) signal({ kind: 'serial', id: m.id, label }, false);
+}
+function onSerialBytes(chunk) {
+  // messages end with a line break on most mics; ones that don't are taken as whatever arrived together
+  clearTimeout(serFlush);
+  for (const b of chunk) {
+    if (b === 10 || b === 13) {
+      onSerialMessage(serBuf);
+      serBuf = [];
+    } else if (serBuf.length < 64) serBuf.push(b);
+  }
+  if (serBuf.length)
+    serFlush = setTimeout(() => {
+      onSerialMessage(serBuf);
+      serBuf = [];
+    }, 80);
+}
+async function closeSerial() {
+  const [r, p] = [serReader, serPort];
+  serReader = serPort = null;
+  ptt.serial.open = false;
+  try {
+    if (r) await r.cancel();
+  } catch {
+    /* already gone */
+  }
+  try {
+    if (p) await p.close();
+  } catch {
+    /* already closed */
+  }
+}
+async function openSerial(port) {
+  await closeSerial();
+  try {
+    await port.open({ baudRate: 9600 });
+  } catch (e) {
+    ptt.serial.error = `Couldn't open that port: ${e.message}`;
+    raw('serial', `did not open: ${e.message}`);
+    return false;
+  }
+  serPort = port;
+  serBuf = [];
+  ptt.serial.open = true;
+  ptt.serial.error = '';
+  ptt.serial.messages = 0;
+  raw('serial', 'port open');
+  const reader = (serReader = port.readable.getReader());
+  (async () => {
+    try {
+      for (;;) {
+        const { value, done } = await reader.read();
+        if (done) break;
+        if (value) onSerialBytes(value);
+      }
+    } catch (e) {
+      if (serPort === port) ptt.serial.error = `The speaker mic's serial link dropped: ${e.message}`;
+    }
+    if (serPort !== port) return; // closed on purpose
+    // the mic was switched off or went out of range: never stay keyed
+    serPort = serReader = null;
+    ptt.serial.open = false;
+    ptt.down = false;
+    if (talk.pressing && ptt.map?.kind === 'serial') setPressing(false);
+    try {
+      reader.releaseLock();
+      await port.close();
+    } catch {
+      /* already closed */
+    }
+  })();
+  return true;
+}
+/** Shows the browser's port picker (needs a click). */
+export async function connectSerial() {
+  if (!ptt.serial.supported) return false;
+  try {
+    return await openSerial(await navigator.serial.requestPort());
+  } catch (e) {
+    if (e.name !== 'NotFoundError') ptt.serial.error = e.message; // NotFoundError = the picker was cancelled
+    return false;
+  }
+}
+/** A port allowed before: reopen it without asking, and keep trying while the mic is off. */
+async function reopenSerial() {
+  if (!ptt.serial.supported || ptt.map?.kind !== 'serial' || serPort || ptt.pairing) return;
+  const ports = await navigator.serial.getPorts().catch(() => []);
+  const quiet = ptt.serial.error;
+  for (const p of ports) if (await openSerial(p)) return;
+  if (quiet) ptt.serial.error = quiet;
+}
+if (ptt.serial.supported) {
+  serRetry = setInterval(reopenSerial, 10000);
+  reopenSerial();
+}
+
 // ------------------------------------------------------------ pairing
 export function startPairing() {
   ptt.pairing = true;
@@ -372,9 +513,11 @@ export function setMode(mode) {
 }
 export function forgetButton() {
   if (talk.pressing) setPressing(false);
+  const wasSerial = ptt.map?.kind === 'serial';
   ptt.map = null;
   ptt.down = false;
   save();
+  if (wasSerial) closeSerial();
   mediaNeeded();
 }
 /** Can this button do hold-to-talk? (it reports a real release) */
