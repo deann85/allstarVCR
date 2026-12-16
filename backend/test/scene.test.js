@@ -132,3 +132,11 @@ test('streamer: the TV stream needs no key, and a scene video stream is marked',
   await assert.rejects(st.create({ preset: 'youtube' }), /stream key/);
   fs.rmSync(dir, { recursive: true, force: true });
 });
+
+test('UTC next to the local time: off unless turned on', () => {
+  const { sanitizeSettings, DEFAULTS } = require('../src/scene');
+  assert.equal(DEFAULTS.utcClock, false);
+  assert.equal(sanitizeSettings({}).utcClock, false);
+  assert.equal(sanitizeSettings({ utcClock: true }).utcClock, true);
+  assert.equal(sanitizeSettings({ utcClock: 'yes' }).utcClock, false);
+});

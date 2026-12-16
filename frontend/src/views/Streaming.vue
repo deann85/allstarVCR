@@ -324,6 +324,7 @@ async function removePicture(s) {
         <div class="grid gap-3 sm:grid-cols-3">
           <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.weather" type="checkbox" /> Show the weather</label>
           <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.radar" type="checkbox" /> Include the full-screen radar</label>
+          <label class="flex items-center gap-2 text-zinc-300"><input v-model="sc.settings.utcClock" type="checkbox" /> Show UTC next to the local time</label>
           <label class="block"
             ><span class="label">Schedule shows for (min)</span
             ><input :value="Math.round((sc.settings.guideFor || 300) / 60)" type="number" min="1" max="30" class="input mt-1" @input="sc.settings.guideFor = Number($event.target.value) * 60"

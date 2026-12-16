@@ -59,6 +59,9 @@ onUnmounted(() => {
 const tzId = computed(() => data.value?.tz || undefined);
 const fmt = (opts) => new Intl.DateTimeFormat('en-US', { timeZone: tzId.value, ...opts });
 const clock = computed(() => fmt({ hour: 'numeric', minute: '2-digit', second: '2-digit' }).format(nowMs.value));
+// UTC next to it when the station turns that on (24-hour, like a logbook)
+const utcOn = computed(() => data.value?.settings?.utcClock === true);
+const utc = computed(() => new Intl.DateTimeFormat('en-GB', { timeZone: 'UTC', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' }).format(nowMs.value));
 const zone = computed(() => fmt({ timeZoneName: 'short' }).formatToParts(nowMs.value).find((p) => p.type === 'timeZoneName')?.value || '');
 const dateLine = computed(() => fmt({ weekday: 'long', month: 'long', day: 'numeric' }).format(nowMs.value));
 const dayKey = (ms) => fmt({ year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
@@ -676,8 +679,8 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 
       <!-- ============ bottom half: clock, on air, nets ============ -->
       <section class="bottom" :class="{ ticked: tickerOn }">
-        <div class="bar" :class="{ branded: brand }">
-          <div class="clock">{{ clock }} <small>{{ zone }}</small></div>
+        <div class="bar" :class="{ branded: brand, utc: utcOn }">
+          <div class="clock">{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
           <div class="date" :class="{ branded: brand }">
             <img v-if="brand" :src="brand.logo" alt="" class="blogo" />
             <div>{{ dateLine }}<br /><b>{{ brand ? [brand.shortName, data?.callsign].filter((x, i, a) => x && (i === 0 || String(x).trim().toUpperCase() !== String(a[0] || '').trim().toUpperCase())).join(' · ') : data?.callsign }}</b></div>
@@ -735,7 +738,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           </template>
           <video v-else class="mfg" :src="mediaUrl(media)" autoplay muted playsinline :loop="Boolean(media.seconds)" @ended="itemDone" @error="itemDone"></video>
           <div v-if="media.ad" class="adtag">{{ media.ad.sponsor ? `Sponsor · ${media.ad.sponsor}` : 'Sponsor' }}</div>
-          <div class="rclock"><img v-if="brand && !bug" :src="brand.logo" alt="" class="mlogo" />{{ clock }} <small>{{ zone }}</small></div>
+          <div class="rclock"><img v-if="brand && !bug" :src="brand.logo" alt="" class="mlogo" />{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
         </div>
         <div v-else-if="segment === 'program' && progItem" :key="'p' + progItem.key" class="full media">
           <template v-if="progItem.kind === 'image'">
@@ -749,19 +752,19 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           <div class="credit">Map © Esri · Radar RainViewer · NWS</div>
           <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />RADAR<template v-if="radarTime"> · {{ radarTime }}</template><small v-if="radarPlace">{{ radarPlace }}</small></div>
           <div class="rtemp" v-if="wx && !data?.where?.area">{{ wx.now?.tempF ?? '--' }}°F <small>{{ wx.now?.text }}</small></div>
-          <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
+          <div class="rclock">{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
         </div>
         <div v-else-if="segment === 'regional' && shownRegional" :key="'regional' + shownRegional.id" class="full radar">
           <SceneMap fit :frames="frames" :frame-idx="frameIdx" @frame="shownFrame = $event" :cities="shownRegional.cities" />
           <div class="credit">Map © Esri · Radar RainViewer · Weather NWS</div>
           <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />REGIONAL WEATHER<small>{{ shownRegional.name }}</small></div>
-          <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
+          <div class="rclock">{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
         </div>
         <div v-else-if="segment === 'national' && data?.national" key="national" class="full radar">
           <SceneMap fit :frames="frames" :frame-idx="frameIdx" @frame="shownFrame = $event" :cities="data.national.cities" detail="temp" />
           <div class="credit">Map © Esri · Radar RainViewer · Weather NWS</div>
           <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />NATIONAL RADAR<template v-if="radarTime"> · {{ radarTime }}</template></div>
-          <div class="rclock">{{ clock }} <small>{{ zone }}</small></div>
+          <div class="rclock">{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
         </div>
       </transition>
       <!-- ============ on top of everything: bug, lower third, ticker, slate ============ -->
@@ -791,7 +794,7 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           <img v-if="brand" :src="brand.logo" alt="" class="slogo" />
           <div class="stext">{{ slate.text }}</div>
           <div v-if="slate.sub" class="ssub">{{ slate.sub }}</div>
-          <div class="sclock">{{ clock }} <small>{{ zone }}</small></div>
+          <div class="sclock">{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
         </div>
       </transition>
       <div v-if="failed" class="lost">Reconnecting…</div>
@@ -855,6 +858,12 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
 .bar { height: 88px; display: grid; grid-template-columns: 450px 250px minmax(0, 1fr); align-items: center; padding: 0 30px; gap: 20px; background: var(--panel); border-bottom: 1px solid var(--line); }
 .clock { font-size: 52px; white-space: nowrap; font-weight: 700; font-variant-numeric: tabular-nums; }
 .clock small { font-size: 22px; color: var(--accent); }
+/* UTC next to the local time */
+.utcpart { margin-left: 14px; padding-left: 14px; border-left: 2px solid var(--line); }
+.bar.utc { grid-template-columns: 650px 250px minmax(0, 1fr); }
+.bar.utc.branded { grid-template-columns: 650px 300px minmax(0, 1fr); }
+.bar.utc .clock { font-size: 40px; }
+.bar.utc .clock small { font-size: 19px; }
 .date { display: flex; align-items: center; gap: 12px; font-size: 19px; color: var(--muted); line-height: 1.3; white-space: nowrap; }
 .date b { color: var(--accent); letter-spacing: 2px; }
 .air { justify-self: end; max-width: 100%; min-width: 0; font-size: 24px; font-weight: 700; color: var(--muted); text-align: right; display: flex; align-items: center; gap: 12px; white-space: nowrap; overflow: hidden; box-sizing: border-box; }

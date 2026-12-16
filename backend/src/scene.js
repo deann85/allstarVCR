@@ -42,6 +42,7 @@ const DEFAULTS = {
   radarFor: 30,
   scroll: 40,
   layout: 'grid', // 'grid' (time grid like the Net Guide) or 'cards' (a list)
+  utcClock: false, // UTC next to the local time on every clock (hams log in UTC)
   // Weather for an area instead of one place (regions.js): the top half shows the region's cities
   // ('region') or the station's own place ('local'); the breaks can add a regional weather map and
   // the national radar.
@@ -108,6 +109,7 @@ function sanitizeSettings(b = {}) {
     pageHold: clampInt(b.pageHold, 5, 60, DEFAULTS.pageHold),
     scroll: clampInt(b.scroll, 10, 120, DEFAULTS.scroll),
     layout: b.layout === 'cards' ? 'cards' : 'grid',
+    utcClock: b.utcClock === true,
     wxArea: b.wxArea === 'region' ? 'region' : 'local',
     region: REGION_IDS.includes(b.region) || b.region === 'all' ? b.region : 'auto',
     regional: b.regional === true,
@@ -192,7 +194,7 @@ class Scene {
       callsign: st.callsign || '',
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
-      settings: { radar: s.radar, weather: s.weather, layout: s.layout, wxArea: s.wxArea, regional: s.regional, national: s.national, regionalEvery: s.regionalEvery, nationalEvery: s.nationalEvery, region: s.region === 'all' ? 'all' : 'one', areaHold: s.areaHold ?? DEFAULTS.areaHold, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
+      settings: { radar: s.radar, weather: s.weather, layout: s.layout, utcClock: s.utcClock === true, wxArea: s.wxArea, regional: s.regional, national: s.national, regionalEvery: s.regionalEvery, nationalEvery: s.nationalEvery, region: s.region === 'all' ? 'all' : 'one', areaHold: s.areaHold ?? DEFAULTS.areaHold, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || live[0].dv?.target || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
       media: this.media ? this.media.playlist() : [],
