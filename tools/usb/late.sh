@@ -141,7 +141,7 @@ if [ "$(head -n 1 $SET)" = "#ALLSTARVCR-SETTINGS v1" ]; then
     [ -n "${FR_WIFI_COUNTRY:-}" ] && echo "options cfg80211 ieee80211_regdom=$FR_WIFI_COUNTRY" >$T/etc/modprobe.d/allstarvcr-wifi.conf
   fi
   mkdir -p $T/etc/allstarvcr
-  chmod 700 $T/etc/allstarvcr
+  chmod 755 $T/etc/allstarvcr # the dashboard reads tls/ in here later; the settings file below is 600
   (umask 077; { grep '^AV_' /tmp/avcr-settings; echo 'AV_ATTEMPT=0'; } >$T/etc/allstarvcr/firstboot.conf)
   chmod 600 $T/etc/allstarvcr/firstboot.conf
   rm -f /tmp/avcr-settings

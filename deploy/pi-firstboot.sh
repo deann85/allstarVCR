@@ -181,6 +181,7 @@ if [[ -s "$KEY_SRC" ]]; then
 fi
 
 mkdir -p /etc/allstarvcr
+chmod 755 /etc/allstarvcr # the dashboard (asterisk) reads tls/ in here; firstboot.conf keeps its own 600
 echo "$AV_AUTO_UPDATES" >/etc/allstarvcr/auto-updates
 if [[ $from_repo -eq 1 ]]; then
   # Latest signed release (prebuilt: no build on the Pi). Its postinst runs install.sh, which keeps this .env.

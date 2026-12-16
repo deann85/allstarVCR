@@ -274,6 +274,11 @@ if [[ -z "$want_updates" ]]; then
 fi
 # Remembered for package upgrades (the .deb's postinst reads it).
 mkdir -p /etc/allstarvcr
+# The dashboard ($RUN_USER) reads its https certificate from /etc/allstarvcr/tls. Cards and USB sticks made before
+# this left the folder open to root only, so the dashboard silently stayed on plain http (no microphone, no
+# PTT pairing). Every secret in here has its own tight permissions; the folder itself must be readable.
+chmod 755 /etc/allstarvcr
+[ -d /etc/allstarvcr/tls ] && chmod 755 /etc/allstarvcr/tls
 echo "$want_updates" >/etc/allstarvcr/auto-updates
 
 # The updater service is always installed: the dashboard's "Update now" button starts it through
