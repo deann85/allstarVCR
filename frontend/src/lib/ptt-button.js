@@ -6,7 +6,8 @@
  * PTT page, views/PttButton.vue) instead of being guessed:
  *   key    a keyboard event: media keys (Play/Pause, Next...), F13-F24, or a plain key
  *   media  a Media Session action: play/pause, stop, next/previous, hang up, mute microphone
- *          (Bluetooth headsets' call button often arrives as one of these)
+ *          (a Bluetooth speaker mic's button usually arrives as one of these: AVRCP. A computer's
+ *          browser only passes them to a page that is playing sound, see keyAnchor below)
  *   hid    a raw HID input report over WebHID (Chrome and Edge on computers, after the user picks the
  *          device once): the byte and bit that change when it is pressed
  *
@@ -147,11 +148,50 @@ function onMedia(action) {
   if (!ptt.pairing && !(ptt.map?.kind === 'media' && ptt.map.id === d.id && talk.armed)) return false;
   return signal(d, true);
 }
+// A Bluetooth speaker mic's button reaches a computer as a media key (AVRCP), and Chrome / Edge only
+// pass media keys to a page that is playing sound through a media element. Listen uses Web Audio on
+// computers, so while a media button is wanted a silent loop plays to make this page the one that
+// gets them. (Browsers ignore clips under 5 seconds for this, hence 10 s.) It needs a click first:
+// "Pair the PTT button" and turning Talk on both are one.
+let anchor = null;
+function silentWav(seconds = 10, rate = 8000) {
+  const n = seconds * rate;
+  const b = new Uint8Array(44 + n).fill(0x80, 44); // 8-bit mono PCM, 0x80 = silence
+  const v = new DataView(b.buffer);
+  const tag = (o, t) => [...t].forEach((ch, i) => (b[o + i] = ch.charCodeAt(0)));
+  tag(0, 'RIFF');
+  v.setUint32(4, 36 + n, true);
+  tag(8, 'WAVEfmt ');
+  v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true);
+  v.setUint16(22, 1, true);
+  v.setUint32(24, rate, true);
+  v.setUint32(28, rate, true);
+  v.setUint16(32, 1, true);
+  v.setUint16(34, 8, true);
+  tag(36, 'data');
+  v.setUint32(40, n, true);
+  return URL.createObjectURL(new Blob([b], { type: 'audio/wav' }));
+}
+function keyAnchor(on) {
+  if (typeof Audio === 'undefined') return;
+  if (!on) {
+    if (anchor) anchor.pause();
+    return;
+  }
+  if (!anchor) {
+    anchor = new Audio(silentWav());
+    anchor.loop = true;
+  }
+  anchor.play().catch(() => {}); // no click yet: the next pairing / Talk click starts it
+}
+
 let ownInstalled = false;
 function mediaNeeded() {
   const want = ptt.pairing || (ptt.map?.kind === 'media' && talk.armed);
   setMediaHook(want ? onMedia : null);
   const ms = ptt.mediaSupported && navigator.mediaSession;
+  if (ms) keyAnchor(want && !ms.metadata); // not when Listen's own player (phones) already holds the media keys
   if (!ms || want === ownInstalled) return;
   for (const a of OWN_ACTIONS) {
     try {
