@@ -20,6 +20,7 @@ const TABS = [
   { id: 'programs', label: 'Programs' },
   { id: 'screen', label: 'On screen' },
   { id: 'weather', label: 'Weather' },
+  { id: 'psk', label: 'PSK Reporter' },
   { id: 'picture', label: 'Picture' },
   { id: 'library', label: 'Library' },
   { id: 'log', label: 'As-run log' },
@@ -518,6 +519,47 @@ const adCounts = computed(() => {
           The schedule's own time between breaks is under Streaming → Weather picture (1 minute or more). A weather station of your own:
           <router-link to="/settings/weather" class="text-amber-400 hover:underline">Settings → Weather</router-link>.
         </p>
+      </template>
+    </section>
+
+    <!-- ============================================================ PSK Reporter -->
+    <section v-else-if="tab === 'psk'" class="panel space-y-4 p-4">
+      <h2 class="font-semibold text-zinc-100">PSK Reporter</h2>
+      <p class="max-w-3xl text-xs text-zinc-400">
+        A full-screen map in the breaks of where a call sign's digital signals (FT8, FT4, WSPR, JS8 and more) are being heard, with a line to
+        every station that heard it, coloured by its signal report, and the latest reports beside it. From PSK Reporter's public reports
+        (pskreporter.info): allstarVCR only reads them, at most once every 5 minutes, and only while the picture is running with this on.
+        Nothing shows when nobody has reported the call in that time.
+      </p>
+      <div v-if="!wxForm" class="text-sm text-zinc-500">Loading…</div>
+      <template v-else>
+        <div class="divide-y divide-zinc-800 rounded-md border border-zinc-800">
+          <div class="flex flex-wrap items-center gap-3 p-3">
+            <label class="flex min-w-[14rem] flex-1 items-center gap-2 text-sm text-zinc-200"><input v-model="wxForm.psk" type="checkbox" /> Show the PSK Reporter map</label>
+            <label class="flex items-center gap-2 text-xs text-zinc-400">every <input v-model.number="wxForm.pskEvery" type="number" min="1" max="240" class="input w-20 py-1" :disabled="!wxForm.psk" /> minutes</label>
+          </div>
+          <div class="flex flex-wrap items-center gap-3 p-3">
+            <label class="block min-w-[14rem] flex-1"
+              ><span class="label">Call sign</span
+              ><input v-model="wxForm.pskCall" class="input mt-1 font-mono uppercase" maxlength="12" :placeholder="scene?.callsign || 'Your station call sign'" :disabled="!wxForm.psk" spellcheck="false" autocomplete="off"
+            /></label>
+            <label class="block"
+              ><span class="label">Reports from the</span
+              ><select v-model.number="wxForm.pskSpan" class="input mt-1" :disabled="!wxForm.psk">
+                <option :value="15">last 15 minutes</option>
+                <option :value="60">last hour</option>
+                <option :value="360">last 6 hours</option>
+                <option :value="1440">last 24 hours</option>
+              </select></label
+            >
+          </div>
+          <p class="p-3 text-xs text-zinc-500">Leave the call sign blank for this station's own. The map stays on for the same time as the weather maps (Weather tab).</p>
+        </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <button class="btn btn-primary btn-xs" :disabled="!wxChanged" @click="saveWeather">Save</button>
+          <button v-if="wxChanged" class="btn btn-ghost btn-xs" @click="wxForm = { ...scene.settings }">Undo</button>
+          <a v-if="previewUrl" :href="`${previewUrl}&show=psk`" target="_blank" class="btn btn-ghost btn-xs">Preview the map</a>
+        </div>
       </template>
     </section>
 

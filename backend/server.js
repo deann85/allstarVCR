@@ -42,6 +42,7 @@ const { ListenerPool } = require('./src/listener');
 const { streamMp3 } = require('./src/live-mp3');
 const { Streamer } = require('./src/streamer');
 const { Scene } = require('./src/scene');
+const { PskReporter } = require('./src/pskreporter');
 const { SceneMedia, limits: mediaLimits } = require('./src/scene-media');
 const { YouTube } = require('./src/youtube');
 const { WxStations } = require('./src/wx-station');
@@ -167,6 +168,8 @@ tvStation = new TvStation({ store, dataDir: cfg.dataDir, media: sceneMedia, tz: 
 const wxStations = new WxStations({ store, dataDir: cfg.dataDir, port: cfg.port, location: () => scene.location(), login: () => stationCallsign(), nodeNumber: () => cfg.localNode, version: cfg.version });
 const scene = new Scene({
   wxStation: wxStations,
+  // TV Station -> PSK Reporter: where a call sign is heard (read-only, at most every 5 minutes)
+  psk: new PskReporter({ version: cfg.version, log: (m) => console.log(m) }),
   branding,
   media: sceneMedia,
   tv: tvStation,
@@ -1099,6 +1102,7 @@ api.get('/scene', wrap(async () => {
   const auto = regions.nearestRegion(scene.location());
   return {
     settings: scene.settings,
+    callsign: scene.station()?.callsign || '', // the PSK Reporter tab's default call
     regions: regions.REGIONS.map((r) => ({ id: r.id, name: r.name })),
     autoRegion: auto ? auto.name : '',
     tools: { chrome: Boolean(t.chrome), xvfb: Boolean(t.xvfb) },

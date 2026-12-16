@@ -10,15 +10,16 @@
 import { ref, computed, onMounted, onUnmounted, watch, nextTick } from 'vue';
 import { CATEGORIES } from '../lib/categories';
 import SceneMap from '../components/SceneMap.vue';
+import ScenePsk from '../components/ScenePsk.vue';
 
 const params = new URLSearchParams(location.search);
 const key = params.get('k') || '';
 // ?show=guide|radar|media pins one segment (previews, screenshots); ?show=media shows the first picture or
 // video. The old ?show=wx and ?show=forecast mean the guide.
-const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'guide', radar: 'radar', regional: 'regional', national: 'national', media: 'media' };
+const SHOWS = { guide: 'guide', wx: 'guide', forecast: 'guide', radar: 'radar', regional: 'regional', national: 'national', media: 'media', psk: 'psk' };
 // The full-screen maps (SceneMap): the radar around the station's place (or its region), the regional
-// weather map and the national radar.
-const MAPS = ['radar', 'regional', 'national'];
+// weather map and the national radar; and the PSK Reporter map (ScenePsk), on its own interval like them.
+const MAPS = ['radar', 'regional', 'national', 'psk'];
 const forced = SHOWS[params.get('show')] || '';
 // The stream's own browser (backend/src/scene.js) reports what goes on the air: the as-run log, and a
 // video's sound for the stream. A TV's browser or a preview doesn't.
@@ -95,13 +96,16 @@ const areaCities = computed(() => areaRegion.value?.cities || null);
 const playlist = computed(() => [...(radarOn.value ? [{ kind: 'radar', id: 'radar' }] : []), ...(data.value?.media || [])]);
 // The regional map and the national radar don't take turns: each comes up on its own interval (TV
 // Station -> Weather), in the first break after that many minutes, before the break's turn.
-const lastShown = { regional: -Infinity, national: -Infinity };
+const lastShown = { regional: -Infinity, national: -Infinity, psk: -Infinity };
+// PSK Reporter: only when there is something to show (no reports in the time span: no break for it)
+const pskOn = computed(() => Boolean(data.value?.settings?.psk && data.value?.psk?.reports?.length));
 function dueMaps(mark = true) {
   const st = data.value?.settings || {};
   const out = [];
   for (const [k, on, every] of [
     ['regional', regional.value, st.regionalEvery || 15],
     ['national', national.value, st.nationalEvery || 30],
+    ['psk', pskOn.value, st.pskEvery || 15],
   ]) {
     if (on && Date.now() - lastShown[k] >= every * 60e3 - 5e3) {
       if (mark) lastShown[k] = Date.now();
@@ -758,6 +762,12 @@ const talking = computed(() => (data.value?.talking || []).map((t) => t.callsign
           <SceneMap fit :frames="frames" :frame-idx="frameIdx" @frame="shownFrame = $event" :cities="shownRegional.cities" />
           <div class="credit">Map © Esri · Radar RainViewer · Weather NWS</div>
           <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />REGIONAL WEATHER<small>{{ shownRegional.name }}</small></div>
+          <div class="rclock">{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
+        </div>
+        <div v-else-if="segment === 'psk' && data?.psk" key="psk" class="full radar">
+          <ScenePsk :psk="data.psk" :now-ms="nowMs" />
+          <div class="credit">Reception reports: PSK Reporter (pskreporter.info) · Map: Natural Earth</div>
+          <div class="rlabel"><img v-if="brand" :src="brand.logo" alt="" />WHERE {{ data.psk.call }} IS HEARD</div>
           <div class="rclock">{{ clock }} <small>{{ zone }}</small><span v-if="utcOn" class="utcpart">{{ utc }} <small>UTC</small></span></div>
         </div>
         <div v-else-if="segment === 'national' && data?.national" key="national" class="full radar">

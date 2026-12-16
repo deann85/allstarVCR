@@ -43,6 +43,12 @@ const DEFAULTS = {
   scroll: 40,
   layout: 'grid', // 'grid' (time grid like the Net Guide) or 'cards' (a list)
   utcClock: false, // UTC next to the local time on every clock (hams log in UTC)
+  // PSK Reporter (pskreporter.js): a full-screen map in the breaks of where a call sign is heard,
+  // every pskEvery minutes; reports from the last pskSpan minutes. Blank call = the station's own.
+  psk: false,
+  pskCall: '',
+  pskEvery: 15,
+  pskSpan: 360,
   // Weather for an area instead of one place (regions.js): the top half shows the region's cities
   // ('region') or the station's own place ('local'); the breaks can add a regional weather map and
   // the national radar.
@@ -110,6 +116,10 @@ function sanitizeSettings(b = {}) {
     scroll: clampInt(b.scroll, 10, 120, DEFAULTS.scroll),
     layout: b.layout === 'cards' ? 'cards' : 'grid',
     utcClock: b.utcClock === true,
+    psk: b.psk === true,
+    pskCall: String(b.pskCall || '').trim().toUpperCase().replace(/[^A-Z0-9/]/g, '').slice(0, 12),
+    pskEvery: clampInt(b.pskEvery, 1, 240, DEFAULTS.pskEvery),
+    pskSpan: [15, 60, 360, 1440].includes(Number(b.pskSpan)) ? Number(b.pskSpan) : DEFAULTS.pskSpan,
     wxArea: b.wxArea === 'region' ? 'region' : 'local',
     region: REGION_IDS.includes(b.region) || b.region === 'all' ? b.region : 'auto',
     regional: b.regional === true,
@@ -125,8 +135,8 @@ class Scene {
    * location: () => { lat, lon } | null (the node's place); statusOf(node); baseUrl: () => where Chrome
    * reaches this server (http://127.0.0.1:PORT)
    */
-  constructor({ store, cfg, wxStation = null, branding = null, media = null, tv = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
-    Object.assign(this, { store, cfg, wxStation, branding, media, tv, station, location, statusOf, nodes, weather });
+  constructor({ store, cfg, wxStation = null, branding = null, media = null, tv = null, psk = null, station = () => ({}), location = () => null, statusOf = () => null, nodes = () => [], baseUrl, weather = new Weather() }) {
+    Object.assign(this, { store, cfg, wxStation, branding, media, tv, psk, station, location, statusOf, nodes, weather });
     this.baseUrl = baseUrl || (() => `http://127.0.0.1:${cfg.port}`);
     this.tokenFile = path.join(cfg.dataDir, 'scene-key');
     this.users = new Set(); // ids of the streams that want the browser running
@@ -173,6 +183,12 @@ class Scene {
 
   // ------------------------------------------------------------ what the page shows
 
+  pskView(s, st, now) {
+    const v = this.psk.view(s.pskCall || st.callsign || '', this.location());
+    const since = now.getTime() - s.pskSpan * 60e3;
+    return { ...v, reports: (v.reports || []).filter((r) => r.t >= since), span: s.pskSpan };
+  }
+
   /** Everything the page needs in one answer (it asks every few seconds). */
   async data(now = new Date()) {
     const s = this.settings;
@@ -194,9 +210,11 @@ class Scene {
       callsign: st.callsign || '',
       branding: this.branding?.view() || null,
       node: this.cfg.localNode,
-      settings: { radar: s.radar, weather: s.weather, layout: s.layout, utcClock: s.utcClock === true, wxArea: s.wxArea, regional: s.regional, national: s.national, regionalEvery: s.regionalEvery, nationalEvery: s.nationalEvery, region: s.region === 'all' ? 'all' : 'one', areaHold: s.areaHold ?? DEFAULTS.areaHold, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
+      settings: { radar: s.radar, weather: s.weather, layout: s.layout, utcClock: s.utcClock === true, psk: s.psk === true && !!this.psk, pskEvery: s.pskEvery, pskSpan: s.pskSpan, wxArea: s.wxArea, regional: s.regional, national: s.national, regionalEvery: s.regionalEvery, nationalEvery: s.nationalEvery, region: s.region === 'all' ? 'all' : 'one', areaHold: s.areaHold ?? DEFAULTS.areaHold, guideFor: s.guideFor ?? DEFAULTS.guideFor, fullFor: s.fullFor ?? DEFAULTS.fullFor, pageHold: s.pageHold ?? DEFAULTS.pageHold },
       onAir: live.length ? { label: live[0].net?.name || live[0].label, hub: live[0].net?.hub || live[0].dv?.target || '', netControl: live[0].net?.netControl || '', ids: live.map((o) => o.id) } : null,
       talking: talking.slice(0, 2),
+      // PSK Reporter: only while the option is on (asking is what keeps it fresh), last pskSpan minutes
+      psk: s.psk && this.psk ? this.pskView(s, st, now) : null,
       media: this.media ? this.media.playlist() : [],
       // TV station: ads, the program on now, lower thirds, ticker, bug, slate (see tv.js). Nets that
       // started in the last hours start the "when a net starts" programs.
