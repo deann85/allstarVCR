@@ -1,6 +1,6 @@
 {
   "name": "asl-dashboard-server",
-  "version": "1.1.22",
+  "version": "1.1.23",
   "description": "AllStarLink node dashboard, connection scheduler and net guide (backend)",
   "main": "server.js",
   "private": true,

@@ -5,7 +5,7 @@
  */
 import { computed, onMounted, onUnmounted } from 'vue';
 import { devices, refreshDevices, allowNames, setOutput, setInput } from '../lib/audio-devices';
-import { talk } from '../lib/talk';
+import { talk, armTalk } from '../lib/talk';
 import { ptt, startPairing, stopPairing, confirmPairing, setMode, forgetButton, connectHid, connectSerial, canHold } from '../lib/ptt-button';
 
 onMounted(refreshDevices);
@@ -96,6 +96,12 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', 
               {{ ptt.down ? 'Pressed' : 'Not pressed' }} · press it to test{{ talk.armed ? ' (Talk is on: this transmits)' : ' (Talk is off: nothing is sent)' }}
             </div>
           </div>
+        </div>
+        <div v-if="!talk.armed" class="rounded-md border border-amber-500/30 bg-amber-500/10 p-2 text-sm text-amber-100">
+          The button only transmits while Talk is on.
+          <button class="btn btn-primary btn-xs ml-1" @click="armTalk()">Turn the speakerphone on</button>
+          <span class="mt-1 block text-xs text-zinc-300">Later, the 🎧 button at the top does the same in one click.</span>
+          <span v-if="talk.error" class="mt-1 block text-xs text-red-300">{{ talk.error }}</span>
         </div>
         <fieldset class="space-y-1 text-sm">
           <legend class="label mb-1">How it talks</legend>
