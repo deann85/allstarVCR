@@ -20,7 +20,7 @@ const SERIAL = { kind: 'serial', id: 'serial:+PTT=P', downMsg: '+PTT=P', upMsg: 
 const HID = { kind: 'hid', id: 'hid:2972:13:1:0:1', vendorId: 2972, productId: 13, product: 'Anker PowerConf S3', label: 'Anker PowerConf S3: report 1, byte 0, bit 0', mode: 'hold' };
 
 test('nothing saved: no profiles', () => {
-  assert.deepStrictEqual(m.loadProfiles(mem()), { active: null, list: [] });
+  assert.deepStrictEqual(m.loadProfiles(mem()), { active: null, list: [], edited: {}, deleted: [] });
 });
 
 test('an older single paired button (1.1.21-1.1.23) becomes the first profile, with the chosen speaker and mic', () => {
@@ -38,15 +38,16 @@ test('an older single paired button (1.1.21-1.1.23) becomes the first profile, w
 
 test('pairing makes a new profile named after the speakerphone, and names never clash', () => {
   const st = { active: null, list: [] };
-  const a = m.saveFromPairing(st, { button: SERIAL, output: { id: 'o1', label: 'Headset (TID-MIC-Q2L Hands-Free)' }, input: { id: 'i1', label: 'Headset (TID-MIC-Q2L Hands-Free)' }, port: { index: 1, info: {} } });
+  const a = m.saveFromPairing(st, { button: SERIAL, output: { id: 'o1', label: 'Headset (TID-MIC-Q2L Hands-Free)' }, input: { id: 'i1', label: 'Headset (TID-MIC-Q2L Hands-Free)' }, port: { index: 1, info: {} }, browser: 'bPC1' });
   assert.strictEqual(a.name, 'TID-MIC-Q2L');
-  assert.deepStrictEqual(a.port, { index: 1, info: {} });
+  assert.deepStrictEqual(m.portFor(a, 'bPC1'), { index: 1, info: {} }, 'the port is kept for this computer');
+  assert.strictEqual(m.portFor(a, 'bLAPTOP'), null, 'another computer has its own');
   const b = m.saveFromPairing(st, { button: SERIAL, output: { id: 'o2', label: 'Headset (TID-MIC-Q2L Hands-Free)' } });
   assert.strictEqual(b.name, 'TID-MIC-Q2L 2');
   const c = m.saveFromPairing(st, { button: HID, output: { id: 'o3', label: 'Speaker 1' } });
   assert.strictEqual(c.name, 'Anker PowerConf S3', 'numbered names (no microphone permission yet) are not used');
   assert.strictEqual(st.active, c.id);
-  assert.strictEqual(c.port, null, 'only a serial button has a port');
+  assert.deepStrictEqual(c.ports, {}, 'only a serial button has a port');
 });
 
 test('re-pairing a profile changes its button and keeps its name', () => {
@@ -101,9 +102,83 @@ test("ports: the profile's own port first, then the mic's other port, then the r
 });
 
 test('a damaged saved value does not break the page', () => {
-  assert.deepStrictEqual(m.loadProfiles(mem({ pttProfiles: '{oops' })), { active: null, list: [] });
+  assert.deepStrictEqual(m.loadProfiles(mem({ pttProfiles: '{oops' })), { active: null, list: [], edited: {}, deleted: [] });
   const st = m.loadProfiles(mem({ pttProfiles: JSON.stringify({ active: 'gone', list: [{ id: 'a', name: '', button: SERIAL }, { id: 'b' }] }) }));
   assert.strictEqual(st.list.length, 1);
   assert.strictEqual(st.active, null);
   assert.strictEqual(st.list[0].name, 'Bluetooth serial button');
+});
+
+test('no changes waiting here: the node\'s list is used, and one deleted elsewhere is gone here too', () => {
+  const st = { active: 'a', list: [{ id: 'a', name: 'Old', button: SERIAL, output: {}, input: {}, ports: {} }], edited: {}, deleted: [] };
+  assert.strictEqual(m.fromNodeList(st, [{ id: 'a', name: 'Shack mic', button: SERIAL }, { id: 'z', name: 'Anker', button: HID }], 'b1'), 'same');
+  assert.deepStrictEqual(st.list.map((p) => p.name), ['Shack mic', 'Anker']);
+  assert.strictEqual(st.active, 'a');
+  assert.strictEqual(m.fromNodeList(st, [{ id: 'z', name: 'Anker', button: HID }], 'b1'), 'same');
+  assert.strictEqual(st.active, null, 'deleted on another computer: none in use here');
+  m.fromNodeList(st, [], 'b1');
+  assert.deepStrictEqual(st.list, [], 'all deleted elsewhere: not brought back');
+  assert.strictEqual(m.fromNodeList(st, 'garbage', 'b1'), 'keep');
+});
+
+test('changes waiting here are merged into the node\'s list, never sent over it', () => {
+  // this computer: a 1.1.23 paired button (new), a rename of "a", "d" deleted; meanwhile the laptop added "q" and set its port on "a"
+  const st = { active: 'a', edited: {}, deleted: [], list: [
+    { id: 'a', name: 'A', button: SERIAL, output: {}, input: {}, ports: { b1: { index: 1, info: {} } } },
+    { id: 'd', name: 'D', button: HID, output: {}, input: {}, ports: {} },
+    { id: 'n', name: 'F8 key', button: { kind: 'key', id: 'key:F8', label: 'F8 key', mode: 'hold' }, output: {}, input: {}, ports: {}, local: true },
+  ] };
+  assert.strictEqual(m.hasChanges(st), true, 'a new one is a change');
+  m.renameProfile(st, 'a', 'Shack mic');
+  m.removeProfile(st, 'd');
+  assert.strictEqual(m.fromNodeList(st, [], 'b1'), 'changes', 'nothing replaced while changes wait');
+  const snap = m.changesNow(st);
+  const node = [
+    { id: 'a', name: 'A', button: SERIAL, ports: { bLaptop: { index: 0, info: {} } } },
+    { id: 'd', name: 'D', button: HID },
+    { id: 'q', name: 'Added on the laptop', button: HID },
+  ];
+  const out = m.mergeChanges(st, node, 'b1');
+  assert.deepStrictEqual(out.map((p) => p.name), ['Shack mic', 'Added on the laptop', 'F8 key']);
+  assert.deepStrictEqual(out[0].ports, { bLaptop: { index: 0, info: {} }, b1: { index: 1, info: {} } }, 'both computers\' ports kept');
+  m.renameProfile(st, 'a', 'Renamed again meanwhile');
+  m.changesSent(st, snap, out.map((p) => p.id));
+  assert.deepStrictEqual(Object.keys(st.edited), ['a'], 'a change made while sending stays waiting');
+  assert.strictEqual(st.list.find((p) => p.id === 'n').local, undefined, 'the new one is on the node now');
+  m.changesSent(st, m.changesNow(st), []);
+  assert.strictEqual(m.hasChanges(st), false, 'nothing left: no endless re-sending');
+  assert.deepStrictEqual(st.deleted, []);
+});
+
+test('deleting one that never reached the node needs no word to the node', () => {
+  const st = { active: null, list: [], edited: {}, deleted: [] };
+  const p = m.saveFromPairing(st, { button: HID });
+  m.removeProfile(st, p.id);
+  assert.deepStrictEqual(st.deleted, []);
+  assert.strictEqual(m.hasChanges(st), false);
+});
+
+test('an older local copy with one "port" keeps it as this browser\'s port', () => {
+  const s = mem({ pttProfiles: JSON.stringify({ active: 'a', list: [{ id: 'a', name: 'Q2L', button: SERIAL, port: { index: 1, info: {} } }] }), pttBrowser: 'bThisPC1' });
+  const st = m.loadProfiles(s);
+  assert.deepStrictEqual(st.list[0].ports, { bThisPC1: { index: 1, info: {} } });
+  assert.strictEqual('port' in st.list[0], false);
+});
+
+test('node side: what a browser sends is cleaned and kept small', () => {
+  const clean = require('../src/ptt-profiles').clean;
+  const out = clean([
+    { id: 'a', name: '  Shack\u0007   mic ', button: { ...SERIAL, evil: '<script>' }, output: { id: 'o', label: 'X' }, ports: { b1: { index: 1, info: { bluetoothServiceClassId: 'x', junk: 1 } }, 'bad key!': { index: 0 } }, extra: 'dropped' },
+    { id: 'a', name: 'duplicate id', button: SERIAL },
+    { id: 'b', name: 'no button' },
+    { id: '../x', name: 'bad id', button: SERIAL },
+    { id: 'c', name: '', button: { kind: 'laser', id: 'x' } },
+  ]);
+  assert.strictEqual(out.length, 1);
+  assert.strictEqual(out[0].name, 'Shack mic');
+  assert.strictEqual(out[0].button.evil, undefined);
+  assert.strictEqual(out[0].extra, undefined);
+  assert.deepStrictEqual(out[0].ports, { b1: { index: 1, info: { bluetoothServiceClassId: 'x' } } });
+  assert.strictEqual(clean(Array.from({ length: 50 }, (_, i) => ({ id: `p${i}`, button: HID }))).length, 30, 'at most 30');
+  assert.throws(() => clean('nope'), /list/);
 });

@@ -71,6 +71,7 @@ const { DvRadio } = require('./src/dv-radio');
 const { DvFeed } = require('./src/dv-feed');
 const remember = require('./src/remember');
 const favs = require('./src/favorites');
+const pttProfiles = require('./src/ptt-profiles');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
 // True when a request reached us on a public address and isn't from an allow-listed remote address.
 const onPublicAddress = (req) =>
@@ -92,6 +93,7 @@ const store = new Store(path.join(cfg.dataDir, 'db.json'), {
   streams: [],
   favorites: [],
   favoriteFolders: [], // optional folders for favorites, in display order
+  pttProfiles: [], // speakerphone profiles (src/ptt-profiles.js): shared by every computer using this dashboard
   schedules: [],
   announcements: [],
   announceSchedules: [],
@@ -525,6 +527,15 @@ api.post('/ptt-diag', (req, res) => {
   console.log(`[ptt-diag] ${JSON.stringify(req.body || {}).slice(0, 8000)}`);
   res.json({ ok: true });
 });
+
+// Speakerphone profiles: kept on the node so every computer sees the same ones (src/ptt-profiles.js).
+api.get('/ptt-profiles', wrap(() => ({ list: store.data.pttProfiles || [] })));
+api.put('/ptt-profiles', wrap((req) => {
+  store.data.pttProfiles = pttProfiles.clean(req.body?.list);
+  store.save();
+  broadcast('changed', 'pttProfiles');
+  return { list: store.data.pttProfiles };
+}));
 
 // "Forget this browser": drops the saved login cookie. The browser may still hold the login-box
 // password until it is closed; after that it asks again.

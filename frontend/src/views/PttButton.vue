@@ -54,7 +54,8 @@ const pairingFor = computed(() => ptt.prof.list.find((p) => p.id === ptt.pairTar
       <div class="panel-title">Speakerphone &amp; PTT button</div>
       <p class="text-sm text-zinc-400">
         Talk through a Bluetooth or USB speakerphone: the node is heard on it, your voice is picked up by it, and its button keys the transmitter. Pair the speakerphone with
-        this computer or phone first (its own Bluetooth settings), then set it up here. Set up as many speakerphones as you like: each is remembered in this browser only, with a name you can change.
+        this computer or phone first (its own Bluetooth settings), then set it up here. Set up as many speakerphones as you like, each with a name you can change: they are saved on the node. A browser still asks once per computer
+        for permission to use a USB device or COM port.
       </p>
     </section>
 
@@ -62,7 +63,11 @@ const pairingFor = computed(() => ptt.prof.list.find((p) => p.id === ptt.pairTar
     <section v-if="profiles.length" class="panel p-4" aria-labelledby="sp-title">
       <div id="sp-title" class="panel-title">Your speakerphones</div>
       <p class="mb-3 text-xs text-zinc-500">
-        Each one keeps its own PTT button, talk mode, speaker and microphone{{ ptt.serial.supported ? ', and the port its button comes in on' : '' }}. Changes are saved automatically. Click a name to rename it.
+        Each one keeps its own PTT button, talk mode, speaker and microphone{{ ptt.serial.supported ? ', and the port its button comes in on' : '' }}. Saved on the node automatically, so every
+        computer you open this dashboard on has them; which one is in use is chosen on each computer. Click a name to rename it.
+      </p>
+      <p class="mb-2 text-xs" :class="ptt.onNode === 'offline' ? 'text-amber-300' : 'text-zinc-500'" role="status" data-node-state>
+        {{ { saved: '✓ Saved on the node', saving: 'Saving on the node…', offline: 'Not saved on the node yet (it can\'t be reached): kept in this browser and tried again', checking: '' }[ptt.onNode] }}
       </p>
       <ul class="space-y-2">
         <li

@@ -1,20 +1,35 @@
 /**
  * Speakerphone profiles (views/PttButton.vue, lib/ptt-button.js): each speakerphone or speaker mic the
  * user sets up keeps its own paired PTT button, its talk mode, its speaker and microphone, and (for a
- * Bluetooth speaker mic) the exact serial port its button came in on. Saved automatically in this
- * browser (localStorage), like everything else on that page, because the browser's own permission
- * for a USB/Bluetooth device or serial port is per browser too. Each profile has a name the user can edit.
+ * Bluetooth speaker mic) the exact serial port its button came in on. Each has a name the user can edit.
+ *
+ * Saved on the node (GET/PUT /api/ptt-profiles, backend/src/ptt-profiles.js), so every computer that opens
+ * the dashboard sees the same speakerphones. This browser keeps a copy (localStorage 'pttProfiles') to start
+ * with before the node answers, plus two things that are this computer's own: which profile is in use here
+ * ('active'), and its browser id ('pttBrowser') that keys the serial port remembered on this computer.
  *
  * Plain ESM with no Vue, so backend/test/ptt-profiles.test.js can run it under node.
  *
- * Stored under 'pttProfiles': { active: id | null, list: [profile] }
- * profile: { id, name, button, output: { id, label }, input: { id, label }, port: { index, info } | null, saved }
+ * profile: { id, name, button, output: { id, label }, input: { id, label }, ports: { [browserId]: { index, info } }, saved }
  *   button: what pairing learned (see ptt-button.js: kind, id, label, mode, ...)
- *   port.index: the port's place in navigator.serial.getPorts() when it was paired (getInfo() can't tell
- *   a mic's two Bluetooth COM ports apart, so the place in the browser's list of allowed ports is kept)
+ *   ports[browserId].index: the port's place in navigator.serial.getPorts() in that browser when it was paired
+ *   (getInfo() can't tell a mic's two Bluetooth COM ports apart, so the place in the browser's list of allowed
+ *   ports is kept; another computer has its own list, hence one entry per browser)
  */
 export const PROFILES_KEY = 'pttProfiles';
 export const OLD_BUTTON_KEY = 'pttButton'; // 1.1.21 - 1.1.23: one paired button, no profiles
+export const BROWSER_KEY = 'pttBrowser';
+
+/** This browser's own id (random, made once): keys the serial port remembered on this computer. */
+export function browserId(storage) {
+  let b = storage.getItem(BROWSER_KEY);
+  if (!b || !/^[A-Za-z0-9_-]{6,40}$/.test(b)) {
+    b = `b${Date.now().toString(36)}${Math.random().toString(36).slice(2, 8)}`;
+    storage.setItem(BROWSER_KEY, b);
+  }
+  return b;
+}
+export const portFor = (p, bid) => (p && p.ports && p.ports[bid]) || null;
 const NAME_MAX = 40;
 
 const clean = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -34,9 +49,11 @@ export function loadProfiles(storage) {
     st = null;
   }
   if (st && Array.isArray(st.list)) {
-    const list = st.list.filter(valid).map((p) => ({ ...p, name: clean(p.name).slice(0, NAME_MAX) || clean(p.button.label) || 'Speakerphone', output: dev(p.output), input: dev(p.input), port: p.port || null }));
+    const bid = browserId(storage);
+    const list = st.list.filter(valid).map((p) => fromNode(p, bid));
     const active = list.some((p) => p.id === st.active) ? st.active : null;
-    return { active, list };
+    const edited = st.edited && typeof st.edited === 'object' && !Array.isArray(st.edited) ? st.edited : {};
+    return { active, list, edited, deleted: Array.isArray(st.deleted) ? st.deleted : [] };
   }
   let old = null;
   try {
@@ -44,21 +61,91 @@ export function loadProfiles(storage) {
   } catch {
     old = null;
   }
-  if (!old || !old.kind || !old.id) return { active: null, list: [] };
+  if (!old || !old.kind || !old.id) return { active: null, list: [], edited: {}, deleted: [] };
   const p = {
     id: newId(),
     name: defaultName(old, null, []),
     button: old,
     output: dev({ id: storage.getItem('audioOutput') || '' }),
     input: dev({ id: storage.getItem('audioInput') || '' }),
-    port: null,
+    ports: {},
     saved: Date.now(),
+    local: true, // not on the node yet (the node drops this mark when it keeps it)
   };
-  return { active: p.id, list: [p] };
+  return { active: p.id, list: [p], edited: {}, deleted: [] };
+}
+
+// a profile as kept (node or the local copy); an older local copy's single "port" becomes this browser's
+function fromNode(p, bid) {
+  const ports = p.ports && typeof p.ports === 'object' ? { ...p.ports } : {};
+  if (p.port && bid && !ports[bid]) ports[bid] = p.port;
+  const { port, ...rest } = p;
+  return { ...rest, name: clean(p.name).slice(0, NAME_MAX) || clean(p.button.label) || 'Speakerphone', output: dev(p.output), input: dev(p.input), ports };
+}
+
+// ------------------------------------------------------------ changes made here, not on the node yet
+// Several computers share the node's list, so this browser never sends a stale list over it: it keeps what
+// it changed (edited: id -> a change number; deleted: ids; new ones carry local: true), and to save it reads
+// the node's list again and makes just those changes to it (mergeChanges). Kept in localStorage until the
+// node has them, so a change made just before the page closed, or while the node was down, still gets there.
+let seq = 0;
+export const hasChanges = (st) => Object.keys(st.edited || {}).length > 0 || (st.deleted || []).length > 0 || st.list.some((p) => p.local);
+function markEdited(st, id) {
+  st.edited = { ...(st.edited || {}), [id]: Date.now() * 1000 + (seq++ % 1000) };
+}
+/** What to clear once the node has the changes (snapshot taken before sending). */
+export const changesNow = (st) => ({ edited: { ...(st.edited || {}) }, deleted: [...(st.deleted || [])] });
+/** The node has the changes in snap and the profiles in sent (ids): forget them (one changed again meanwhile stays marked). */
+export function changesSent(st, snap, sent = []) {
+  const ids = new Set(sent);
+  st.list = st.list.map((p) => {
+    if (!p.local || !ids.has(p.id)) return p;
+    const { local, ...rest } = p;
+    return rest;
+  });
+  const e = { ...(st.edited || {}) };
+  for (const [id, n] of Object.entries(snap.edited)) if (e[id] === n) delete e[id];
+  st.edited = e;
+  st.deleted = (st.deleted || []).filter((id) => !snap.deleted.includes(id));
+}
+/** The node's list with this browser's changes made to it: what to send. */
+export function mergeChanges(st, list, bid) {
+  const node = (Array.isArray(list) ? list : []).filter(valid).map((p) => fromNode(p, bid));
+  const del = new Set(st.deleted || []);
+  const edited = st.edited || {};
+  const mine = new Map(st.list.map((p) => [p.id, p]));
+  const out = [];
+  for (const n of node) {
+    if (del.has(n.id)) continue;
+    const m = mine.get(n.id);
+    if (m && edited[n.id]) {
+      // this computer's change wins, but other computers' ports stay (this one's own port is this one's)
+      const ports = { ...(n.ports || {}), ...(m.ports || {}) };
+      if (!(m.ports || {})[bid]) delete ports[bid];
+      out.push({ ...m, ports });
+    } else out.push(n);
+  }
+  for (const m of st.list) if (m.local && !del.has(m.id) && !node.some((n) => n.id === m.id)) out.push(m);
+  st.list = out;
+  if (!st.list.some((p) => p.id === st.active)) st.active = null;
+  return out;
+}
+
+/**
+ * The node's list arrived (first load, or another computer changed it). With no changes waiting here the
+ * node's is used ('same'); the profile in use here stays in use if it is still there. With changes waiting,
+ * nothing is replaced: 'changes' (the caller sends them, merged into the node's list).
+ */
+export function fromNodeList(st, list, bid) {
+  if (!Array.isArray(list)) return 'keep';
+  if (hasChanges(st)) return 'changes';
+  st.list = list.filter(valid).map((p) => fromNode(p, bid));
+  if (!st.list.some((p) => p.id === st.active)) st.active = null;
+  return 'same';
 }
 
 export function saveProfiles(storage, st) {
-  storage.setItem(PROFILES_KEY, JSON.stringify({ active: st.active, list: st.list }));
+  storage.setItem(PROFILES_KEY, JSON.stringify({ active: st.active, list: st.list, edited: st.edited || {}, deleted: st.deleted || [] }));
   const a = activeProfile(st);
   // the older key keeps the active button, so going back to an older allstarVCR still finds it
   if (a) storage.setItem(OLD_BUTTON_KEY, JSON.stringify(a.button));
@@ -89,17 +176,20 @@ export function defaultName(button, output, list) {
  * Pairing was confirmed (named: see below). target: a profile id to re-pair ("Pair a different button" on that profile), or
  * null for a new profile. Returns the profile, now active.
  */
-export function saveFromPairing(st, { target = null, button, output = null, input = null, port = null, named = undefined }) {
+export function saveFromPairing(st, { target = null, button, output = null, input = null, port = null, browser = '', named = undefined }) {
   let p = target ? st.list.find((x) => x.id === target) : null;
   if (p) {
     p.button = button;
     if (output) p.output = dev(output);
     if (input) p.input = dev(input);
-    p.port = button.kind === 'serial' ? port : null;
+    p.ports = { ...(p.ports || {}) };
+    if (button.kind === 'serial' && port && browser) p.ports[browser] = port;
+    else if (browser) delete p.ports[browser];
     p.saved = Date.now();
+    markEdited(st, p.id);
   } else {
     // named: the speakerphone the button was matched to (its name makes a good profile name); by default the speaker in use
-    p = { id: newId(), name: defaultName(button, named === undefined ? output : named, st.list), button, output: dev(output), input: dev(input), port: button.kind === 'serial' ? port : null, saved: Date.now() };
+    p = { local: true, id: newId(), name: defaultName(button, named === undefined ? output : named, st.list), button, output: dev(output), input: dev(input), ports: button.kind === 'serial' && port && browser ? { [browser]: port } : {}, saved: Date.now() };
     st.list.push(p);
   }
   st.active = p.id;
@@ -113,11 +203,16 @@ export function renameProfile(st, id, name) {
   const n = clean(name).slice(0, NAME_MAX);
   if (n) p.name = n;
   p.saved = Date.now();
+  markEdited(st, id);
   return p.name;
 }
 
 export function removeProfile(st, id) {
-  st.list = st.list.filter((p) => p.id !== id);
+  const p = st.list.find((x) => x.id === id);
+  if (p && !p.local) st.deleted = [...new Set([...(st.deleted || []), id])]; // one never on the node needs no word to it
+  const { [id]: gone, ...rest } = st.edited || {};
+  st.edited = rest;
+  st.list = st.list.filter((x) => x.id !== id);
   if (st.active === id) st.active = null;
 }
 
@@ -134,8 +229,14 @@ export function updateActive(st, patch) {
   if (patch.output !== undefined && JSON.stringify(dev(patch.output)) !== JSON.stringify(p.output)) (p.output = dev(patch.output)), (changed = true);
   if (patch.input !== undefined && JSON.stringify(dev(patch.input)) !== JSON.stringify(p.input)) (p.input = dev(patch.input)), (changed = true);
   if (patch.mode && p.button.mode !== patch.mode) (p.button = { ...p.button, mode: patch.mode }), (changed = true);
-  if (patch.port !== undefined && JSON.stringify(patch.port) !== JSON.stringify(p.port)) (p.port = patch.port), (changed = true);
-  if (changed) p.saved = Date.now();
+  if (patch.port !== undefined && patch.browser && JSON.stringify(patch.port) !== JSON.stringify(portFor(p, patch.browser))) {
+    p.ports = { ...(p.ports || {}), [patch.browser]: patch.port };
+    changed = true;
+  }
+  if (changed) {
+    p.saved = Date.now();
+    markEdited(st, p.id);
+  }
   return changed;
 }
 

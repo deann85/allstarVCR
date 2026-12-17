@@ -24,20 +24,24 @@ import { reactive, watch } from 'vue';
 import { talk, setPressing, holdKey } from './talk';
 import { setMediaHook } from './media-keys';
 import { useSpeakerphoneOf, devices, setOutput, setInput } from './audio-devices';
-import { loadProfiles, saveProfiles, activeProfile, saveFromPairing, renameProfile as renameP, removeProfile, activateProfile, updateActive, pickDevice, portOrder } from './ptt-profiles';
+import { loadProfiles, saveProfiles, activeProfile, saveFromPairing, renameProfile as renameP, removeProfile, activateProfile, updateActive, pickDevice, portOrder, browserId, portFor, fromNodeList, hasChanges, mergeChanges, changesNow, changesSent } from './ptt-profiles';
 import { api } from './api';
+import { live } from './live';
 
 const PAIR_SECONDS = 30;
 const TAP_MS = 150; // a press shorter than this is a tap: the button doesn't report a real release
 
 // Speakerphone profiles (lib/ptt-profiles.js): one per speakerphone / speaker mic, each with its own
-// button, talk mode, speaker, microphone and serial port, saved automatically in this browser.
+// button, talk mode, speaker, microphone and serial port, saved automatically on the node (this browser
+// keeps a copy to start with, and which one is in use on this computer).
+const BID = browserId(localStorage);
 const firstProfiles = loadProfiles(localStorage);
 
 export const ptt = reactive({
   prof: firstProfiles, // { active, list }
   map: activeProfile(firstProfiles)?.button || null, // the active profile's button: { kind, id, label, mode: 'hold'|'toggle', ...details } or null
   pairTarget: null, // pairing for this profile's id (re-pair), or null (a new profile)
+  onNode: 'checking', // 'saved' (the node has them) | 'saving' | 'offline' (not saved on the node yet: tried again) | 'checking'
   pairing: false,
   pairLeft: 0, // seconds left to press it
   candidate: null, // what pairing heard: { kind, id, label, presses, released, tap, ...details }
@@ -88,8 +92,73 @@ function sendRaw(result) {
     .catch(() => {});
 }
 
-const save = () => saveProfiles(localStorage, ptt.prof);
-if (localStorage.getItem('pttProfiles') === null && ptt.prof.list.length) save(); // the older single button, moved into a profile
+// ------------------------------------------------------------ profiles on the node
+let pushTimer = null;
+let pushing = false;
+let pushAgain = false;
+/** Sends the list to the node (shortly after the last change, so typing a name isn't many saves). */
+function pushSoon(ms = 400) {
+  ptt.onNode = 'saving';
+  saveProfiles(localStorage, ptt.prof); // the changes are kept here until the node has them (sent on the next load if the page closes now)
+  clearTimeout(pushTimer);
+  pushTimer = setTimeout(push, ms);
+}
+async function push() {
+  pushTimer = null;
+  if (pushing) return void (pushAgain = true);
+  pushing = true;
+  try {
+    // the node's list as it is now (another computer may have changed it), with this browser's changes made to it
+    const snap = changesNow(ptt.prof);
+    const now = await api.get('/ptt-profiles');
+    const sent = mergeChanges(ptt.prof, now?.list, BID);
+    const r = await api.put('/ptt-profiles', { list: sent });
+    changesSent(ptt.prof, snap, sent.map((p) => p.id));
+    if (Array.isArray(r?.list)) adopt(r.list); // what the node kept (cleaned); changes made meanwhile stay waiting
+    saveProfiles(localStorage, ptt.prof);
+    ptt.onNode = hasChanges(ptt.prof) ? 'saving' : 'saved';
+  } catch {
+    ptt.onNode = 'offline'; // kept in this browser meanwhile; tried again below
+    clearTimeout(pushTimer);
+    pushTimer = setTimeout(push, 15000);
+  }
+  pushing = false;
+  if (pushAgain) {
+    pushAgain = false;
+    push();
+  }
+}
+/** The node's list: used here, the profile in use on this computer kept in use. */
+function adopt(list) {
+  const before = ptt.map?.id;
+  const r = fromNodeList(ptt.prof, list, BID);
+  if (r === 'changes' && !pushTimer && !pushing) pushSoon(0); // changes waiting here (older paired button, set up offline, made just before closing): send them
+  ptt.map = activeProfile(ptt.prof)?.button || null;
+  saveProfiles(localStorage, ptt.prof);
+  if (before !== ptt.map?.id && !ptt.pairing) {
+    // changed on another computer (re-paired or deleted): use what the node has now
+    if (talk.pressing) setPressing(false);
+    closeSerial().then(() => (ptt.map?.kind === 'serial' ? reopenSerial() : ptt.map?.kind === 'hid' ? reopenHid() : null));
+    mediaNeeded();
+  }
+}
+async function fromNode() {
+  if (pushTimer || pushing) return; // our own change is on its way: the node's answer to it will do
+  if (hasChanges(ptt.prof)) return push(); // changed here but the node never got it (page closed at once, node down, older settings): send now
+  try {
+    const r = await api.get('/ptt-profiles');
+    if (!pushTimer && !pushing) adopt(r?.list);
+    if (ptt.onNode === 'checking' || ptt.onNode === 'offline') ptt.onNode = pushTimer || pushing ? 'saving' : 'saved';
+  } catch {
+    if (ptt.onNode === 'checking') ptt.onNode = 'offline';
+  }
+}
+const save = () => pushSoon();
+if (typeof window !== 'undefined') {
+  // first load, and whenever another computer changes them (the node says so over the live socket)
+  watch(() => live.rev.pttProfiles, fromNode);
+  fromNode();
+}
 
 const devOf = (id, list) => ({ id: id || '', label: (list.find((d) => d.id === id) || {}).label || '' });
 let applying = false;
@@ -402,6 +471,10 @@ function onSerialMessage(bytes) {
   if (m?.kind !== 'serial') return;
   if (msg === m.downMsg) {
     signal({ kind: 'serial', id: m.id, label }, true);
+    // the button came in on this port: it is the one to open first on this computer from now on
+    if (serPort && ptt.serial.index >= 0 && portFor(activeProfile(ptt.prof), BID)?.index !== ptt.serial.index) {
+      if (updateActive(ptt.prof, { port: { index: ptt.serial.index, info: serPort.getInfo?.() || {} }, browser: BID })) save();
+    }
     if (!m.upMsg) setTimeout(() => signal({ kind: 'serial', id: m.id, label }, false), 300); // tap only: ready for the next press
   } else if (m.upMsg && msg === m.upMsg) signal({ kind: 'serial', id: m.id, label }, false);
 }
@@ -500,7 +573,7 @@ async function reopenSerial() {
   ptt.serial.count = ports.length;
   const quiet = ptt.serial.error;
   // the profile's own port first (the one its button came in on), then the mic's other port, then the rest
-  const order = portOrder(ports.map((p) => p.getInfo?.() || {}), activeProfile(ptt.prof)?.port);
+  const order = portOrder(ports.map((p) => p.getInfo?.() || {}), portFor(activeProfile(ptt.prof), BID));
   for (const i of order) if (await openSerial(ports[i], i)) return;
   if (quiet) ptt.serial.error = quiet;
 }
@@ -550,6 +623,7 @@ export function confirmPairing(mode) {
     // name it after the speakerphone when its button came from it (not a plain keyboard key, e.g. a foot switch)
     named: sp?.output && !(button.kind === 'key' && !/^(Media|Audio|Microphone)/.test(button.code || button.key)) ? devOf(sp.output, devices.outputs) : null,
     port: button.kind === 'serial' && ptt.serial.index >= 0 ? { index: ptt.serial.index, info: serPort?.getInfo?.() || {} } : null,
+    browser: BID,
   });
   ptt.map = p.button;
   save();
@@ -611,7 +685,7 @@ export async function useOtherPort() {
     const i = (Math.max(from, 0) + k) % ports.length;
     if (i === from) continue;
     if (await openSerial(ports[i], i)) {
-      if (updateActive(ptt.prof, { port: { index: i, info: ports[i].getInfo?.() || {} } })) save();
+      if (updateActive(ptt.prof, { port: { index: i, info: ports[i].getInfo?.() || {} }, browser: BID })) save();
       return true;
     }
   }
