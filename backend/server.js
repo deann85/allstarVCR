@@ -72,6 +72,7 @@ const { DvFeed } = require('./src/dv-feed');
 const remember = require('./src/remember');
 const favs = require('./src/favorites');
 const pttProfiles = require('./src/ptt-profiles');
+const uiPrefs = require('./src/ui-prefs');
 const remoteAllowed = parseAllowList(cfg.dashboardAllowIps);
 // True when a request reached us on a public address and isn't from an allow-listed remote address.
 const onPublicAddress = (req) =>
@@ -535,6 +536,16 @@ api.put('/ptt-profiles', wrap((req) => {
   store.save();
   broadcast('changed', 'pttProfiles');
   return { list: store.data.pttProfiles };
+}));
+
+// Screen choices (theme, clock, views): kept on the node so a cleared browser cache, another computer or a
+// phone opens with the same look (src/ui-prefs.js). A browser sends only the choices it changed.
+api.get('/ui-prefs', wrap(() => ({ prefs: store.data.uiPrefs || {}, saved: Boolean(store.data.uiPrefs) })));
+api.put('/ui-prefs', wrap((req) => {
+  store.data.uiPrefs = uiPrefs.merge(store.data.uiPrefs, req.body?.set);
+  store.save();
+  broadcast('changed', 'uiPrefs');
+  return { prefs: store.data.uiPrefs, saved: true };
 }));
 
 // "Forget this browser": drops the saved login cookie. The browser may still hold the login-box

@@ -495,11 +495,11 @@ hamVCR records DMR, System Fusion, D-STAR, P25, NXDN and M17 the way AllStarVCR 
 ## Themes and club branding
 
 ### Themes
-<!-- index-only: Colors, changing; Dark and light looks; High contrast; Night vision; Text size; Sharing a theme -->
+<!-- index-only: Colors, changing; Dark and light looks; High contrast; Night vision; Text size; Sharing a theme; Clearing the browser cache; Theme, on one browser only -->
 
 Open **Themes** and click any of the 21 built-in looks to use it. There are dark, light, colorful and retro themes, plus High contrast, Night vision and Field day.
 
-- A theme is saved in that browser only, so each phone or computer keeps its own.
+- Your theme is saved on the node, so every computer and phone that opens the dashboard gets it, even after clearing the browser. To use a different theme on one phone or computer, tick **Use a different theme on this browser only**.
 - Click **Customize** under a theme to make your own. Pick colors, lettering, corners, text size and brightness while you watch the preview, then click **Save and use**.
 - **Share** copies a code for a friend. To use a friend's code, paste it in the box under the theme list and click **Open it**.
 

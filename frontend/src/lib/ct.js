@@ -174,6 +174,45 @@ const loadPrefs = () => {
   }
 };
 export const prefs = reactive({ h24: false, theme: 'dark', ...loadPrefs() });
+// Up to 1.1.24 some screen choices had keys of their own in this browser: brought in here once, so they
+// go to the node with the rest (lib/node-prefs.js). The old keys are left alone for an older version.
+(function bringInOldKeys() {
+  if (prefs.oldKeysIn) return;
+  const get = (k) => {
+    try {
+      return localStorage.getItem(k);
+    } catch {
+      return null;
+    }
+  };
+  const parsed = (k) => {
+    try {
+      return JSON.parse(get(k));
+    } catch {
+      return null;
+    }
+  };
+  const set = (name, v) => v !== null && v !== undefined && !(name in prefs) && (prefs[name] = v);
+  set('favView', parsed('fav-view'));
+  set('favCollapsed', parsed('fav-collapsed'));
+  set('favColor', parsed('fav-color'));
+  set('recCollapsed', parsed('rec-collapsed'));
+  set('coverage', parsed('asl-coverage'));
+  set('schedulerView', get('asl-scheduler-view'));
+  set('annVoice', get('annVoice'));
+  if (get('annSpeaker') !== null && Number.isInteger(Number(get('annSpeaker')))) set('annSpeaker', Number(get('annSpeaker')));
+  try {
+    const presets = {};
+    for (let i = 0; i < localStorage.length; i++) {
+      const m = /^radioPreset-(\d{1,7})$/.exec(localStorage.key(i));
+      if (m && localStorage.getItem(m[0])) presets[m[1]] = localStorage.getItem(m[0]);
+    }
+    if (Object.keys(presets).length) set('radioPreset', presets);
+  } catch {
+    /* storage unavailable */
+  }
+  prefs.oldKeysIn = true;
+})();
 watch(
   prefs,
   (v) => {

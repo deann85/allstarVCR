@@ -3,7 +3,7 @@
  * Favorites · Speed Dial (Dashboard). Favorites show in the order the user set (Organize), as cards
  * or a compact list. Color tags and folders are optional; with folders, favorites not in one come
  * first and each folder can be collapsed. Search and the color filter help with long lists.
- * View, collapsed folders and filter are remembered per browser.
+ * View, collapsed folders and filter are screen choices kept on the node (lib/node-prefs.js).
  */
 import { ref, reactive, computed, onMounted, watch } from 'vue';
 import { api } from '../lib/api';
@@ -12,39 +12,22 @@ import { attempt } from '../lib/toast';
 import { favorites, loadFavorites, FAV_COLORS, colorLabel } from '../lib/favorites';
 import FavCard from './FavCard.vue';
 import FavOrganizer from './FavOrganizer.vue';
+import { prefs } from '../lib/ct';
 
 onMounted(loadFavorites);
 
-const stored = (k, d) => {
-  try {
-    return JSON.parse(localStorage.getItem(k)) ?? d;
-  } catch {
-    return d;
-  }
-};
-const keep = (k, v) => {
-  try {
-    localStorage.setItem(k, JSON.stringify(v));
-  } catch {
-    /* storage unavailable */
-  }
-};
-
 const organizing = ref(false);
-const view = ref(stored('fav-view', 'cards')); // 'cards' | 'list'
-watch(view, (v) => keep('fav-view', v));
-const collapsed = ref(new Set(stored('fav-collapsed', [])));
+const view = computed({ get: () => (prefs.favView === 'list' ? 'list' : 'cards'), set: (v) => (prefs.favView = v) });
+const collapsed = computed(() => new Set(Array.isArray(prefs.favCollapsed) ? prefs.favCollapsed : []));
 function toggleFolder(name) {
   const c = new Set(collapsed.value);
   c.has(name) ? c.delete(name) : c.add(name);
-  collapsed.value = c;
-  keep('fav-collapsed', [...c]);
+  prefs.favCollapsed = [...c];
 }
 
 // --- filter
 const search = ref('');
-const colorFilter = ref(stored('fav-color', ''));
-watch(colorFilter, (v) => keep('fav-color', v));
+const colorFilter = computed({ get: () => prefs.favColor || '', set: (v) => (prefs.favColor = v) });
 const usedColors = computed(() => FAV_COLORS.filter((c) => favorites.list.some((f) => f.color === c.key)));
 watch(usedColors, (u) => {
   if (colorFilter.value && !u.some((c) => c.key === colorFilter.value)) colorFilter.value = '';

@@ -139,16 +139,11 @@ async function resetPic() {
   load();
 }
 const folderNames = computed(() => folders.value.map((f) => f.name).sort((a, b) => a.localeCompare(b)));
-const collapsed = ref(new Set(JSON.parse(localStorage.getItem('rec-collapsed') || '[]')));
+const collapsed = computed(() => new Set(Array.isArray(prefs.recCollapsed) ? prefs.recCollapsed : [])); // kept on the node
 function toggleFolder(name) {
   const c = new Set(collapsed.value);
   c.has(name) ? c.delete(name) : c.add(name);
-  collapsed.value = c;
-  try {
-    localStorage.setItem('rec-collapsed', JSON.stringify([...c]));
-  } catch {
-    /* storage unavailable */
-  }
+  prefs.recCollapsed = [...c];
 }
 
 const statusCls = {

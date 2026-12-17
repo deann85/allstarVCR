@@ -1,7 +1,8 @@
 <script setup>
 /**
  * Themes: pick a built-in theme, or make your own (ThemeEditor) from any of them, with a live
- * preview. Everything is saved in this browser only. Themes can be shared as a text code.
+ * preview. Saved on the node (lib/node-prefs.js), so every computer and phone that opens this dashboard
+ * gets the same look, unless "this browser only" is ticked here. Themes can be shared as a text code.
  */
 import { computed, nextTick, ref } from 'vue';
 import ThemePreview from '../components/ThemePreview.vue';
@@ -13,7 +14,7 @@ import { toast } from '../lib/toast';
 import { THEMES, RECIPES, GROUPS, recipeOf, shareCode, readShareCode } from '../lib/theme';
 
 const clubOn = computed(() => Boolean(branding.value && !prefs.themeChosen));
-// Choosing a theme by hand (even the one already selected) means this browser keeps it over the club's colours.
+// Choosing a theme by hand (even the one already selected) means it is kept over the club's colours.
 const choose = (id) => {
   prefs.theme = id;
   prefs.themeChosen = true;
@@ -82,8 +83,13 @@ function importCode() {
   <div class="mx-auto max-w-6xl space-y-5">
     <div class="flex flex-wrap items-baseline gap-x-3 gap-y-1">
       <h1 class="text-xl font-bold text-zinc-100">Themes</h1>
-      <span class="text-sm text-zinc-500">Using <span class="text-amber-400">{{ clubOn ? `${branding.name} colours` : current }}</span>. Saved in this browser only: each phone or computer keeps its own.</span>
+      <span class="text-sm text-zinc-500" data-theme-where>Using <span class="text-amber-400">{{ clubOn ? `${branding.name} colours` : current }}</span>.
+        {{ prefs.themeHere ? 'Kept in this browser only.' : 'Saved on the node: every computer and phone that opens this dashboard gets it, even after clearing the browser.' }}</span>
     </div>
+    <label class="flex items-start gap-2 text-sm text-zinc-400">
+      <input v-model="prefs.themeHere" type="checkbox" class="mt-1" />
+      <span>Use a different theme on this browser only <span class="text-zinc-500">(for example a bigger text size on one phone). Your own themes are still shared.</span></span>
+    </label>
 
     <div v-if="branding" class="panel flex flex-wrap items-center gap-3 p-3 text-sm">
       <img :src="branding.logo" alt="" class="h-8 max-w-[5rem] object-contain" />

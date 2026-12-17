@@ -64,9 +64,9 @@ const installedVoices = computed(() => (tts.value?.voices || []).filter((v) => v
 const f = reactive({
   title: '',
   text: '',
-  voice: localStorage.getItem('annVoice') || 'en_US-amy-low',
+  voice: prefs.annVoice || 'en_US-amy-low', // the voice and speaker last used: kept on the node
   speed: 1,
-  speaker: Number(localStorage.getItem('annSpeaker') || 0),
+  speaker: Number.isInteger(prefs.annSpeaker) ? prefs.annSpeaker : 0,
   script: '',
 });
 const fields = reactive({ CALL: '', NODE: '', NET: '', DAY: '', TIME: '', CLUB: '' });
@@ -82,10 +82,10 @@ watch(installedVoices, (list) => {
   if (list.length && !list.some((v) => v.id === f.voice)) f.voice = list[0].id;
 });
 watch(() => f.voice, (v, old) => {
-  localStorage.setItem('annVoice', v);
+  prefs.annVoice = v;
   if (old) f.speaker = 0;
 });
-watch(() => f.speaker, (n) => localStorage.setItem('annSpeaker', String(n)));
+watch(() => f.speaker, (n) => (prefs.annSpeaker = n));
 const voiceInfo = computed(() => (tts.value?.voices || []).find((v) => v.id === f.voice) || null);
 const speakers = computed(() => voiceInfo.value?.speakers || null);
 const voiceTag = (v) => [v.gender, v.quality && v.quality !== 'medium' ? `${v.quality.replace('x_', 'extra ')} quality` : '', v.speakers ? `${v.speakers.length} speakers` : ''].filter(Boolean).join(', ');
