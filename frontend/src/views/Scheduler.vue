@@ -12,8 +12,7 @@ import CronImportCard from '../components/CronImportCard.vue';
 import CoverageView from '../components/CoverageView.vue';
 
 // List or Coverage (gaps and overlaps over the coming days), remembered in this browser.
-const view = ref(localStorage.getItem('asl-scheduler-view') === 'coverage' ? 'coverage' : 'list');
-watch(view, (v) => localStorage.setItem('asl-scheduler-view', v));
+const view = computed({ get: () => (prefs.schedulerView === 'coverage' ? 'coverage' : 'list'), set: (v) => (prefs.schedulerView = v) }); // kept on the node
 
 const schedules = ref([]);
 const editing = ref(null);

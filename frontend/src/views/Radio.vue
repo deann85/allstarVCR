@@ -3,6 +3,7 @@ import { ref, reactive, computed, onMounted, onUnmounted, watch } from 'vue';
 import { api } from '../lib/api';
 import { live } from '../lib/live';
 import { attempt, toast } from '../lib/toast';
+import { prefs } from '../lib/ct';
 
 /**
  * Radio setup: the USB radio interface (SimpleUSB) and, for HotSpotRadio-USB / SHARI boards, the
@@ -35,7 +36,7 @@ async function load() {
     saved.value = { ...(v.value.settings || {}) };
     for (const k of Object.keys(form)) delete form[k];
     Object.assign(form, saved.value);
-    presetKey.value = localStorage.getItem(`radioPreset-${node.value}`) || '';
+    presetKey.value = prefs.radioPreset?.[node.value] || ''; // the interface picked for this node: kept on the node
   } catch (e) {
     toast(e.message, 'error');
   } finally {
@@ -87,10 +88,11 @@ function liveApply(keys) {
     }
   }, 300);
 }
+const rememberPreset = () => (prefs.radioPreset = { ...(prefs.radioPreset || {}), [node.value]: presetKey.value });
 function applyPreset() {
   if (!preset.value) return;
   Object.assign(form, preset.value.settings);
-  localStorage.setItem(`radioPreset-${node.value}`, presetKey.value);
+  rememberPreset();
   toast('Preset filled in. Check it, then Save.', 'ok');
 }
 function useLevels() {
@@ -128,7 +130,7 @@ async function runCheck() {
   const started = Date.now();
   try {
     check.value = await api.post('/radio/check', { node: node.value, preset: presetKey.value, port: mod.port });
-    if (presetKey.value) localStorage.setItem(`radioPreset-${node.value}`, presetKey.value);
+    if (presetKey.value) rememberPreset();
     if (check.value.helper) v.value = { ...v.value, helper: check.value.helper };
   } catch (e) {
     toast(e.message, 'error');

@@ -1,5 +1,6 @@
 /**
- * The theme of this browser (Themes page), saved with the other per-browser preferences. Applied as
+ * The theme (Themes page), saved with the other screen choices: on the node (lib/node-prefs.js), with a
+ * copy in this browser. Applied as
  * <html data-theme="..."> before the app mounts, so the page never starts in the wrong colours.
  *
  * Built-in themes: CSS made at build time (src/themes.js, tailwind.config.js).
@@ -9,6 +10,7 @@
 import { watch } from 'vue';
 import { prefs } from './ct';
 import { live } from './live';
+import { fromNode } from './node-prefs';
 import { THEMES, RECIPES, GROUPS } from '../themes';
 import { themeVars, cleanRecipe, contrast } from '../theme-build';
 
@@ -96,7 +98,8 @@ export function initTheme() {
   watch(() => [prefs.theme, JSON.stringify(customOf(prefs.theme)), live.config?.branding?.rev, prefs.themeChosen], () => apply(prefs.theme));
   // Picking a theme by hand means this browser keeps it, whatever colours a branding pack asks for.
   let ready = false;
-  watch(() => prefs.theme, () => ready && (prefs.themeChosen = true));
+  // A theme that came from the node (picked on another computer) is not a pick by hand here.
+  watch(() => prefs.theme, () => ready && !fromNode('theme') && (prefs.themeChosen = true));
   setTimeout(() => (ready = true), 0);
   // "Match this device" follows the device switching between light and dark.
   window.matchMedia?.('(prefers-color-scheme: light)').addEventListener?.('change', () => prefs.theme === 'system' && apply('system'));

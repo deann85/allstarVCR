@@ -23,6 +23,7 @@ import { setTimeZone } from './lib/ct';
 import './style.css';
 import { initTheme } from './lib/theme';
 import { initBranding } from './lib/branding';
+import { startNodePrefs } from './lib/node-prefs';
 
 initTheme();
 initBranding();
@@ -32,6 +33,8 @@ if (location.pathname === '/scene') {
   import('./views/Scene.vue').then(({ default: Scene }) => createApp(Scene).mount('#app'));
 } else start();
 function start() {
+// Theme, clock and views: kept on the node, not only in this browser (lib/node-prefs.js).
+startNodePrefs();
 const router = createRouter({
   history: createWebHistory(),
   routes: [

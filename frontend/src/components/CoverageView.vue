@@ -11,17 +11,10 @@ import { toBlocks, dayCoverage, candidates, suggestFor, summarize, fmtSpan, part
 const props = defineProps({ schedules: { type: Array, default: () => [] } });
 const emit = defineEmits(['edit', 'add']);
 
-// ---- options (remembered in this browser)
-const KEY = 'asl-coverage';
-const saved = (() => {
-  try {
-    return JSON.parse(localStorage.getItem(KEY) || '{}');
-  } catch {
-    return {};
-  }
-})();
-const opt = reactive({ zone: 'node', span: 7, onlyProblems: false, countAll: false, suggest: true, ...saved });
-watch(opt, () => localStorage.setItem(KEY, JSON.stringify(opt)), { deep: true });
+// ---- options (screen choices kept on the node, lib/node-prefs.js)
+const opt = reactive({ zone: 'node', span: 7, onlyProblems: false, countAll: false, suggest: true, ...(prefs.coverage || {}) });
+watch(opt, () => (prefs.coverage = { ...opt }), { deep: true });
+watch(() => prefs.coverage, (c) => c && Object.assign(opt, c), { deep: true });
 
 const viewTz = computed(() => (opt.zone === 'UTC' ? 'UTC' : tz.id));
 const today = ref(partsIn(viewTz.value, Date.now()).date);
