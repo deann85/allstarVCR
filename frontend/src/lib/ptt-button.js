@@ -27,6 +27,7 @@ import { useSpeakerphoneOf, devices, setOutput, setInput } from './audio-devices
 import { loadProfiles, saveProfiles, activeProfile, saveFromPairing, renameProfile as renameP, removeProfile, activateProfile, updateActive, pickDevice, portOrder, browserId, portFor, fromNodeList, hasChanges, mergeChanges, changesNow, changesSent } from './ptt-profiles';
 import { api } from './api';
 import { live } from './live';
+import { matchDevice } from './known-ptt-devices';
 
 const PAIR_SECONDS = 30;
 const TAP_MS = 150; // a press shorter than this is a tap: the button doesn't report a real release
@@ -62,6 +63,7 @@ export const ptt = reactive({
     count: 0, // how many ports this browser is allowed to open
   },
   mediaSupported: typeof navigator !== 'undefined' && Boolean(navigator.mediaSession),
+  recognized: null, // a known ham-radio speaker mic matched by name (lib/known-ptt-devices.js), or null
   raw: [], // while pairing: everything the browser received, newest last (shown on the page, sent to the node's log)
 });
 
@@ -188,6 +190,25 @@ watch(
     if (updateActive(ptt.prof, { output: out, input: inp })) save();
   }
 );
+
+// ------------------------------------------------------------ recognise a known ham-radio mic
+// Only names the browser can see on its own (a WebHID device's name, the audio devices' labels, what a
+// learned button already carries) — nothing the user has to tell us. Drives the tip shown while pairing
+// and the profile's first name. See lib/known-ptt-devices.js.
+function recoNames() {
+  const out = [];
+  if (ptt.hid.device?.name) out.push(ptt.hid.device.name);
+  if (ptt.candidate?.product) out.push(ptt.candidate.product);
+  if (ptt.candidate?.label) out.push(ptt.candidate.label);
+  if (ptt.map?.product) out.push(ptt.map.product);
+  for (const d of devices.outputs) out.push(d.label);
+  for (const d of devices.inputs) out.push(d.label);
+  return out;
+}
+function updateRecognized() {
+  ptt.recognized = matchDevice(recoNames());
+}
+watch(() => [ptt.hid.device?.name, ptt.candidate?.id, ptt.map?.id, devices.outputs.length, devices.inputs.length, devices.named], updateRecognized, { immediate: true });
 
 // ------------------------------------------------------------ names people recognise
 const KEY_NAMES = {
@@ -624,6 +645,8 @@ export function confirmPairing(mode) {
     input: sp?.input ? devOf(sp.input, devices.inputs) : devOf(devices.input, devices.inputs),
     // name it after the speakerphone when its button came from it (not a plain keyboard key, e.g. a foot switch)
     named: sp?.output && !(button.kind === 'key' && !/^(Media|Audio|Microphone)/.test(button.code || button.key)) ? devOf(sp.output, devices.outputs) : null,
+    // a recognised ham-radio mic gives the profile a name people know ("INRICO B02"), ahead of a generic speaker label
+    nameHint: ptt.recognized ? ptt.recognized.name : '',
     port: button.kind === 'serial' && ptt.serial.index >= 0 ? { index: ptt.serial.index, info: serPort?.getInfo?.() || {} } : null,
     browser: BID,
   });

@@ -156,15 +156,18 @@ export const activeProfile = (st) => st.list.find((p) => p.id === st.active) || 
 
 /**
  * A first name for a new profile: the speakerphone's own name when its speaker is known
- * ("Headset (TID-MIC-Q2L Hands-Free)" -> "TID-MIC-Q2L"), else what its button is. Never the same as another.
+ * ("Headset (TID-MIC-Q2L Hands-Free)" -> "TID-MIC-Q2L", which keeps the exact unit), else a recognised
+ * ham-radio mic's name from hint ("INRICO B01 / B02", for a button with no audio of its own), else what
+ * its button is. Never the same as another.
  */
-export function defaultName(button, output, list) {
+export function defaultName(button, output, list, hint) {
   let base = '';
   const l = clean(output?.label);
   if (l && !/^(speaker|microphone) \d+$/i.test(l) && !/realtek|default|communications/i.test(l)) {
     const inner = /\(([^()]+)\)\s*$/.exec(l);
     base = clean((inner ? inner[1] : l).replace(/\b(hands-?free|stereo|headset|headphones|speakers?|microphone|bluetooth|audio)\b/gi, '').replace(/[()]/g, ''));
   }
+  if (!base) base = clean(hint); // a recognised mic (no usable speaker label, e.g. a button-only PTT)
   if (!base) base = button?.kind === 'serial' ? 'Bluetooth speaker mic' : clean(button?.product) || clean(button?.label) || 'Speakerphone';
   base = base.slice(0, NAME_MAX - 3);
   const taken = new Set(list.map((p) => p.name.toLowerCase()));
@@ -176,7 +179,7 @@ export function defaultName(button, output, list) {
  * Pairing was confirmed (named: see below). target: a profile id to re-pair ("Pair a different button" on that profile), or
  * null for a new profile. Returns the profile, now active.
  */
-export function saveFromPairing(st, { target = null, button, output = null, input = null, port = null, browser = '', named = undefined }) {
+export function saveFromPairing(st, { target = null, button, output = null, input = null, port = null, browser = '', named = undefined, nameHint = '' }) {
   let p = target ? st.list.find((x) => x.id === target) : null;
   if (p) {
     p.button = button;
@@ -189,7 +192,7 @@ export function saveFromPairing(st, { target = null, button, output = null, inpu
     markEdited(st, p.id);
   } else {
     // named: the speakerphone the button was matched to (its name makes a good profile name); by default the speaker in use
-    p = { local: true, id: newId(), name: defaultName(button, named === undefined ? output : named, st.list), button, output: dev(output), input: dev(input), ports: button.kind === 'serial' && port && browser ? { [browser]: port } : {}, saved: Date.now() };
+    p = { local: true, id: newId(), name: defaultName(button, named === undefined ? output : named, st.list, nameHint), button, output: dev(output), input: dev(input), ports: button.kind === 'serial' && port && browser ? { [browser]: port } : {}, saved: Date.now() };
     st.list.push(p);
   }
   st.active = p.id;

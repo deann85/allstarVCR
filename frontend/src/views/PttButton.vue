@@ -7,6 +7,7 @@ import { computed, onMounted, onUnmounted } from 'vue';
 import { devices, refreshDevices, allowNames, setOutput, setInput } from '../lib/audio-devices';
 import { talk, armTalk } from '../lib/talk';
 import { ptt, startPairing, stopPairing, confirmPairing, setMode, forgetButton, connectHid, connectSerial, canHold, useProfile, renameProfile, deleteProfile, useOtherPort } from '../lib/ptt-button';
+import { PTT_REFERENCE } from '../lib/known-ptt-devices';
 
 onMounted(refreshDevices);
 onUnmounted(() => ptt.pairing && stopPairing());
@@ -34,6 +35,10 @@ const c = computed(() => ptt.candidate);
 const holdPossible = computed(() => c.value && canHold(c.value));
 const modeWords = (m) => (m === 'toggle' ? 'Press once to talk, press again to stop' : 'Hold to talk, let go to stop');
 const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', serial: 'a Bluetooth serial message' };
+
+// a recognised ham-radio mic (lib/known-ptt-devices.js): tip while pairing + recommended talk mode
+const reco = computed(() => ptt.recognized);
+const channelWords = { 'ble-hid': 'Bluetooth-LE button', serial: 'Bluetooth serial mic', media: 'media-key button', hfp: 'phone-call (hands-free) button', key: 'keyboard-style button' };
 
 // speakerphone profiles (lib/ptt-profiles.js)
 const profiles = computed(() => ptt.prof.list);
@@ -199,6 +204,18 @@ const pairingFor = computed(() => ptt.prof.list.find((p) => p.id === ptt.pairTar
       <!-- pairing -->
       <div v-else class="space-y-3" role="region" aria-label="Pairing the PTT button">
         <p class="text-xs text-zinc-400">{{ pairingFor ? `New button for "${pairingFor.name}".` : 'This makes a new speakerphone: you can rename it afterwards.' }}</p>
+        <!-- a known ham-radio mic was spotted by name -->
+        <div
+          v-if="reco"
+          class="rounded-md border p-3 text-sm"
+          :class="reco.works === false ? 'border-red-500/40 bg-red-500/10 text-red-100' : 'border-sky-500/40 bg-sky-500/10 text-sky-100'"
+          role="status"
+          data-reco
+        >
+          <div class="font-semibold">{{ reco.works === false ? '⚠ ' : '✓ ' }}Looks like a {{ reco.name }} ({{ channelWords[reco.channel] || reco.channel }}).</div>
+          <div class="mt-1 text-xs text-zinc-200">{{ reco.tip }}</div>
+          <div v-if="reco.works !== false" class="mt-1 text-xs text-zinc-300">Recommended: {{ modeWords(reco.mode) }}.</div>
+        </div>
         <div v-if="!c" class="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-100" role="status">
           <span class="h-2 w-2 animate-pulse rounded-full bg-amber-400"></span>
           Press the PTT button on the speakerphone now… ({{ ptt.pairLeft }} s)
@@ -212,8 +229,8 @@ const pairingFor = computed(() => ptt.prof.list.find((p) => p.id === ptt.pairTar
             <template v-if="c.kind !== 'media'"> {{ holdPossible ? 'It reports when you let go, so hold-to-talk works.' : c.released ? 'It only sends a quick tap.' : '' }}</template>
           </div>
           <div class="flex flex-wrap gap-2">
-            <button v-if="holdPossible" class="btn btn-primary btn-xs" @click="confirmPairing('hold')">Yes, that's my PTT · hold to talk</button>
-            <button class="btn btn-xs" :class="!holdPossible && 'btn-primary'" @click="confirmPairing('toggle')">Yes, that's my PTT · press on / press off</button>
+            <button v-if="holdPossible" class="btn btn-xs" :class="(!reco || reco.mode !== 'toggle') && 'btn-primary'" @click="confirmPairing('hold')">Yes, that's my PTT · hold to talk</button>
+            <button class="btn btn-xs" :class="(!holdPossible || reco?.mode === 'toggle') && 'btn-primary'" @click="confirmPairing('toggle')">Yes, that's my PTT · press on / press off</button>
             <button class="btn btn-ghost btn-xs" @click="startPairing(ptt.pairTarget)">No, try again</button>
           </div>
         </div>
@@ -251,6 +268,33 @@ const pairingFor = computed(() => ptt.prof.list.find((p) => p.id === ptt.pairTar
         </div>
         <button class="btn btn-ghost btn-xs" @click="stopPairing">Cancel</button>
       </div>
+
+      <!-- reference: known ham-radio speaker mics & PTT buttons -->
+      <details class="mt-4 rounded-md border border-zinc-800 bg-zinc-950/60 text-sm" data-known-mics>
+        <summary class="cursor-pointer px-3 py-2 font-semibold text-zinc-300">Known ham-radio speaker mics &amp; PTT buttons</summary>
+        <div class="space-y-2 px-3 pb-3">
+          <p class="text-xs text-zinc-500">
+            Any button works once you press it to pair it — it doesn't have to be on this list. These are popular mics allstarVCR recognises by name and already knows how to set up.
+          </p>
+          <ul class="space-y-2">
+            <li v-for="d in PTT_REFERENCE" :key="d.id" class="rounded-md border border-zinc-800 p-2">
+              <div class="flex flex-wrap items-center gap-2">
+                <span class="font-semibold text-zinc-200">{{ d.name }}</span>
+                <span class="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] uppercase tracking-wide text-zinc-400">{{ channelWords[d.channel] || d.channel }}</span>
+                <span
+                  class="rounded px-1.5 py-0.5 text-[10px]"
+                  :class="d.works === false ? 'bg-red-500/20 text-red-200' : 'bg-emerald-500/20 text-emerald-200'"
+                  >{{ d.works === false ? 'button can’t be read' : d.mode === 'toggle' ? 'press on / off' : 'hold to talk' }}</span
+                >
+              </div>
+              <div class="mt-1 text-xs text-zinc-400">{{ d.blurb }} {{ d.tip }}</div>
+            </li>
+          </ul>
+          <p class="text-xs text-zinc-500">
+            A button that rides the phone-call (hands-free) Bluetooth channel — some Pryme and BlueParrot headsets — can’t be read by any program; its audio still works, so use the space bar or the on-screen TX button to key.
+          </p>
+        </div>
+      </details>
     </section>
   </div>
 </template>
