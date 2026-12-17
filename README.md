@@ -745,6 +745,26 @@ For the project owner, on the server that hosts apt.allstarvcr.com:
 
 A branch released as a beta should be up to date with `main` (it carries the updater and helper
 code the testers' nodes run).
+### Help: the user guide in the dashboard
+
+**Help** in the main menu is the user guide, laid out like the Help of a desktop program: **Contents**,
+an A to Z **Index** and **Search** on the left, the guide on the right. It is part of the program, so it
+works with no internet and updates with the dashboard. A link can open one part of it, for example
+`http://node123456.local:8080/help#net-guide`.
+
+The text is one Markdown file, `frontend/src/help/user-guide.md`, read through `frontend/src/lib/guide.js`.
+The guide page on allstarvcr.com is made from the same file, so the two stay in step:
+
+```bash
+node tools/build-guide-page.mjs guide.html             # a whole page
+node tools/build-guide-page.mjs --fragment guide.html  # only the article, for a site with its own layout
+```
+
+Three comments in the Markdown steer it: `<!-- web-only -->` … `<!-- /web-only -->` (the install steps: on
+the website, not in the dashboard), `<!-- app-only -->` … `<!-- /app-only -->`, and
+`<!-- index: Term; Main, sub -->` under a heading for extra index entries (`index-only:` keeps the heading
+itself out of the index). When a feature changes, change its part of the guide in the same commit.
+
 ### Net Guide JSON
 
 Export/Import uses this shape (`days`: 0 = Sunday … 6 = Saturday; `start` is 24-hour time in your

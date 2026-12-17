@@ -93,6 +93,40 @@ body {
   .switch-on .switch-knob {
     @apply translate-x-[18px] bg-zinc-950;
   }
+  /* Help: the guide's text (made from Markdown, see lib/guide.js) and the lists that lead into it. */
+  .help-link {
+    @apply block rounded px-2 py-0.5 leading-snug transition hover:bg-zinc-800 hover:text-zinc-100;
+  }
+  .help-link-on {
+    @apply bg-zinc-800 text-amber-400;
+  }
+  .help-doc p {
+    @apply my-2 leading-relaxed text-zinc-300;
+  }
+  .help-doc ul {
+    @apply my-2 list-disc space-y-1 pl-6 leading-relaxed text-zinc-300;
+  }
+  .help-doc ol {
+    @apply my-2 list-decimal space-y-1 pl-6 leading-relaxed text-zinc-300;
+  }
+  .help-doc strong {
+    @apply font-semibold text-zinc-100;
+  }
+  .help-doc code {
+    @apply rounded bg-zinc-800 px-1 py-0.5 font-mono text-[0.85em] text-amber-300;
+  }
+  .help-doc .help-table {
+    @apply my-3 overflow-x-auto;
+  }
+  .help-doc table {
+    @apply w-full border-collapse text-left;
+  }
+  .help-doc th {
+    @apply border-b border-zinc-700 px-2 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-zinc-400;
+  }
+  .help-doc td {
+    @apply border-b border-zinc-800 px-2 py-1.5 align-top text-zinc-300;
+  }
 }
 
 /* thin dark scrollbars for the guide */
