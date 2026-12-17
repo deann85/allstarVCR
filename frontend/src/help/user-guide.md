@@ -71,12 +71,12 @@ Bringing a node back? If you have an AllStarVCR backup, the setup page can resto
 <!-- /web-only -->
 
 ### Open the dashboard
-<!-- index: Dashboard, opening; Address of the dashboard; Logging in; Forget this browser; Port 8080 -->
+<!-- index: Dashboard, opening; Address of the dashboard; Logging in; Logging out; Port 8080 -->
 
 - The address is your node's name, then .local, then port 8080. For node 123456 that is `http://node123456.local:8080`.
 - If that doesn't open, find the node's IP address in your router's device list and use it with port 8080.
 - Log in with the dashboard login you chose. Your browser is remembered for a year.
-- On a shared computer, go to Settings > General > Station and click **Forget this browser**.
+- To log out — for example on a shared computer — go to Settings > General > Station and click **Log out**. The dashboard is locked on that browser until the login is entered again.
 
 ### Find your way around
 <!-- index: Main menu; Top bar; Status dot; Settings tabs; Clock, 12 or 24 hour -->

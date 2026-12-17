@@ -27,6 +27,10 @@ async function request(method, url, body) {
     e.cancelled = true;
     throw e;
   }
+  // Logged out (maybe in another tab): leave the dashboard for the logged-out page instead of erroring.
+  if (res.status === 401 && data?.error === 'logged_out' && !sceneNoAuth && typeof location !== 'undefined') {
+    location.assign('/');
+  }
   if (!res.ok) {
     const e = new Error(data?.error || `${res.status} ${res.statusText}`);
     e.status = res.status;

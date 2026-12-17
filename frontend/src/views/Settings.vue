@@ -162,11 +162,10 @@ const setKeep = async (d) => {
   if (r) keepDays.value = r.settings.keepDays;
 };
 
-// Drops this browser's saved login (use it on a shared computer). Changing the dashboard password
-// forgets every browser at once.
-const forgotten = ref(false);
-async function forgetBrowser() {
-  if (await attempt(() => api.post('/logout'), 'This browser will ask for the login again after it is closed')) forgotten.value = true;
+// Really logs out of this browser: locks the dashboard here until the login is entered again (use it on
+// a shared computer). Changing the dashboard password logs out every browser at once.
+function logOut() {
+  window.location.assign('/api/logout');
 }
 </script>
 
@@ -269,8 +268,8 @@ async function forgetBrowser() {
           <template v-if="live.config?.authEnabled">
             <dt class="text-zinc-500">This browser</dt>
             <dd class="flex flex-wrap items-center gap-2 text-zinc-200">
-              <span>{{ forgotten ? 'Forgotten: you will be asked to log in after closing the browser' : 'Remembered for a year, no login needed' }}</span>
-              <button v-if="!forgotten" class="btn btn-ghost btn-xs" @click="forgetBrowser">Forget this browser</button>
+              <span>Remembered for a year, no login needed</span>
+              <button class="btn btn-ghost btn-xs" @click="logOut">Log out</button>
             </dd>
           </template>
         </dl>

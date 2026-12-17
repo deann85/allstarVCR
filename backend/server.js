@@ -461,13 +461,31 @@ const sceneOpen = (req) => {
 };
 // The Scene page in the stream's own browser reports what went on the air (as-run log, a video's sound).
 const scenePost = (req) => req.method === 'POST' && req.path === '/api/scene/played' && scene.tokenOk(req.query.k);
+// Shown to a browser that has logged out (see the auth check below) instead of the dashboard. "Log in"
+// clears the logged-out mark, after which the browser's saved password (or the login box) takes over.
+function loggedOutPage() {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Logged out</title>
+<style>html,body{height:100%}body{margin:0;display:flex;align-items:center;justify-content:center;background:#18181b;color:#e4e4e7;font:16px/1.5 system-ui,-apple-system,sans-serif}
+.box{max-width:22rem;padding:2rem;text-align:center}h1{font-size:1.25rem;margin:0 0 .5rem;color:#fafafa}p{color:#a1a1aa;margin:0 0 1.5rem}
+a.btn{display:inline-block;background:#f59e0b;color:#18181b;font-weight:600;text-decoration:none;padding:.6rem 1.4rem;border-radius:.5rem}
+a.btn:hover{background:#fbbf24}a.btn:focus-visible{outline:2px solid #fff;outline-offset:2px}</style></head>
+<body><div class="box"><h1>You're logged out</h1><p>The allstarVCR dashboard is locked on this browser.</p><a class="btn" href="/api/login">Log in</a></div></body></html>`;
+}
 app.use((req, res, next) => {
   if (!authEnabled || sceneOpen(req) || scenePost(req)) return next();
+  // "Log out" sets avcr_forgot. Only a browser ever carries it — N2ERV and other API clients never do —
+  // and a browser keeps re-sending the login-box password it cached, so while the mark is set we ignore
+  // that password (and any saved cookie); otherwise logging out would not actually log out. /api/login
+  // clears the mark. A page view gets the logged-out page; anything else gets a quiet 401 (no login box).
+  if (remember.readCookie(req, remember.FORGOT) && req.path !== '/api/login' && req.path !== '/api/logout') {
+    if (req.method === 'GET' && !req.path.startsWith('/api/') && !/\.[a-z0-9]+$/i.test(req.path)) return res.type('html').send(loggedOutPage());
+    return res.status(401).json({ error: 'logged_out' });
+  }
   const left = cookieSecondsLeft(req);
   if (left > 0 && !remember.needsRenewal(left)) return next();
   if (basicOk(req)) {
     // Logged in with the browser's login box: remember this browser (or renew a cookie near expiry).
-    if (req.path !== '/api/logout' && !remember.readCookie(req, remember.FORGOT)) {
+    if (req.path !== '/api/logout') {
       res.append('Set-Cookie', remember.cookieHeader(remember.makeToken(rememberSecret, cfg.web.user, cfg.web.password), { secure: req.secure }));
     }
     return next();
@@ -548,13 +566,27 @@ api.put('/ui-prefs', wrap((req) => {
   return { prefs: store.data.uiPrefs, saved: true };
 }));
 
-// "Forget this browser": drops the saved login cookie. The browser may still hold the login-box
-// password until it is closed; after that it asks again.
-api.post('/logout', (req, res) => {
+// "Log out": really ends the session on this browser. We drop the saved login cookie and set avcr_forgot,
+// which makes the auth check above stop honouring the login-box password the browser keeps sending — so the
+// person is locked out until they log in again, not just after the browser is closed. /api/login reverses it.
+// (N2ERV and other API clients never carry avcr_forgot, so their Basic-auth sign-in is unaffected.)
+function doLogout(req, res) {
   res.append('Set-Cookie', remember.cookieHeader('', { secure: req.secure, maxAge: 0 }));
-  // Until the browser closes, don't remember it again from the login-box password it still sends.
   res.append('Set-Cookie', `${remember.FORGOT}=1; Path=/; HttpOnly; SameSite=Lax${req.secure ? '; Secure' : ''}`);
+}
+api.get('/logout', (req, res) => {
+  doLogout(req, res);
+  res.type('html').send(loggedOutPage());
+});
+api.post('/logout', (req, res) => {
+  doLogout(req, res);
   res.json({ ok: true });
+});
+// "Log in" from the logged-out page: clears the logged-out mark so the browser's saved password (or the
+// login box) can sign in again, then sends the browser back to the dashboard.
+api.get('/login', (req, res) => {
+  res.append('Set-Cookie', `${remember.FORGOT}=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax${req.secure ? '; Secure' : ''}`);
+  res.redirect('/');
 });
 api.get('/status', wrap(() => control.status));
 
