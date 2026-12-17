@@ -1,10 +1,16 @@
 import { askOverlap } from './overlap-guard';
 
+// The Scene page (the stream/TV picture) has no login. If a request there is ever refused with a 401,
+// the browser must NOT pop its native sign-in box over the stream, so send no credentials from it: a
+// refused request just fails quietly. The Scene's own data uses a key in the URL, not the login.
+const sceneNoAuth = typeof location !== 'undefined' && location.pathname === '/scene';
+
 async function request(method, url, body) {
   const res = await fetch(`/api${url}`, {
     method,
     headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
     body: body !== undefined ? JSON.stringify(body) : undefined,
+    ...(sceneNoAuth ? { credentials: 'omit' } : {}),
   });
   const text = await res.text();
   let data = null;

@@ -154,7 +154,9 @@ async function fromNode() {
   }
 }
 const save = () => pushSoon();
-if (typeof window !== 'undefined') {
+// Not on the Scene page (the stream/TV picture): it has no login, so an authed request there would make
+// the browser pop its sign-in box over the stream. The Scene never needs a PTT button.
+if (typeof window !== 'undefined' && location.pathname !== '/scene') {
   // first load, and whenever another computer changes them (the node says so over the live socket)
   watch(() => live.rev.pttProfiles, fromNode);
   fromNode();
