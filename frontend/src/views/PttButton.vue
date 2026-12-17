@@ -6,7 +6,7 @@
 import { computed, onMounted, onUnmounted } from 'vue';
 import { devices, refreshDevices, allowNames, setOutput, setInput } from '../lib/audio-devices';
 import { talk, armTalk } from '../lib/talk';
-import { ptt, startPairing, stopPairing, confirmPairing, setMode, forgetButton, connectHid, connectSerial, canHold } from '../lib/ptt-button';
+import { ptt, startPairing, stopPairing, confirmPairing, setMode, forgetButton, connectHid, connectSerial, canHold, useProfile, renameProfile, deleteProfile, useOtherPort } from '../lib/ptt-button';
 
 onMounted(refreshDevices);
 onUnmounted(() => ptt.pairing && stopPairing());
@@ -34,6 +34,18 @@ const c = computed(() => ptt.candidate);
 const holdPossible = computed(() => c.value && canHold(c.value));
 const modeWords = (m) => (m === 'toggle' ? 'Press once to talk, press again to stop' : 'Hold to talk, let go to stop');
 const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', serial: 'a Bluetooth serial message' };
+
+// speakerphone profiles (lib/ptt-profiles.js)
+const profiles = computed(() => ptt.prof.list);
+const active = computed(() => ptt.prof.list.find((p) => p.id === ptt.prof.active) || null);
+function rename(p, e) {
+  e.target.value = renameProfile(p.id, e.target.value); // an empty name keeps the old one
+}
+function del(p) {
+  if (window.confirm(`Delete the speakerphone "${p.name}"? Its button, speaker and microphone settings are forgotten.`)) deleteProfile(p.id);
+}
+const summary = (p) => [p.button.label, p.button.mode === 'toggle' ? 'press on / press off' : 'hold to talk', p.output.label && `🔊 ${p.output.label}`].filter(Boolean).join(' · ');
+const pairingFor = computed(() => ptt.prof.list.find((p) => p.id === ptt.pairTarget) || null);
 </script>
 
 <template>
@@ -42,13 +54,47 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', 
       <div class="panel-title">Speakerphone &amp; PTT button</div>
       <p class="text-sm text-zinc-400">
         Talk through a Bluetooth or USB speakerphone: the node is heard on it, your voice is picked up by it, and its button keys the transmitter. Pair the speakerphone with
-        this computer or phone first (its own Bluetooth settings), then set it up here. Remembered in this browser only.
+        this computer or phone first (its own Bluetooth settings), then set it up here. Set up as many speakerphones as you like: each is remembered in this browser only, with a name you can change.
       </p>
+    </section>
+
+    <!-- speakerphone profiles -->
+    <section v-if="profiles.length" class="panel p-4" aria-labelledby="sp-title">
+      <div id="sp-title" class="panel-title">Your speakerphones</div>
+      <p class="mb-3 text-xs text-zinc-500">
+        Each one keeps its own PTT button, talk mode, speaker and microphone{{ ptt.serial.supported ? ', and the port its button comes in on' : '' }}. Changes are saved automatically. Click a name to rename it.
+      </p>
+      <ul class="space-y-2">
+        <li
+          v-for="p in profiles"
+          :key="p.id"
+          class="flex flex-wrap items-center gap-2 rounded-md border p-2"
+          :class="p.id === ptt.prof.active ? 'border-emerald-500/40 bg-emerald-500/5' : 'border-zinc-800'"
+          :data-profile="p.id"
+        >
+          <span class="w-5 text-center text-emerald-300" aria-hidden="true">{{ p.id === ptt.prof.active ? '●' : '' }}</span>
+          <div class="min-w-0 flex-1">
+            <input
+              class="input input-name w-full max-w-xs bg-transparent font-semibold"
+              :value="p.name"
+              maxlength="40"
+              :aria-label="`Name of the speakerphone ${p.name}`"
+              @change="rename(p, $event)"
+              @keydown.enter="$event.target.blur()"
+            />
+            <div class="mt-0.5 truncate text-xs text-zinc-400">{{ summary(p) }}</div>
+          </div>
+          <span v-if="p.id === ptt.prof.active" class="text-xs text-emerald-300">In use</span>
+          <button v-else class="btn btn-xs" @click="useProfile(p.id)">Use</button>
+          <button class="btn btn-ghost btn-xs" :aria-label="`Delete ${p.name}`" @click="del(p)">Delete</button>
+        </li>
+      </ul>
+      <button class="btn btn-xs mt-3" :disabled="ptt.pairing" @click="startPairing()">+ Add another speakerphone</button>
     </section>
 
     <!-- 1. audio -->
     <section class="panel p-4">
-      <div class="panel-title">1 · Sound through the speakerphone</div>
+      <div class="panel-title">1 · Sound through the speakerphone<span v-if="active" class="ml-1 font-normal normal-case text-zinc-400">({{ active.name }})</span></div>
       <div v-if="!devices.named" class="mb-3 rounded-md border border-zinc-800 bg-zinc-950/60 p-2 text-sm text-zinc-400">
         The browser shows the devices' names once this page may use a microphone.
         <button class="btn btn-xs ml-1" @click="allowNames">Show the names</button>
@@ -85,7 +131,7 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', 
 
     <!-- 2. PTT button -->
     <section class="panel p-4">
-      <div class="panel-title">2 · PTT button</div>
+      <div class="panel-title">2 · PTT button<span v-if="active && !ptt.pairing" class="ml-1 font-normal normal-case text-zinc-400">({{ active.name }})</span></div>
 
       <div v-if="ptt.map && !ptt.pairing" class="space-y-3">
         <div class="flex flex-wrap items-center gap-3">
@@ -123,10 +169,17 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', 
           The speaker mic's serial link isn't open right now (is the mic switched on?). It is tried again every few seconds.
           <button class="btn btn-xs ml-1" @click="connectSerial">Pick its port again</button>
         </p>
+        <p v-if="ptt.map.kind === 'serial' && ptt.serial.open" class="text-xs text-zinc-400" data-port-line>
+          Listening on allowed port {{ ptt.serial.index + 1 }} of {{ ptt.serial.count }}{{ active?.port ? ' (remembered for this speakerphone)' : '' }}.
+          <template v-if="ptt.serial.count > 1">
+            Button not working after a restart? The mic has two ports:
+            <button class="btn btn-xs ml-1" @click="useOtherPort">Use the other port</button>
+          </template>
+        </p>
         <p v-if="ptt.map.kind === 'media'" class="text-xs text-zinc-500">Media buttons only reach the page while it is playing sound: turn Talk on (it turns Listen on too).</p>
         <div class="flex flex-wrap gap-2">
-          <button class="btn btn-xs" @click="startPairing">Pair a different button</button>
-          <button class="btn btn-ghost btn-xs" @click="forgetButton">Forget this button</button>
+          <button class="btn btn-xs" @click="startPairing(ptt.prof.active)">Pair a different button</button>
+          <button class="btn btn-ghost btn-xs" @click="active ? del(active) : forgetButton()">Delete this speakerphone</button>
         </div>
       </div>
 
@@ -134,11 +187,13 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', 
         <p class="text-zinc-400">
           Speakerphone buttons reach the browser in different ways (a media key, a call button, or a raw USB/Bluetooth report), so press yours once and allstarVCR learns which it is.
         </p>
-        <button class="btn btn-primary btn-xs" @click="startPairing">Pair the PTT button</button>
+        <p v-if="profiles.length" class="text-zinc-400">Or pick one of your speakerphones above.</p>
+        <button class="btn btn-primary btn-xs" @click="startPairing()">Pair the PTT button</button>
       </div>
 
       <!-- pairing -->
       <div v-else class="space-y-3" role="region" aria-label="Pairing the PTT button">
+        <p class="text-xs text-zinc-400">{{ pairingFor ? `New button for "${pairingFor.name}".` : 'This makes a new speakerphone: you can rename it afterwards.' }}</p>
         <div v-if="!c" class="flex items-center gap-2 rounded-md border border-amber-500/30 bg-amber-500/10 p-3 text-sm text-amber-100" role="status">
           <span class="h-2 w-2 animate-pulse rounded-full bg-amber-400"></span>
           Press the PTT button on the speakerphone now… ({{ ptt.pairLeft }} s)
@@ -154,7 +209,7 @@ const kindWords = { key: 'a key', media: 'a media button', hid: 'a HID report', 
           <div class="flex flex-wrap gap-2">
             <button v-if="holdPossible" class="btn btn-primary btn-xs" @click="confirmPairing('hold')">Yes, that's my PTT · hold to talk</button>
             <button class="btn btn-xs" :class="!holdPossible && 'btn-primary'" @click="confirmPairing('toggle')">Yes, that's my PTT · press on / press off</button>
-            <button class="btn btn-ghost btn-xs" @click="startPairing">No, try again</button>
+            <button class="btn btn-ghost btn-xs" @click="startPairing(ptt.pairTarget)">No, try again</button>
           </div>
         </div>
         <p v-if="ptt.heard" class="text-xs text-zinc-500" aria-live="polite">Last heard: {{ ptt.heard }}</p>

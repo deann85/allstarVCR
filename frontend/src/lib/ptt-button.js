@@ -23,24 +23,21 @@
 import { reactive, watch } from 'vue';
 import { talk, setPressing, holdKey } from './talk';
 import { setMediaHook } from './media-keys';
-import { useSpeakerphoneOf } from './audio-devices';
+import { useSpeakerphoneOf, devices, setOutput, setInput } from './audio-devices';
+import { loadProfiles, saveProfiles, activeProfile, saveFromPairing, renameProfile as renameP, removeProfile, activateProfile, updateActive, pickDevice, portOrder } from './ptt-profiles';
 import { api } from './api';
 
-const KEY = 'pttButton';
 const PAIR_SECONDS = 30;
 const TAP_MS = 150; // a press shorter than this is a tap: the button doesn't report a real release
 
-function load() {
-  try {
-    const m = JSON.parse(localStorage.getItem(KEY) || 'null');
-    return m && m.kind && m.id ? m : null;
-  } catch {
-    return null;
-  }
-}
+// Speakerphone profiles (lib/ptt-profiles.js): one per speakerphone / speaker mic, each with its own
+// button, talk mode, speaker, microphone and serial port, saved automatically in this browser.
+const firstProfiles = loadProfiles(localStorage);
 
 export const ptt = reactive({
-  map: load(), // the paired button: { kind, id, label, mode: 'hold'|'toggle', ...details } or null
+  prof: firstProfiles, // { active, list }
+  map: activeProfile(firstProfiles)?.button || null, // the active profile's button: { kind, id, label, mode: 'hold'|'toggle', ...details } or null
+  pairTarget: null, // pairing for this profile's id (re-pair), or null (a new profile)
   pairing: false,
   pairLeft: 0, // seconds left to press it
   candidate: null, // what pairing heard: { kind, id, label, presses, released, tap, ...details }
@@ -57,6 +54,8 @@ export const ptt = reactive({
     open: false,
     error: '',
     messages: 0,
+    index: -1, // which allowed port is open (its place in navigator.serial.getPorts())
+    count: 0, // how many ports this browser is allowed to open
   },
   mediaSupported: typeof navigator !== 'undefined' && Boolean(navigator.mediaSession),
   raw: [], // while pairing: everything the browser received, newest last (shown on the page, sent to the node's log)
@@ -89,7 +88,35 @@ function sendRaw(result) {
     .catch(() => {});
 }
 
-const save = () => (ptt.map ? localStorage.setItem(KEY, JSON.stringify(ptt.map)) : localStorage.removeItem(KEY));
+const save = () => saveProfiles(localStorage, ptt.prof);
+if (localStorage.getItem('pttProfiles') === null && ptt.prof.list.length) save(); // the older single button, moved into a profile
+
+const devOf = (id, list) => ({ id: id || '', label: (list.find((d) => d.id === id) || {}).label || '' });
+let applying = false;
+/** The active profile's speaker and microphone, picked again (by id, or by name if the id changed). */
+function applyDevices(p) {
+  if (!p) return;
+  applying = true;
+  const out = pickDevice(p.output, devices.outputs);
+  const inp = pickDevice(p.input, devices.inputs);
+  setOutput(out, { pair: false }); // '' = the computer's default: a profile saved that way gets it back too
+  setInput(inp, { pair: false });
+  applying = false;
+}
+// a speaker or microphone picked on the page belongs to the active profile (saved automatically)
+watch(
+  () => [devices.output, devices.input, devices.outputs.length, devices.inputs.length],
+  () => {
+    if (applying || !activeProfile(ptt.prof)) return;
+    const p = activeProfile(ptt.prof);
+    // names arrive later than ids: fill in a saved device's name without counting it as a new choice
+    const out = devOf(devices.output, devices.outputs);
+    const inp = devOf(devices.input, devices.inputs);
+    if (!out.label && out.id === p.output.id) out.label = p.output.label;
+    if (!inp.label && inp.id === p.input.id) inp.label = p.input.label;
+    if (updateActive(ptt.prof, { output: out, input: inp })) save();
+  }
+);
 
 // ------------------------------------------------------------ names people recognise
 const KEY_NAMES = {
@@ -397,6 +424,7 @@ async function closeSerial() {
   const [r, p] = [serReader, serPort];
   serReader = serPort = null;
   ptt.serial.open = false;
+  ptt.serial.index = -1;
   try {
     if (r) await r.cancel();
   } catch {
@@ -408,8 +436,13 @@ async function closeSerial() {
     /* already closed */
   }
 }
-async function openSerial(port) {
+async function openSerial(port, index) {
   await closeSerial();
+  if (index === undefined) {
+    const all = await navigator.serial.getPorts().catch(() => []);
+    index = all.indexOf(port);
+    ptt.serial.count = all.length;
+  }
   try {
     await port.open({ baudRate: 9600 });
   } catch (e) {
@@ -419,6 +452,7 @@ async function openSerial(port) {
   }
   serPort = port;
   serBuf = [];
+  ptt.serial.index = index;
   ptt.serial.open = true;
   ptt.serial.error = '';
   ptt.serial.messages = 0;
@@ -463,8 +497,11 @@ export async function connectSerial() {
 async function reopenSerial() {
   if (!ptt.serial.supported || ptt.map?.kind !== 'serial' || serPort || ptt.pairing) return;
   const ports = await navigator.serial.getPorts().catch(() => []);
+  ptt.serial.count = ports.length;
   const quiet = ptt.serial.error;
-  for (const p of ports) if (await openSerial(p)) return;
+  // the profile's own port first (the one its button came in on), then the mic's other port, then the rest
+  const order = portOrder(ports.map((p) => p.getInfo?.() || {}), activeProfile(ptt.prof)?.port);
+  for (const i of order) if (await openSerial(ports[i], i)) return;
   if (quiet) ptt.serial.error = quiet;
 }
 if (ptt.serial.supported) {
@@ -473,7 +510,9 @@ if (ptt.serial.supported) {
 }
 
 // ------------------------------------------------------------ pairing
-export function startPairing() {
+/** target: a profile id to re-pair its button, or nothing for a new profile (a click event counts as nothing). */
+export function startPairing(target) {
+  ptt.pairTarget = typeof target === 'string' && ptt.prof.list.some((p) => p.id === target) ? target : null;
   ptt.pairing = true;
   ptt.raw = [];
   rawStart = performance.now();
@@ -499,26 +538,84 @@ export function confirmPairing(mode) {
   const c = ptt.candidate;
   if (!c) return false;
   const { presses, ...keep } = c;
-  ptt.map = { ...keep, mode: !canHold(c) ? 'toggle' : mode === 'toggle' ? 'toggle' : 'hold' };
+  const button = { ...keep, mode: !canHold(c) ? 'toggle' : mode === 'toggle' ? 'toggle' : 'hold' };
+  applying = true;
+  const sp = useSpeakerphoneOf(button); // the speakerphone's own speaker and microphone go with its button
+  applying = false;
+  const p = saveFromPairing(ptt.prof, {
+    target: ptt.pairTarget,
+    button,
+    output: sp?.output ? devOf(sp.output, devices.outputs) : devOf(devices.output, devices.outputs),
+    input: sp?.input ? devOf(sp.input, devices.inputs) : devOf(devices.input, devices.inputs),
+    // name it after the speakerphone when its button came from it (not a plain keyboard key, e.g. a foot switch)
+    named: sp?.output && !(button.kind === 'key' && !/^(Media|Audio|Microphone)/.test(button.code || button.key)) ? devOf(sp.output, devices.outputs) : null,
+    port: button.kind === 'serial' && ptt.serial.index >= 0 ? { index: ptt.serial.index, info: serPort?.getInfo?.() || {} } : null,
+  });
+  ptt.map = p.button;
   save();
-  useSpeakerphoneOf(ptt.map); // the speakerphone's own speaker and microphone go with its button
+  if (button.kind !== 'serial') closeSerial(); // the previous speaker mic's port is not needed now
   stopPairing();
   ptt.candidate = null;
+  ptt.pairTarget = null;
   return true;
 }
 export function setMode(mode) {
   if (!ptt.map) return;
   ptt.map.mode = mode === 'toggle' ? 'toggle' : 'hold';
+  updateActive(ptt.prof, { mode: ptt.map.mode });
   save();
 }
+/** Removes the active profile (its button is no longer used). */
 export function forgetButton() {
-  if (talk.pressing) setPressing(false);
-  const wasSerial = ptt.map?.kind === 'serial';
-  ptt.map = null;
-  ptt.down = false;
+  if (ptt.prof.active) removeProfile(ptt.prof, ptt.prof.active);
+  useProfile(null);
+}
+/** Deletes a profile; deleting the active one leaves no button paired until another profile is picked. */
+export function deleteProfile(id) {
+  if (id === ptt.prof.active) return forgetButton();
+  removeProfile(ptt.prof, id);
   save();
-  if (wasSerial) closeSerial();
+}
+export function renameProfile(id, name) {
+  const n = renameP(ptt.prof, id, name);
+  save();
+  return n;
+}
+/** Switches to a saved speakerphone: its button, talk mode, speaker, microphone and port. null = none. */
+export async function useProfile(id) {
+  if (talk.pressing) setPressing(false);
+  ptt.down = false;
+  const p = activateProfile(ptt.prof, id);
+  ptt.map = p ? p.button : null;
+  save();
+  applyDevices(p);
+  await closeSerial();
+  ptt.serial.error = '';
   mediaNeeded();
+  if (p?.button.kind === 'hid') reopenHid();
+  if (p?.button.kind === 'serial') reopenSerial();
+  return p;
+}
+/**
+ * The speaker mic's other port: closes this one, opens the next allowed one and remembers it for this
+ * profile (Windows gives one Bluetooth mic two COM ports; only one carries the button).
+ */
+export async function useOtherPort() {
+  if (!ptt.serial.supported) return false;
+  const ports = await navigator.serial.getPorts().catch(() => []);
+  ptt.serial.count = ports.length;
+  if (ports.length < 2) return false;
+  const from = ptt.serial.index;
+  await closeSerial();
+  for (let k = 1; k <= ports.length; k++) {
+    const i = (Math.max(from, 0) + k) % ports.length;
+    if (i === from) continue;
+    if (await openSerial(ports[i], i)) {
+      if (updateActive(ptt.prof, { port: { index: i, info: ports[i].getInfo?.() || {} } })) save();
+      return true;
+    }
+  }
+  return false;
 }
 /** Can this button do hold-to-talk? (it reports a real release) */
 export const canHold = (m) => Boolean(m) && m.kind !== 'media' && !m.tap && m.released !== false;
