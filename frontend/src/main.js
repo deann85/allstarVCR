@@ -42,6 +42,8 @@ const router = createRouter({
     { path: '/calendar', component: Calendar, meta: { title: 'Calendar' } },
     { path: '/recordings', component: Recordings, meta: { title: 'Recordings' } },
     { path: '/themes', component: Themes, meta: { title: 'Themes' } },
+    // Loaded only when opened: the whole user guide is in it.
+    { path: '/help', component: () => import('./views/Help.vue'), meta: { title: 'Help' } },
     {
       path: '/settings',
       component: SettingsLayout,

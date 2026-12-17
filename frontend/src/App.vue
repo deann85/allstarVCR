@@ -27,6 +27,7 @@ const links = [
   { to: '/recordings', label: 'Recordings' },
   { to: '/themes', label: 'Themes' },
   { to: '/settings', label: 'Settings' },
+  { to: '/help', label: 'Help' },
 ];
 
 const now = ref(ctParts());
