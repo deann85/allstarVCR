@@ -104,6 +104,7 @@ const supportUntil = computed(() => (support.v?.expires ? new Date(support.v.exp
       <template v-if="live.config?.callsign">{{ live.config.callsign }} · </template>node {{ live.config?.localNode }}<template v-if="live.config?.nodeLocation"> · {{ live.config.nodeLocation }}</template>
       · <template v-if="branding">{{ branding.name }} · powered by </template>allstarVCR v{{ live.config?.version }} · times shown in {{ tz.name }} ({{ tz.id }})
       <div class="mt-1"><UpdatesStatus variant="footer" /></div>
+      <div class="mt-1">With thanks to Joe Oddo, KR4HVS, who inspired this project</div>
     </footer>
     <Toasts />
     <TalkPad />
