@@ -3,7 +3,9 @@
  * Connection scheduler: node-cron jobs send connect/disconnect commands over AMI (with retries;
  * a scheduled connect is also tried again when the link doesn't come up),
  * start/stop recordings for schedules marked "record", and log every run to the history. Jobs run
- * while this app is running.
+ * while this app is running. A reconcile() interval (see below) is a safety net: when a node-cron
+ * tick is dropped because the event loop was briefly blocked, it still brings the net up shortly
+ * after its start time.
  *
  * Each schedule links one local node (schedule.localNode): '' = the main node, a spare node's
  * number, or 'spare' = any recording node that is free when it starts. Spare nodes only monitor,
@@ -12,7 +14,7 @@
 const { EventEmitter } = require('events');
 const { randomUUID } = require('crypto');
 const cron = require('node-cron');
-const { planFor, preStep, cronExpr, finalFireStamp, toMin, skipsToday } = require('./schedule-utils');
+const { planFor, preStep, cronExpr, finalFireStamp, toMin, skipsToday, sessionDate, addDays } = require('./schedule-utils');
 const appSettings = require('./app-settings');
 const { ctStamp, ctParts } = require('./time');
 const announceSchedule = require('./announce-schedule');
@@ -27,6 +29,9 @@ class Scheduler extends EventEmitter {
     this.tasks = [];
     this.chain = Promise.resolve();
     this.maint = null;
+    this.reconTimer = null; // interval that repairs missed node-cron ticks (independent of node-cron)
+    this._reconciling = false;
+    this._fired = new Map(); // "scheduleId:action:sessionDate" the reconciler has handled -> that date
     this.recorder = null; // set by server.js
     this.announcer = null; // set by server.js (announcement library)
     this.hamvcr = null; // set by server.js (HamvcrClient: the hamVCR add-on, for digital voice schedules)
@@ -57,6 +62,13 @@ class Scheduler extends EventEmitter {
         () => this._expire(),
         { timezone: this.cfg.timezone }
       );
+    }
+    if (!this.reconTimer) {
+      // A plain interval, not a cron job: node-cron is the thing that misses ticks, so the safety
+      // net for a missed tick must not depend on it.
+      const sec = Math.max(10, this.prefs.scheduler.reconcileSec ?? 30);
+      this.reconTimer = setInterval(() => this.reconcile().catch(() => {}), sec * 1000);
+      if (this.reconTimer.unref) this.reconTimer.unref();
     }
     for (const s of this.store.data.schedules) {
       if (!s.enabled) continue;
@@ -446,18 +458,21 @@ class Scheduler extends EventEmitter {
     return skipsToday(s, action, ctParts(this.cfg.timezone).date, this.prefs.scheduler.dropLeadMinutes || 0);
   }
 
-  /** Executes a schedule action now. source: 'cron' (timer) or 'manual' (Run now button). */
+  /**
+   * Executes a schedule action now. source: 'cron' (timer), 'recover' (the reconciler repairing a
+   * missed timer — treated exactly like 'cron' but logged distinctly) or 'manual' (Run now button).
+   */
   async fire(id, action, source = 'manual') {
     const s = this.store.data.schedules.find((x) => x.id === id);
     if (!s) throw new Error('Schedule not found');
-    if (source === 'cron' && !s.enabled) return { ok: false, message: 'disabled' };
-    if (source === 'cron' && this.skipsNow(s, action)) {
+    if (source !== 'manual' && !s.enabled) return { ok: false, message: 'disabled' };
+    if (source !== 'manual' && this.skipsNow(s, action)) {
       if (action === 'connect') this.log({ scheduleId: s.id, label: s.label, node: s.node, action: 'skip', ok: true, message: 'Skipped this day (set in the Scheduler)' });
       return { ok: true, message: 'skipped this day' };
     }
 
     const { attempts: tries, retryDelaySec, verifySec } = this.prefs.scheduler;
-    const attempts = source === 'cron' ? tries : 1;
+    const attempts = source !== 'manual' ? tries : 1;
     let local = this.localFor(s);
     let ok = false;
     let message = '';
@@ -488,7 +503,7 @@ class Scheduler extends EventEmitter {
       message = noop ? (action === 'connect' ? 'Already connected in this mode; nothing sent' : 'Not connected; nothing sent') : '';
       // A scheduled connect is checked: app_rpt takes the command even when the far node is busy
       // or never answers, so if the link isn't up after verifySec it is sent again.
-      const verify = source === 'cron' && action === 'connect' && verifySec > 0;
+      const verify = source !== 'manual' && action === 'connect' && verifySec > 0;
       for (let i = 1; i <= attempts && !ok; i++) {
         // Keep a borrowed recording node promised to this schedule while it is still trying.
         if (s.localNode === 'spare' && this.reserved.get(local)?.owner === s.id) this.reserved.get(local).until = Date.now() + 120e3;
@@ -516,7 +531,7 @@ class Scheduler extends EventEmitter {
     this.log({ scheduleId: s.id, label: s.label, node: s.node, localNode: local || '', action, mode, ok, message, source });
     if (action === 'disconnect' && this.recorder) this.recorder.stopForSchedule(s.id).catch(() => {});
 
-    if (source === 'cron' && s.oneTime && (action === 'disconnect' || !s.disconnect)) {
+    if (source !== 'manual' && s.oneTime && (action === 'disconnect' || !s.disconnect)) {
       s.enabled = false;
       s.completedAt = new Date().toISOString();
       this.store.save();
@@ -524,6 +539,70 @@ class Scheduler extends EventEmitter {
       this.apply();
     }
     return { ok, message, localNode: local || '' };
+  }
+
+  /**
+   * Safety net for a missed node-cron tick. node-cron drops a job when the event loop is briefly
+   * blocked at the top of a minute (heavy IO, or another cron — e.g. an hourly time announcement —
+   * firing on the hour on a busy node), and on a node whose nets all start on the hour that means
+   * the connect never happens. This runs on a plain interval and, for a short window after each
+   * scheduled connect/disconnect, brings the node back to what the schedule asks for: it connects a
+   * net that should be up but isn't, and drops a scheduled link whose end time just passed. Each
+   * session is repaired at most once; only the first minute is left to the real timer; and only a
+   * link the schedule itself made is ever dropped, so hand-made links — and a net an operator took
+   * down on purpose — are never touched.
+   */
+  async reconcile() {
+    if (this._reconciling) return;
+    this._reconciling = true;
+    try {
+      const window = Math.max(2, this.prefs.scheduler.reconcileMinutes ?? 5); // minutes after a step
+      const { date: today, h, mi } = ctParts(this.cfg.timezone);
+      const nowMin = h * 60 + mi;
+      const [yy, mm, dd] = today.split('-').map(Number);
+      const dow = new Date(Date.UTC(yy, mm - 1, dd)).getUTCDay(); // 0 = Sunday, like schedule.days
+      this._pruneFired(today);
+      for (const s of this.store.data.schedules) {
+        try {
+          if (!s.enabled || s.recordOnly) continue;
+          if (s.localNode === 'spare') continue; // free-recording-node nets are the recorder's job
+          const local = this.localFor(s);
+          if (local === null) continue;
+          const st = this._statusOf(local);
+          if (!st || !st.amiConnected || st.amiError) continue; // wait until the node is reachable
+          for (const step of planFor(s)) {
+            if (step.action !== 'connect' && step.action !== 'disconnect') continue;
+            // Does this step belong to today? planFor already moves a past-midnight disconnect to
+            // the following day, so matching its day against today is right for both actions.
+            const firesToday = step.date ? step.date === today : step.dows === '*' || step.dows.includes(dow);
+            if (!firesToday) continue;
+            const since = nowMin - (step.hour * 60 + step.minute);
+            if (since < 1 || since > window) continue; // the real timer owns the first minute
+            if (this.skipsNow(s, step.action)) continue;
+            const key = `${s.id}:${step.action}:${sessionDate(s, step.action, today, 0)}`;
+            if (this._fired.has(key)) continue;
+            const up = this._linkUp(s.node, local);
+            if (step.action === 'connect' && !up) {
+              this._fired.set(key, today);
+              await this.fire(s.id, 'connect', 'recover');
+            } else if (step.action === 'disconnect' && up && this.linksOf(local)[s.node] === s.id) {
+              this._fired.set(key, today);
+              await this.fire(s.id, 'disconnect', 'recover');
+            }
+          }
+        } catch {
+          /* a bad schedule must not stop the others */
+        }
+      }
+    } finally {
+      this._reconciling = false;
+    }
+  }
+
+  /** Forgets reconcile markers older than yesterday, so the map can't grow without bound. */
+  _pruneFired(today) {
+    const cutoff = addDays(today, -1);
+    for (const [k, day] of this._fired) if (day < cutoff) this._fired.delete(k);
   }
 
   /** Disables one-time schedules whose last action is in the past. Returns true if any changed. */

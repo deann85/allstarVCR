@@ -6,6 +6,7 @@
  *    throttled to roughly one request per second and cached.
  */
 const fs = require('fs');
+const fsp = require('fs/promises');
 
 const STATS_TTL = 90e3;
 const INFO_TTL = 24 * 3600e3;
@@ -20,23 +21,50 @@ class NodeDB {
     this.queue = Promise.resolve();
   }
 
+  _parseAstdb(text, mtimeMs) {
+    const map = new Map();
+    for (const line of text.split(/\r?\n/)) {
+      const [node, callsign = '', description = '', location = ''] = line.split('|');
+      if (/^\d+$/.test(node)) map.set(node, { callsign: callsign.trim(), description: description.trim(), location: location.trim() });
+    }
+    this.astdb = map;
+    this.astdbMtime = mtimeMs;
+    console.log(`[nodedb] loaded ${map.size} nodes from ${this.cfg.astdbPath}`);
+  }
+
   _loadAstdb() {
+    if (this._astdbLoading) return; // a reload is already in flight
     if (Date.now() - this.astdbCheckedAt < 60e3) return;
     this.astdbCheckedAt = Date.now();
+    let st;
     try {
-      const st = fs.statSync(this.cfg.astdbPath);
-      if (st.mtimeMs === this.astdbMtime) return;
-      const map = new Map();
-      for (const line of fs.readFileSync(this.cfg.astdbPath, 'utf8').split(/\r?\n/)) {
-        const [node, callsign = '', description = '', location = ''] = line.split('|');
-        if (/^\d+$/.test(node)) map.set(node, { callsign: callsign.trim(), description: description.trim(), location: location.trim() });
-      }
-      this.astdb = map;
-      this.astdbMtime = st.mtimeMs;
-      console.log(`[nodedb] loaded ${map.size} nodes from ${this.cfg.astdbPath}`);
+      st = fs.statSync(this.cfg.astdbPath); // tiny; safe to do synchronously
     } catch {
-      /* astdb is optional */
+      return; // astdb is optional
     }
+    if (st.mtimeMs === this.astdbMtime) return;
+    // First load: synchronous so callsign lookups work the moment the app starts.
+    if (this.astdb.size === 0) {
+      try {
+        this._parseAstdb(fs.readFileSync(this.cfg.astdbPath, 'utf8'), st.mtimeMs);
+      } catch {
+        /* astdb is optional */
+      }
+      return;
+    }
+    // Later reloads run off the event loop: reading 1.5 MB / 40k+ lines with readFileSync blocks
+    // node-cron long enough to drop a job, and on a node whose nets start on the hour that means a
+    // scheduled connect is simply missed. Reading asynchronously keeps the loop free; lookups use
+    // the current table until the new one is ready.
+    this._astdbLoading = fsp
+      .readFile(this.cfg.astdbPath, 'utf8')
+      .then((text) => this._parseAstdb(text, st.mtimeMs))
+      .catch(() => {
+        /* astdb is optional; keep the table we have */
+      })
+      .finally(() => {
+        this._astdbLoading = null;
+      });
   }
 
   /** astdb.txt only: no network requests (used for bulk enrichment). */
