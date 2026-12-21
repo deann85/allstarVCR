@@ -2,7 +2,7 @@
 
 AllStarVCR is a free web dashboard for AllStarLink 3 nodes. Think of it as a TV guide and a VCR for your node. You can see which nets are on, connect with one click, record nets and play them back, listen and talk from a browser, and schedule all of it.
 
-This guide walks through each feature in short steps. Features marked beta work today but are still being polished. Examples use the made-up node number 123456.
+This guide walks through each feature in short steps. Examples use the made-up node number 123456.
 
 <!-- app-only -->
 Installing a new node? The install steps are on allstarvcr.com.
@@ -167,7 +167,7 @@ Good to know:
 - A transmission is cut off after 3 minutes. Change that, or turn Talk off, under Settings > General > **Talk from the browser**.
 - You are the control operator, so identify as usual.
 
-### Speakerphone and PTT button (beta)
+### Speakerphone and PTT button
 <!-- index: PTT button; Push to talk button; Headphones button; Bluetooth speakerphone; USB speakerphone; Speaker mic; COM port -->
 
 Use a Bluetooth or USB speakerphone, or a speaker mic, with its own push-to-talk button. This works in Chrome or Edge on a computer. It does not work in Safari or Firefox, or on an iPhone or iPad.
@@ -417,7 +417,7 @@ The **Map** page shows your node and everything linked to it, live.
 
 The first time, the map asks where your node is. Type a grid square such as EM85, or a latitude and longitude, and click **Save**. A grid square is enough and keeps your exact address private.
 
-## Streaming (beta)
+## Streaming
 <!-- index: Broadcastify; YouTube Live; Facebook Live; Twitch; Icecast; RTMP; ffmpeg; Stream key -->
 
 Send your node's audio to a streaming service. Find it under Settings > **Streaming**.
@@ -433,7 +433,7 @@ Good to know:
 - YouTube Live is the only video destination tested so far.
 - For the picture, choose the AllStarVCR card, your own picture, or the weather and nets picture. The weather and nets picture needs a PC-class node.
 
-## TV Station (beta)
+## TV Station
 <!-- index: Control room; Ads and sponsor spots; Programs; News ticker; Captions; Station logo; As-run log; Radar -->
 
 TV Station turns your video stream into a small TV channel, with weather, a clock, net listings and sponsor or program breaks. Find it under Settings > **TV Station**.
@@ -460,7 +460,7 @@ The Library is not included in backups.
 
 The TV must be on the same network as the node. The card also gives a video address for VLC and smart TV apps, and a picture-only page for a TV's web browser.
 
-## Weather (beta)
+## Weather
 <!-- index: Weather station; Ecowitt; Ambient Weather; APRS -->
 
 Find it under Settings > **Weather**.

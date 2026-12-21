@@ -244,7 +244,7 @@ async function removePicture(s) {
       <div class="flex flex-wrap items-start justify-between gap-3">
         <div>
           <h1 class="text-lg font-semibold text-zinc-100">
-            Live streaming <span class="badge ml-1 align-middle bg-warn-500/15 text-warn-300">beta</span>
+            Live streaming
           </h1>
           <p class="mt-1 max-w-3xl text-sm text-zinc-400">
             Send your node's audio live to Broadcastify, YouTube, Facebook, Twitch or any Icecast or RTMP server. Streams listen

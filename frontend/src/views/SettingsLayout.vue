@@ -3,12 +3,12 @@
 const tabs = [
   { to: '/settings', label: 'General', exact: true },
   { to: '/settings/announcements', label: 'Announcements' },
-  { to: '/settings/streaming', label: 'Streaming', beta: true },
-  { to: '/settings/tv', label: 'TV Station', beta: true },
-  { to: '/settings/weather', label: 'Weather', beta: true },
+  { to: '/settings/streaming', label: 'Streaming' },
+  { to: '/settings/tv', label: 'TV Station' },
+  { to: '/settings/weather', label: 'Weather' },
   { to: '/settings/radio', label: 'Radio' },
   { to: '/settings/backup', label: 'Backup' },
-  { to: '/settings/ptt', label: 'Speakerphone & PTT', beta: true },
+  { to: '/settings/ptt', label: 'Speakerphone & PTT' },
   { to: '/settings/addons', label: 'Add-ons' },
   { to: '/settings/terminal', label: 'Terminal' },
 ];
