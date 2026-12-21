@@ -684,7 +684,7 @@ api.post('/listen/release', wrap(async (req) => {
 }));
 
 // --- local nodes (Settings -> Nodes)
-const nodesView = () => ({ nodes: nodes.list(), asterisk: nodes.asterisk, setup: nodeManager.info });
+const nodesView = () => ({ nodes: nodes.list(), asterisk: nodes.asterisk, setup: nodeManager.info, hiddenLinks: nodes.hiddenLinks() });
 const nodesChanged = () => {
   broadcast('config', publicConfig());
   broadcast('changed', 'nodes');
@@ -700,6 +700,20 @@ api.put('/map/location', wrap((req) => {
 api.get('/nodes', wrap(() => nodesView()));
 api.post('/nodes/add', wrap((req) => {
   nodeManager.add({ number: req.body.number, password: req.body.password, sameAs: req.body.sameAs });
+  return nodesView();
+}));
+// Hide / unhide a connected node from the "Connected nodes" list (Settings -> Nodes). Cosmetic only;
+// the link is still polled and still counts for restart-safety and bridging.
+api.post('/nodes/hidden', wrap((req) => {
+  if (!nodes.hideLink(req.body?.number)) throw new HttpError(400, 'Enter a node number (4-7 digits).');
+  nodesChanged();
+  control.poll();
+  return nodesView();
+}));
+api.delete('/nodes/hidden/:number', wrap((req) => {
+  nodes.unhideLink(req.params.number);
+  nodesChanged();
+  control.poll();
   return nodesView();
 }));
 // Restart Asterisk / reboot the node from the page. Refused while something would be cut off (a

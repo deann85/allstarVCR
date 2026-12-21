@@ -481,3 +481,31 @@ test('removing a spare moves its schedules to another recording node or the main
   await sleep(1700);
   assert.strictEqual(store.data.schedules[0].localNode, '', 'no recording nodes left: back to the main node');
 });
+
+// ---------------------------------------------------------------- hidden connected nodes
+
+test('hidden links: hide, list, unhide (stored in db.json, never a local node)', () => {
+  const store = memStore({ settings: { extraNodes: [{ number: '612345' }] } });
+  const nodes = new Nodes({ cfg: baseCfg(), store });
+  assert.deepStrictEqual(nodes.hiddenLinks(), []);
+  assert.strictEqual(nodes.hideLink('1977'), true);
+  assert.strictEqual(nodes.hideLink('696179'), true);
+  assert.strictEqual(nodes.hideLink('1977'), true); // idempotent, no duplicate
+  assert.deepStrictEqual(nodes.hiddenLinks(), ['1977', '696179']);
+  assert.strictEqual(nodes.isHiddenLink('1977'), true);
+  assert.strictEqual(nodes.isHiddenLink('409180'), false);
+  assert.deepStrictEqual(store.data.settings.hiddenLinks, ['1977', '696179']);
+  // a bad number is refused; the main node can never be hidden; a local node is filtered out of the list
+  assert.strictEqual(nodes.hideLink('abc'), false);
+  assert.strictEqual(nodes.hideLink(MAIN), false);
+  nodes.hideLink('612345'); // a spare: stored but filtered from hiddenLinks()
+  assert.ok(!nodes.hiddenLinks().includes('612345'));
+  nodes.unhideLink('1977');
+  assert.deepStrictEqual(nodes.hiddenLinks(), ['696179']);
+});
+
+test('hidden links: HIDDEN_LINKS in the environment is honored too', () => {
+  const nodes = new Nodes({ cfg: baseCfg({ hiddenLinks: '1977, 696179 ,bad' }), store: memStore() });
+  assert.deepStrictEqual(nodes.hiddenLinks(), ['1977', '696179']);
+  assert.strictEqual(nodes.isHiddenLink('696179'), true);
+});

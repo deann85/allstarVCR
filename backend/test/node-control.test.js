@@ -20,6 +20,30 @@ test("the dashboard's own listen and recording calls are not shown as linked nod
   assert.strictEqual(out.connections[0].callsign, 'W0FAKE');
 });
 
+test('a hidden connected node is marked hidden but kept in connections (still counts elsewhere)', () => {
+  const nc = Object.create(NodeControl.prototype);
+  nc.cfg = { localNode: '696170' };
+  nc.nodedb = { lookup: () => null };
+  nc.nodes = { isHiddenLink: (n) => n === '696179' || n === '1977' };
+  const x = [
+    'Conn: 696179 203.0.113.2 0 OUT 10:00:00 ESTABLISHED', // private full-duplex hub (hidden)
+    'Conn: 1977 203.0.113.3 0 OUT 09:00:00 ESTABLISHED', // beacon room (hidden)
+    'Conn: 409180 203.0.113.4 0 OUT 00:05:00 ESTABLISHED', // a normal link (shown)
+    'LinkedNodes: T696179,T1977,T409180',
+  ];
+  const s = [];
+  const out = nc._build(x, s);
+  const by = Object.fromEntries(out.connections.map((c) => [c.node, c]));
+  // every link is still present (restart-safety / bridging still see them)...
+  assert.deepStrictEqual(out.connections.map((c) => c.node), ['1977', '409180', '696179']);
+  // ...but the two local ones are flagged so the UI leaves them out.
+  assert.strictEqual(by['696179'].hidden, true);
+  assert.strictEqual(by['1977'].hidden, true);
+  assert.strictEqual(by['409180'].hidden, false);
+  // network truth is unchanged.
+  assert.strictEqual(out.networkCount, 3);
+});
+
 test('net guard: linking a node next to a net is flagged; local monitor and lone links are not', () => {
   const nc = Object.create(NodeControl.prototype);
   nc.cfg = { localNode: '123456' };

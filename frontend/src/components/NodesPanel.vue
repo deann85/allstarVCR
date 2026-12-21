@@ -110,6 +110,24 @@ async function rename(n, label) {
   const r = await attempt(() => api.put(`/nodes/${n.number}`, { label }), 'Name saved');
   if (r) v.value = r;
 }
+
+// Hide a connected node from the Connected-nodes list (e.g. a private hub or beacon room that stays
+// linked). Cosmetic only: it is still linked and still counts for restart-safety and bridging.
+const hideNumber = ref('');
+const hiddenLinks = computed(() => v.value?.hiddenLinks || []);
+const canHide = computed(() => /^\d{4,7}$/.test(hideNumber.value.trim()));
+async function hideLink() {
+  if (!canHide.value) return;
+  const r = await attempt(() => api.post('/nodes/hidden', { number: hideNumber.value.trim() }), 'Hidden from the list');
+  if (r) {
+    v.value = r;
+    hideNumber.value = '';
+  }
+}
+async function unhideLink(n) {
+  const r = await attempt(() => api.del(`/nodes/hidden/${n}`), null);
+  if (r) v.value = r;
+}
 </script>
 
 <template>
@@ -249,6 +267,29 @@ async function rename(n, label) {
           </div>
         </form>
       </template>
+
+      <!-- hide connected nodes from the list -->
+      <div class="mt-6 border-t border-zinc-800/80 pt-4">
+        <div class="text-sm font-semibold text-zinc-100">Hidden connected nodes</div>
+        <p class="mt-1 text-xs text-zinc-500">
+          Keep a connected node out of the Connected-nodes list &mdash; handy for a private hub or beacon
+          room that stays linked all the time. It stays linked and still counts for recording and restarts;
+          it just isn't shown.
+        </p>
+        <ul v-if="hiddenLinks.length" class="mt-3 flex flex-wrap gap-2">
+          <li v-for="n in hiddenLinks" :key="n" class="flex items-center gap-2 rounded-md border border-zinc-700 bg-zinc-950/60 px-2.5 py-1">
+            <span class="font-mono text-sm text-amber-400">{{ n }}</span>
+            <button class="text-zinc-500 hover:text-red-400" :aria-label="`Show node ${n} again`" title="Show again" @click="unhideLink(n)">&times;</button>
+          </li>
+        </ul>
+        <form class="mt-3 flex items-end gap-2" @submit.prevent="hideLink">
+          <label class="block">
+            <span class="label">Node number to hide</span>
+            <input v-model.trim="hideNumber" class="input mt-1 w-40 font-mono tracking-widest" inputmode="numeric" maxlength="7" placeholder="e.g. 1977" autocomplete="off" />
+          </label>
+          <button class="btn btn-ghost" :disabled="!canHide">Hide</button>
+        </form>
+      </div>
     </template>
   </section>
 </template>

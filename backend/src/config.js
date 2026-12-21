@@ -38,6 +38,9 @@ const config = {
   // Optional spare nodes on the same Asterisk (comma list). Normally added from Settings -> Nodes
   // instead (stored in db.json); see src/nodes.js.
   extraNodes: env.EXTRA_NODES || '',
+  // Optional connected nodes to keep out of the "Connected nodes" list (comma list). Normally set
+  // from Settings -> Nodes instead (stored in db.json settings.hiddenLinks); see src/nodes.js.
+  hiddenLinks: env.HIDDEN_LINKS || '',
   // Present when install.sh set up the root helper that adds/removes nodes (bin/node-manage.sh).
   nodeHelperUnit: env.NODE_HELPER_UNIT || `/etc/systemd/system/${env.SERVICE_NAME || 'allstarvcr'}-node.path`,
   // Operator identity, shown in the header, page title and public widget.

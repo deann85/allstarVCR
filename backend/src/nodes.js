@@ -91,6 +91,59 @@ class Nodes {
     this.store.save();
   }
 
+  /**
+   * Connected nodes the operator keeps OUT of the "Connected nodes" list (e.g. a private hub or
+   * beacon room that stays linked all the time). Hiding is cosmetic: the link is still polled and
+   * still counts for restart-safety and bridging checks; node-control only marks it `hidden` and the
+   * UI leaves it out. Stored in db.json (settings.hiddenLinks); HIDDEN_LINKS in .env is also honored.
+   */
+  get _hidden() {
+    const s = this.store.data.settings || (this.store.data.settings = {});
+    if (!Array.isArray(s.hiddenLinks)) s.hiddenLinks = [];
+    return s.hiddenLinks;
+  }
+
+  _envHidden() {
+    return String(this.cfg.hiddenLinks || '')
+      .split(/[\s,]+/)
+      .filter((n) => NODE_RE.test(n));
+  }
+
+  /** Node numbers hidden from the Connected-nodes list (never a local node). */
+  hiddenLinks() {
+    const out = [];
+    for (const n of [...this._hidden.map(String), ...this._envHidden()]) {
+      if (n !== this.main && !this.isLocal(n) && !out.includes(n)) out.push(n);
+    }
+    return out;
+  }
+
+  isHiddenLink(n) {
+    return this.hiddenLinks().includes(String(n));
+  }
+
+  /** Hide a connected node from the list. Returns false if the number is not valid. */
+  hideLink(n) {
+    n = String(n == null ? '' : n).trim();
+    if (!NODE_RE.test(n) || n === this.main) return false;
+    if (!this._hidden.map(String).includes(n)) {
+      this._hidden.push(n);
+      this.store.save();
+    }
+    return true;
+  }
+
+  /** Stop hiding a connected node. */
+  unhideLink(n) {
+    n = String(n == null ? '' : n).trim();
+    const list = this._hidden;
+    const i = list.map(String).indexOf(n);
+    if (i >= 0) {
+      list.splice(i, 1);
+      this.store.save();
+    }
+  }
+
   label(n) {
     n = String(n);
     if (n === this.main) return this.store.data.settings?.mainNodeLabel || 'Main node';

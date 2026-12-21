@@ -203,6 +203,9 @@ class NodeControl extends EventEmitter {
         callsign: info.callsign || '',
         description: info.description || '',
         location: info.location || '',
+        // Cosmetic only: a connected node the operator chose to keep out of the list (Settings ->
+        // Nodes). Still counted everywhere for restart-safety and bridging; the UI leaves it out.
+        hidden: Boolean(this.nodes && this.nodes.isHiddenLink && this.nodes.isHiddenLink(c.node)),
       };
     });
     connections.sort((a, b) => Number(a.node) - Number(b.node));

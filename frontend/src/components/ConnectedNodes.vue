@@ -8,7 +8,8 @@ import FavStar from './FavStar.vue';
 // Label for a new favorite: the callsign and what the node is.
 const favLabel = (c) => [c.callsign, c.description].filter(Boolean).join(' ').slice(0, 40);
 
-const conns = computed(() => live.status?.connections || []);
+// `hidden` nodes (Settings -> Nodes) are left out of the list; they stay linked and still count elsewhere.
+const conns = computed(() => (live.status?.connections || []).filter((c) => !c.hidden));
 const modeCls = {
   T: 'bg-emerald-500/15 text-emerald-300 border border-emerald-700/60',
   R: 'bg-sky-500/15 text-sky-300 border border-sky-700/60',
