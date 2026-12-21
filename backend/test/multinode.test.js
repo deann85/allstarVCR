@@ -484,7 +484,7 @@ test('removing a spare moves its schedules to another recording node or the main
 
 // ---------------------------------------------------------------- hidden connected nodes
 
-test('hidden links: hide, list, unhide (stored in db.json, never a local node)', () => {
+test('hidden links: hide, list, unhide (stored in db.json; a local spare can be hidden too)', () => {
   const store = memStore({ settings: { extraNodes: [{ number: '612345' }] } });
   const nodes = new Nodes({ cfg: baseCfg(), store });
   assert.deepStrictEqual(nodes.hiddenLinks(), []);
@@ -495,13 +495,20 @@ test('hidden links: hide, list, unhide (stored in db.json, never a local node)',
   assert.strictEqual(nodes.isHiddenLink('1977'), true);
   assert.strictEqual(nodes.isHiddenLink('409180'), false);
   assert.deepStrictEqual(store.data.settings.hiddenLinks, ['1977', '696179']);
-  // a bad number is refused; the main node can never be hidden; a local node is filtered out of the list
+  // a bad number is refused; the main node can never be hidden
   assert.strictEqual(nodes.hideLink('abc'), false);
   assert.strictEqual(nodes.hideLink(MAIN), false);
-  nodes.hideLink('612345'); // a spare: stored but filtered from hiddenLinks()
-  assert.ok(!nodes.hiddenLinks().includes('612345'));
+  // a local spare/hub node CAN be hidden (it stays registered and local, just out of the list)
+  assert.strictEqual(nodes.hideLink('612345'), true);
+  assert.ok(nodes.hiddenLinks().includes('612345'));
+  assert.strictEqual(nodes.isHiddenLink('612345'), true);
+  assert.strictEqual(nodes.isLocal('612345'), true); // still a registered spare, still streamable
+  // the main node is never reported hidden, even if it somehow lands in the stored list
+  store.data.settings.hiddenLinks.push(MAIN);
+  assert.ok(!nodes.hiddenLinks().includes(MAIN));
   nodes.unhideLink('1977');
-  assert.deepStrictEqual(nodes.hiddenLinks(), ['696179']);
+  assert.ok(!nodes.hiddenLinks().includes('1977'));
+  assert.ok(nodes.hiddenLinks().includes('696179'));
 });
 
 test('hidden links: HIDDEN_LINKS in the environment is honored too', () => {

@@ -109,11 +109,17 @@ class Nodes {
       .filter((n) => NODE_RE.test(n));
   }
 
-  /** Node numbers hidden from the Connected-nodes list (never a local node). */
+  /**
+   * Node numbers hidden from the Connected-nodes list. Any connected node may be hidden except the
+   * main node; that includes one of this station's own spare/hub nodes (e.g. a full-duplex go-between
+   * or recorder hub that is always linked). Hiding never changes whether a node is registered or
+   * local — it only keeps the link out of the list — so a hidden spare is still streamable and still
+   * counts everywhere.
+   */
   hiddenLinks() {
     const out = [];
     for (const n of [...this._hidden.map(String), ...this._envHidden()]) {
-      if (n !== this.main && !this.isLocal(n) && !out.includes(n)) out.push(n);
+      if (n !== this.main && !out.includes(n)) out.push(n);
     }
     return out;
   }
