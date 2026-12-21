@@ -516,3 +516,38 @@ test('hidden links: HIDDEN_LINKS in the environment is honored too', () => {
   assert.deepStrictEqual(nodes.hiddenLinks(), ['1977', '696179']);
   assert.strictEqual(nodes.isHiddenLink('696179'), true);
 });
+
+// ---------------------------------------------------------------- node roles (recorder / bridge)
+
+test('node roles: a spare can be a bridge; default recorder; stays local + streamable', () => {
+  const store = memStore({ settings: { extraNodes: [{ number: '696179' }, { number: '612345' }] } });
+  const nodes = new Nodes({ cfg: baseCfg(), store });
+  // defaults
+  assert.strictEqual(nodes.roleOf(MAIN), 'main');
+  assert.strictEqual(nodes.roleOf('696179'), 'recorder');
+  assert.strictEqual(nodes.roleOf('999999'), null); // not a spare, no role
+  assert.deepStrictEqual(nodes.recorders(), ['696179', '612345']);
+  assert.deepStrictEqual(nodes.bridges(), []);
+  // make one a bridge
+  assert.strictEqual(nodes.setRole('696179', 'bridge'), true);
+  assert.strictEqual(nodes.isBridge('696179'), true);
+  assert.deepStrictEqual(nodes.bridges(), ['696179']);
+  assert.deepStrictEqual(nodes.recorders(), ['612345']);
+  assert.strictEqual(nodes.isLocal('696179'), true); // still local -> still streamable
+  assert.strictEqual(nodes.isSpare('696179'), true);
+  assert.strictEqual(store.data.settings.extraNodes.find((x) => x.number === '696179').role, 'bridge');
+  // a bridge can still be hidden from the list (1.1.32), and that is independent of its role
+  assert.strictEqual(nodes.hideLink('696179'), true);
+  assert.strictEqual(nodes.isHiddenLink('696179'), true);
+  // the main node and non-spares can't take a role
+  assert.strictEqual(nodes.setRole(MAIN, 'bridge'), false);
+  assert.strictEqual(nodes.setRole('999999', 'bridge'), false);
+  // back to recorder clears the flag
+  assert.strictEqual(nodes.setRole('696179', 'recorder'), true);
+  assert.strictEqual(nodes.isBridge('696179'), false);
+  assert.ok(!('role' in store.data.settings.extraNodes.find((x) => x.number === '696179')));
+  // list() carries the role
+  const list = nodes.list();
+  assert.strictEqual(list.find((n) => n.number === MAIN).role, 'main');
+  assert.strictEqual(list.find((n) => n.number === '612345').role, 'recorder');
+});

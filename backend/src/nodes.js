@@ -150,12 +150,59 @@ class Nodes {
     }
   }
 
+  /**
+   * A spare node's role:
+   *  - 'recorder' (default): a radio-less node used to record several nets at the same time.
+   *  - 'bridge': a node that feeds a web stream or the net room and stays linked all the time. It is
+   *    still a local node (streamable, counts everywhere); the role only changes how it is shown, and
+   *    since it is always linked the scheduler's "any free recorder" never picks it anyway.
+   * The main node has no role.
+   */
+  roleOf(n) {
+    n = String(n);
+    if (n === this.main) return 'main';
+    if (!this.isSpare(n)) return null;
+    const stored = this._stored.find((x) => String(x.number) === n);
+    return stored && stored.role === 'bridge' ? 'bridge' : 'recorder';
+  }
+
+  isBridge(n) {
+    return this.roleOf(n) === 'bridge';
+  }
+
+  /** Spare nodes used for recording (role 'recorder'), in the order they were added. */
+  recorders() {
+    return this.spares().filter((n) => !this.isBridge(n));
+  }
+
+  /** Spare nodes marked as bridges (role 'bridge'), in the order they were added. */
+  bridges() {
+    return this.spares().filter((n) => this.isBridge(n));
+  }
+
+  /** Set a spare node's role ('recorder' or 'bridge'). Returns false if it is not a spare. */
+  setRole(number, role) {
+    number = String(number);
+    if (number === this.main || !this.isSpare(number)) return false;
+    role = role === 'bridge' ? 'bridge' : 'recorder';
+    let x = this._stored.find((y) => String(y.number) === number);
+    if (!x) {
+      x = { number }; // a spare that lives only in EXTRA_NODES: give it a stored row to carry the role
+      this._stored.push(x);
+    }
+    if (role === 'bridge') x.role = 'bridge';
+    else delete x.role;
+    this.store.save();
+    return true;
+  }
+
   label(n) {
     n = String(n);
     if (n === this.main) return this.store.data.settings?.mainNodeLabel || 'Main node';
-    const i = this.spares().indexOf(n);
     const stored = this._stored.find((x) => String(x.number) === n);
-    return stored?.label || `Recorder ${i + 1}`;
+    if (stored?.label) return stored.label;
+    if (this.isBridge(n)) return `Bridge ${this.bridges().indexOf(n) + 1}`;
+    return `Recorder ${this.recorders().indexOf(n) + 1}`;
   }
 
   /** For the API / UI. */
@@ -164,17 +211,20 @@ class Nodes {
       number: n,
       main: n === this.main,
       label: this.label(n),
+      role: this.roleOf(n),
       fromEnv: this.isFromEnv(n),
       // false = Asterisk doesn't have this node (yet): e.g. waiting for the Asterisk restart.
       inAsterisk: this.asterisk ? this.asterisk.includes(n) : null,
     }));
   }
 
-  add(number, label = '') {
+  add(number, label = '', role = 'recorder') {
     number = String(number);
     if (!NODE_RE.test(number)) throw new Error('Node number: 4-7 digits');
     if (this.isLocal(number)) return false;
-    this._stored.push({ number, label: String(label || '').slice(0, 40), addedAt: new Date().toISOString() });
+    const entry = { number, label: String(label || '').slice(0, 40), addedAt: new Date().toISOString() };
+    if (role === 'bridge') entry.role = 'bridge';
+    this._stored.push(entry);
     const r = this._retiring.indexOf(number);
     if (r >= 0) this._retiring.splice(r, 1); // re-added before the restart
     this.store.save();

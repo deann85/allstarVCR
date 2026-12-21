@@ -736,7 +736,17 @@ api.post('/nodes/restart', wrap(() => {
   return nodesView();
 }));
 api.put('/nodes/:number', wrap((req) => {
-  if (!nodes.setLabel(req.params.number, v.text(req.body.label, 40))) throw new HttpError(404, 'Node not found');
+  const b = req.body || {};
+  let touched = false;
+  if (b.role !== undefined) {
+    if (!nodes.setRole(req.params.number, b.role)) throw new HttpError(400, 'Only a spare node can be a recorder or a bridge.');
+    touched = true;
+  }
+  if (b.label !== undefined) {
+    if (!nodes.setLabel(req.params.number, v.text(b.label, 40))) throw new HttpError(404, 'Node not found');
+    touched = true;
+  }
+  if (!touched) throw new HttpError(400, 'Nothing to change.');
   nodesChanged();
   return nodesView();
 }));

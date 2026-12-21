@@ -34,6 +34,10 @@ watch(() => live.rev.nodes, load);
 const setup = computed(() => v.value?.setup || {});
 const busy = computed(() => Boolean(setup.value.busy));
 const spares = computed(() => (v.value?.nodes || []).filter((n) => !n.main));
+// Spares split by role: recorders (+ the main node) stay in the top list; bridges get their own
+// section at the bottom so a net/stream bridge is not mistaken for a recording node.
+const topNodes = computed(() => (v.value?.nodes || []).filter((n) => n.main || n.role !== 'bridge'));
+const bridges = computed(() => (v.value?.nodes || []).filter((n) => !n.main && n.role === 'bridge'));
 const isPrivate = computed(() => /^\d+$/.test(number.value) && Number(number.value) < 2000);
 /**
  * AllStarLink gives every node on the same server the same node password, and nodes requested for
@@ -110,6 +114,13 @@ async function rename(n, label) {
   const r = await attempt(() => api.put(`/nodes/${n.number}`, { label }), 'Name saved');
   if (r) v.value = r;
 }
+async function setRole(n, role) {
+  const r = await attempt(
+    () => api.put(`/nodes/${n.number}`, { role }),
+    role === 'bridge' ? 'Moved to Bridges' : 'Moved to recording nodes'
+  );
+  if (r) v.value = r;
+}
 
 // Hide a connected node from the Connected-nodes list (e.g. a private hub or beacon room that stays
 // linked). Cosmetic only: it is still linked and still counts for restart-safety and bridging.
@@ -140,7 +151,7 @@ async function unhideLink(n) {
     <div v-if="!v" class="text-sm text-zinc-500">Loading…</div>
     <template v-else>
       <ul class="divide-y divide-zinc-800/80">
-        <li v-for="n in v.nodes" :key="n.number" class="flex flex-wrap items-center gap-3 py-3">
+        <li v-for="n in topNodes" :key="n.number" class="flex flex-wrap items-center gap-3 py-3">
           <span class="w-20 font-mono text-lg font-bold text-amber-400">{{ n.number }}</span>
           <div class="min-w-[12rem] flex-1">
             <input
@@ -161,6 +172,15 @@ async function unhideLink(n) {
             <span v-if="n.inAsterisk === false" class="badge bg-warn-500/15 text-warn-300">not active yet</span>
             <span v-else class="badge bg-sky-500/15 text-sky-300">recording node</span>
             <button
+              v-if="n.inAsterisk !== false"
+              class="btn btn-xs btn-ghost"
+              :disabled="busy"
+              title="This node feeds a web stream or the net room, not recordings"
+              @click="setRole(n, 'bridge')"
+            >
+              Use as bridge
+            </button>
+            <button
               v-if="!n.fromEnv"
               class="btn btn-xs"
               :class="confirmRemove === n.number ? 'btn-danger' : 'btn-ghost'"
@@ -172,6 +192,42 @@ async function unhideLink(n) {
           </template>
         </li>
       </ul>
+
+      <!-- Bridges: spare nodes that feed a web stream or the net room (always linked, not recorders). -->
+      <div v-if="bridges.length" class="mt-5">
+        <div class="panel-title">
+          <span>Bridges</span>
+          <span class="font-sans text-xs normal-case tracking-normal text-zinc-500">feed a web stream or the net room — not recording nodes</span>
+        </div>
+        <ul class="divide-y divide-zinc-800/80">
+          <li v-for="n in bridges" :key="n.number" class="flex flex-wrap items-center gap-3 py-3">
+            <span class="w-20 font-mono text-lg font-bold text-amber-400">{{ n.number }}</span>
+            <div class="min-w-[12rem] flex-1">
+              <input
+                class="input py-1 text-sm"
+                :value="n.label"
+                maxlength="40"
+                :aria-label="`Name for node ${n.number}`"
+                @change="rename(n, $event.target.value)"
+              />
+              <div class="mt-1 text-xs text-zinc-500">
+                Bridge: feeds a web stream or the net room and stays linked all the time. Not used for recording.
+              </div>
+            </div>
+            <span class="badge bg-violet-500/15 text-violet-300">bridge</span>
+            <button class="btn btn-xs btn-ghost" :disabled="busy" @click="setRole(n, 'recorder')">Use for recording</button>
+            <button
+              v-if="!n.fromEnv"
+              class="btn btn-xs"
+              :class="confirmRemove === n.number ? 'btn-danger' : 'btn-ghost'"
+              :disabled="busy || !setup.helperInstalled"
+              @click="remove(n)"
+            >
+              {{ confirmRemove === n.number ? 'Click again to remove' : 'Remove' }}
+            </button>
+          </li>
+        </ul>
+      </div>
 
       <!-- progress / result -->
       <div v-if="busy" class="mt-3 flex items-center gap-2 rounded-lg border border-sky-800 bg-sky-950/40 p-3 text-sm text-sky-200">
