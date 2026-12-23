@@ -1297,7 +1297,7 @@ api.get('/scene/frame.png', wrap(async (req, res) => {
   if (!png) throw new HttpError(404, 'The picture is not running: turn a stream with the weather picture on first');
   res.set('Cache-Control', 'no-store').type('png').send(png);
 }));
-// Chromecast / TVs with Chromecast built in
+// TVs on the home network: Chromecast and TVs with it built in (Vizio...), and DLNA smart TVs (cast.js, dlna.js)
 const caster = new Caster();
 const hlsPort = () => (tlsOpts ? cfg.sceneStreamPort : cfg.port);
 const hlsHits = new Map(); // viewer address -> { at, n }

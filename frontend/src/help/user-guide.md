@@ -452,13 +452,22 @@ TV Station turns your video stream into a small TV channel, with weather, a cloc
 The Library is not included in backups.
 
 ### Show it on a TV
-<!-- index: Chromecast; TV, showing the picture on; Casting to a TV; VLC; Smart TV -->
+<!-- index: Chromecast; TV, showing the picture on; Casting to a TV; VLC; Smart TV; Vizio; Samsung TV; LG TV; Roku; Fire TV; DLNA -->
 
 1. Under Settings > Streaming, add a **TV / Chromecast (HLS)** stream and turn it on.
 2. On its card, click **Find TVs**.
 3. Click **Show on this TV**. Click **Stop** to end.
 
-The TV must be on the same network as the node. The card also gives a video address for VLC and smart TV apps, and a picture-only page for a TV's web browser.
+The TV must be switched on and on the same network as the node (not a guest Wi-Fi). Nothing is installed on the TV.
+
+| TV | Is it found? |
+|---|---|
+| Chromecast, Google TV, Android TV (Sony, TCL, Hisense and others) | Yes |
+| Vizio SmartCast | Yes: it has Chromecast built in. Finish the TV's SmartCast setup first. |
+| Samsung, LG and other smart TVs | Usually, as a "smart TV (DLNA)". Allow other devices to connect in the TV's network settings. Some models refuse a live stream. |
+| Roku, Fire TV, Apple TV | No. Install a player app such as VLC on it and open the video address from the card. |
+
+Showing on a TV is still a test: tell us which TV you tried and whether it played. The card also gives a video address for VLC and smart TV apps, and a picture-only page for a TV's web browser.
 
 ## Weather
 <!-- index: Weather station; Ecowitt; Ambient Weather; APRS -->

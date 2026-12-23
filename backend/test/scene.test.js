@@ -114,7 +114,7 @@ test('cast: mDNS answers become a list of TVs', () => {
     { name: 'abc.local', type: 'A', data: '192.168.1.50' },
     { name: `Other.${svc}`, type: 'SRV', data: { target: 'nohost.local', port: 8009 } },
   ]);
-  assert.deepEqual(list, [{ id: 'abc', name: 'Living Room', model: 'Chromecast', host: '192.168.1.50', port: 8009 }]);
+  assert.deepEqual(list, [{ id: 'abc', name: 'Living Room', model: 'Chromecast', host: '192.168.1.50', port: 8009, kind: 'chromecast' }]);
 });
 
 test('streamer: the TV stream needs no key, and a scene video stream is marked', async () => {

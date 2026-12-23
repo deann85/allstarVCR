@@ -160,7 +160,9 @@ const sceneUrl = computed(() => (sc.value ? `${location.origin}/scene?k=${sc.val
 const hlsUrl = (s) => (sc.value ? `http://${location.hostname}:${sc.value.hlsPort}/scene-hls/${sc.value.key}/${s.id}/index.m3u8` : '');
 const frameAt = ref(0);
 
-// Cast to a Chromecast / TV with Chromecast built in (still a test).
+// Send it to a TV on the home network: Chromecast and TVs with Chromecast built in (Vizio, Google TV...), and
+// other smart TVs that take a video address (DLNA: Samsung, LG...). Still a test.
+const tvWay = (t) => (t.kind === 'dlna' ? 'smart TV (DLNA)' : 'Chromecast');
 const CAST_READY = true;
 const tvs = ref(null); // null: not looked yet
 const finding = ref(false);
@@ -405,10 +407,18 @@ async function removePicture(s) {
         <div v-if="!s.on" class="text-zinc-500">Turn the stream on first: the video address only works while it is on.</div>
         <div v-else-if="CAST_READY" class="border-t border-zinc-800 pt-2">
           <div class="flex flex-wrap items-center gap-2">
-            <span class="text-zinc-300">Cast to a Chromecast or a TV with Chromecast built in <span class="badge bg-amber-500/20 text-amber-300">test</span>:</span>
+            <span class="text-zinc-300">Show it on a TV on your network <span class="badge bg-amber-500/20 text-amber-300">test</span>:</span>
             <button class="btn btn-primary btn-xs" :disabled="finding" @click="findTvs">{{ finding ? 'Looking…' : tvs ? 'Look again' : 'Find TVs' }}</button>
           </div>
-          <div v-if="tvs && !tvs.length" class="mt-1 text-zinc-500">No TVs found. They must be on the same network as this computer.</div>
+          <div class="mt-1 text-zinc-500">
+            Finds a Chromecast, TVs with Chromecast built in (Vizio SmartCast, Google TV and Android TV sets from Sony, TCL, Hisense and others) and
+            other smart TVs that play from the network (Samsung, LG and more). A Roku or Fire TV won't be listed: open the video address above in a
+            player app on it, such as VLC.
+          </div>
+          <div v-if="tvs && !tvs.length" class="mt-1 text-warn-300">
+            No TVs found. The TV must be switched on and on the same network as this computer (not a guest Wi-Fi). On a Vizio, finish its SmartCast
+            setup first; on a Samsung or LG, allow other devices to connect in its network settings. Then look again.
+          </div>
           <div v-if="casting.length" class="mt-2 rounded border border-zinc-800 p-2">
             <div>Sent to the TV: <code class="break-all font-mono text-zinc-300">{{ sentTo || casting[0].url?.replace(/\/scene-hls\/[a-f0-9]{32}\//, '/scene-hls/&lt;key&gt;/') }}</code></div>
             <div v-for="c in casting" :key="c.host" class="text-zinc-400">{{ c.name }}: <b :class="c.state === 'PLAYING' ? 'text-emerald-400' : 'text-warn-300'">{{ c.state || 'waiting' }}</b><span v-if="c.idleReason"> ({{ c.idleReason }})</span>
@@ -418,7 +428,7 @@ async function removePicture(s) {
           </div>
           <ul v-if="tvs?.length" class="mt-2 space-y-1">
             <li v-for="t in tvs" :key="t.host" class="flex items-center gap-2">
-              <span class="flex-1 text-zinc-200">{{ t.name }} <span class="text-zinc-500">{{ t.model }}</span></span>
+              <span class="flex-1 text-zinc-200">{{ t.name }} <span class="text-zinc-500">{{ t.model }} · {{ tvWay(t) }}</span></span>
               <button v-if="!castingTo(t)" class="btn btn-ghost btn-xs" @click="castTo(s, t)">Show on this TV</button>
               <button v-else class="btn btn-danger btn-xs" @click="stopCast(t)">Stop</button>
             </li>
