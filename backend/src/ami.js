@@ -3,6 +3,9 @@
  * Minimal Asterisk Manager Interface client.
  *
  *  - Logs in, auto-reconnects with backoff.
+ *  - Gives up on a connection Asterisk accepted but never greets, and on a logged-in one that has
+ *    gone silent (Asterisk hung or locked up), so the reconnect keeps trying until Asterisk is back.
+ *    Emits 'retry' ({ error, inMs }) before each new attempt.
  *  - send({ Action, ... }) resolves with { headers, output, lines } matched by ActionID.
  *  - command('rpt stats 12345') runs a CLI command and resolves with its text output.
  *  - Understands both "Response: Follows ... --END COMMAND--" (older Asterisk) and
@@ -17,9 +20,11 @@ const HDR = /^([A-Za-z0-9_-]+):\s?(.*)$/;
 const FOLLOWS_HEADERS = new Set(['Response', 'ActionID', 'Privilege', 'Message']);
 
 class AMIClient extends EventEmitter {
-  constructor({ host, port, username, secret, timeoutMs = 10000 }) {
+  constructor({ host, port, username, secret, timeoutMs = 10000, stallMs = 3 * timeoutMs }) {
     super();
-    Object.assign(this, { host, port, username, secret, timeoutMs });
+    // stallMs: a logged-in connection that has said nothing for this long while a request went
+    // unanswered is dropped and opened again.
+    Object.assign(this, { host, port, username, secret, timeoutMs, stallMs });
     this.connected = false; // true only after a successful Login
     this.socket = null;
     this.buffer = '';
@@ -29,6 +34,9 @@ class AMIClient extends EventEmitter {
     this.retryMs = 1000;
     this.stopped = false;
     this.lastError = null;
+    this.helloTimer = null;
+    this.retryTimer = null;
+    this.lastRx = 0; // when Asterisk last sent anything on this connection
   }
 
   start() {
@@ -38,7 +46,16 @@ class AMIClient extends EventEmitter {
 
   stop() {
     this.stopped = true;
+    clearTimeout(this.helloTimer);
+    clearTimeout(this.retryTimer);
     this.socket?.destroy();
+  }
+
+  /** Drops the connection for a stated reason; the close handler opens a new one. */
+  _giveUp(sock, why) {
+    if (sock !== this.socket) return;
+    this.lastError = `AMI ${this.host}:${this.port} - ${why}`;
+    sock.destroy();
   }
 
   _open() {
@@ -48,7 +65,14 @@ class AMIClient extends EventEmitter {
     this.socket = sock;
     sock.setEncoding('utf8');
     sock.setKeepAlive(true, 30000);
-    sock.on('data', (chunk) => this._onData(chunk));
+    // Asterisk greets a new connection at once. One it accepts but never greets (hung, or stuck
+    // starting or stopping) would otherwise be waited on forever, and nothing would retry.
+    clearTimeout(this.helloTimer);
+    this.helloTimer = setTimeout(() => this._giveUp(sock, 'Asterisk is not answering (connected, but no greeting)'), this.timeoutMs);
+    sock.on('data', (chunk) => {
+      this.lastRx = Date.now();
+      this._onData(chunk);
+    });
     sock.on('error', (err) => {
       this.lastError = `AMI ${this.host}:${this.port} - ${err.message}`;
     });
@@ -57,9 +81,13 @@ class AMIClient extends EventEmitter {
 
   _onClose(sock) {
     if (sock !== this.socket) return;
+    clearTimeout(this.helloTimer);
     const was = this.connected;
     this.connected = false;
     this.socket = null;
+    // Greeted, then hung up on before the login was answered: say so (the login's own failure
+    // handler runs after this one, too late for the 'retry' notice below).
+    if (!was && this.gotBanner && this.pending.size) this.lastError = 'AMI connection closed';
     for (const p of this.pending.values()) {
       clearTimeout(p.timer);
       p.reject(new Error('AMI connection closed'));
@@ -67,7 +95,8 @@ class AMIClient extends EventEmitter {
     this.pending.clear();
     if (was) this.emit('disconnected');
     if (!this.stopped) {
-      setTimeout(() => this._open(), this.retryMs);
+      this.emit('retry', { error: this.lastError, inMs: this.retryMs });
+      this.retryTimer = setTimeout(() => this._open(), this.retryMs);
       this.retryMs = Math.min(this.retryMs * 2, 30000);
     }
   }
@@ -102,6 +131,7 @@ class AMIClient extends EventEmitter {
       this.banner = this.buffer.slice(0, i);
       this.buffer = this.buffer.slice(i + 2);
       this.gotBanner = true;
+      clearTimeout(this.helloTimer); // from here the login has its own time limit
       this._login();
     }
     for (;;) {
@@ -175,12 +205,16 @@ class AMIClient extends EventEmitter {
     }
     msg += CRLF;
     return new Promise((resolve, reject) => {
+      const sock = this.socket;
       const timer = setTimeout(() => {
         this.pending.delete(id);
         reject(new Error(`AMI timeout waiting for ${fields.Action}`));
+        // One slow action is only a timeout. Asterisk saying nothing at all for a while, with a
+        // request waiting, means this connection is stuck: drop it so a fresh one is tried.
+        if (this.connected && Date.now() - this.lastRx >= this.stallMs) this._giveUp(sock, 'Asterisk stopped answering');
       }, this.timeoutMs);
       this.pending.set(id, { resolve, reject, timer });
-      this.socket.write(msg);
+      sock.write(msg);
     });
   }
 

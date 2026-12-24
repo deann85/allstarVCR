@@ -2540,6 +2540,21 @@ ami.on('ready', () => {
 cron.schedule('15 4 * * *', () => recorder.prune(), { timezone: cfg.timezone });
 ami.on('ready', () => console.log(`[ami] logged in${cfg.ami.mock ? ' (mock)' : ` to ${cfg.ami.host}:${cfg.ami.port}`}`));
 ami.on('disconnected', () => console.warn('[ami] disconnected; reconnecting'));
+// Why each reconnect attempt failed, so the log shows what happened: the first time, whenever the
+// reason changes, and now and then while it stays the same (about every 10 minutes).
+let amiRetries = 0;
+let amiRetryWhy = null;
+ami.on('retry', ({ error, inMs }) => {
+  amiRetries++;
+  const why = error || 'Asterisk closed the connection';
+  if (why !== amiRetryWhy || amiRetries % 20 === 0) console.warn(`[ami] not connected (attempt ${amiRetries}): ${why}; trying again in ${Math.round(inMs / 1000)} s`);
+  amiRetryWhy = why;
+});
+ami.on('ready', () => {
+  if (amiRetries) console.log(`[ami] back after ${amiRetries} attempt${amiRetries === 1 ? '' : 's'}`);
+  amiRetries = 0;
+  amiRetryWhy = null;
+});
 
 ami.start();
 control.start();
