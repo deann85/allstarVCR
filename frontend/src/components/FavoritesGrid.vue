@@ -151,7 +151,7 @@ const gridCls = 'grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4 2xl:gri
       <p class="mt-3 text-[11px] text-zinc-600">
         Tip: click ✎ to rename, the dot to pick a color<template v-if="favorites.folders.length"> or folder</template>, and <b>Organize</b> to drag favorites into order, sort them or make folders.
         Click the ☆ next to a node (Connected Nodes, Quick Connect, or a net in the Net Guide) to add it here.
-        <template v-if="!live.config?.amiMock">Online/keyed status from stats.allstarlink.org, refreshed every 2 minutes.</template>
+        <template v-if="!live.config?.amiMock">Online/keyed status from AllStarLink, refreshed every 2 minutes.</template>
       </p>
     </template>
   </section>

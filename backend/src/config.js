@@ -79,7 +79,8 @@ const config = {
   astdbPath: env.ASTDB_PATH || '/var/lib/asterisk/astdb.txt',
 
   statsEnabled: bool(env.STATS_ENABLED, true),
-  statsApi: env.STATS_API || 'https://stats.allstarlink.org/api/stats/',
+  // Many nodes in one request (src/nodedb.js). An address of the old one-node-at-a-time service is not used.
+  statsApi: env.STATS_API && !/\/api\/stats\/?$/.test(env.STATS_API) ? env.STATS_API : 'https://api.allstarlink.org/v1/stats/multi-nodes',
 
   // Recorder: Asterisk writes the raw WAV here (must be writable by Asterisk and readable by this app).
   recordSpoolDir: env.RECORD_SPOOL_DIR || '/var/spool/asterisk/monitor/asl-dashboard',

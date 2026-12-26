@@ -13,6 +13,7 @@ const memStore = () => ({ data: { settings: {} }, save() {} });
 /** A station with main node 100001 linked to hub 29332 (T) and 44444 (monitor); the network also has 55555 and 1999 (private). */
 function setup({ stats = {}, astdb = {}, typed } = {}) {
   const calls = [];
+  const batches = [];
   const status = {
     amiConnected: true,
     rxKeyed: false,
@@ -27,9 +28,10 @@ function setup({ stats = {}, astdb = {}, typed } = {}) {
   const nodedb = {
     statsCache,
     astdbInfo: (n) => astdb[n] || null,
-    stats: async (n) => {
-      calls.push(n);
-      return stats[n] || { node: n, error: 'no such node' };
+    statsMany: async (list) => {
+      batches.push(list);
+      calls.push(...list);
+      return Object.fromEntries(list.map((n) => [n, stats[n] || { node: n, error: 'no such node' }]));
     },
   };
   const control = { statusOf: () => status };
@@ -38,7 +40,7 @@ function setup({ stats = {}, astdb = {}, typed } = {}) {
   if (typed) store.data.settings.mapLocation = typed;
   const cfg = { dataDir: tmp(), statsEnabled: true, callsign: 'W1AW' };
   const map = new NetMap({ cfg, nodedb, control, nodes, store });
-  return { map, calls, status, store, cfg, statsCache };
+  return { map, calls, batches, nodedb, status, store, cfg, statsCache };
 }
 
 const withLinks = (v, linkedTo) => {
@@ -59,7 +61,7 @@ test('grid squares and coordinates are read, junk is refused', () => {
 });
 
 test('parseStats gives coordinates and a hidden link list', () => {
-  const r = parseStats('29332', { node: { callsign: 'X', server: { Latitude: '64.8', Logitude: '-147.5' } }, stats: { data: { links: ['T1', '129321', 'abc', '129321'] } } });
+  const r = parseStats('29332', { callsign: 'X', latitude: 64.8, longitude: -147.5, stats: { nodes: 'T1,T129321,Rabc,R129321' } });
   assert.deepStrictEqual([r.lat, r.lon], [64.8, -147.5]);
   assert.deepStrictEqual(r.linkedTo, ['129321']);
   assert.ok(!('linkedTo' in JSON.parse(JSON.stringify(r))), 'the list must not go out with the favorites');
@@ -107,12 +109,12 @@ test('snapshot: live links first, far nodes from what hubs report, private nodes
 });
 
 test('nothing is requested while nobody has the map open', async () => {
-  const { map, calls } = setup({ stats: { 100001: { node: '100001', lat: 1, lon: 1 } } });
+  const { map, calls, batches } = setup({ stats: { 100001: { node: '100001', lat: 1, lon: 1 } } });
   await map._work();
   assert.deepStrictEqual(calls, []);
   map.snapshot();
   await map._work();
-  assert.strictEqual(calls.length, 1);
+  assert.deepStrictEqual(batches, [['100001', '29332', '44444', '55555']], 'then everything in one request');
 });
 
 test('a typed-in location wins for the main node; clearing it works', () => {
@@ -170,33 +172,51 @@ test('a place, once known, is not asked for again, and only direct links are ref
 });
 
 test('a first lookup comes before any refresh', async () => {
-  const { map, calls } = setup({ stats: ALL });
+  const { map, batches } = setup({ stats: ALL });
   map.snapshot();
-  await map._work(); // 100001
-  await map._work(); // 29332
-  map.rec.get('29332').at -= 10 * 60e3; // due for a refresh, but 44444 and 55555 were never placed
-  calls.length = 0;
   await map._work();
-  assert.strictEqual(calls[0], '44444');
+  map.rec.get('29332').at -= 10 * 60e3; // due for a refresh, but 55555 was never placed
+  map.rec.delete('55555');
+  await map._work();
+  assert.deepStrictEqual(batches[1], ['55555', '29332']);
 });
 
-test('someone who uses the map gets nodes placed slowly in the background', async () => {
-  const { map, calls } = setup({ stats: ALL });
+test('someone who uses the map gets nodes placed in the background, at most once a minute', async () => {
+  const { map, batches } = setup({ stats: ALL });
   await map._work();
-  assert.deepStrictEqual(calls, [], 'never opened the map: no background lookups');
+  assert.deepStrictEqual(batches, [], 'never opened the map: no background lookups');
   map.usedAt = Date.now() - 86400e3 * 3; // opened it a few days ago
   map.watchedAt = 0;
   await map._work();
-  assert.strictEqual(calls.length, 1);
+  assert.strictEqual(batches.length, 1);
+  map.rec.delete('55555');
   await map._work();
-  assert.strictEqual(calls.length, 1, 'one every 8 seconds, not a burst');
-  map.lastBackground -= 9e3;
+  assert.strictEqual(batches.length, 1, 'not again within a minute');
+  map.lastBackground -= 61e3;
   await map._work();
-  assert.strictEqual(calls.length, 2);
+  assert.deepStrictEqual(batches[1], ['55555']);
+  map.rec.delete('55555');
   map.usedAt = Date.now() - 40 * 86400e3; // not for a month: stop
   map.lastBackground = 0;
   await map._work();
-  assert.strictEqual(calls.length, 2);
+  assert.strictEqual(batches.length, 2);
+});
+
+test('a big network is looked up 200 nodes at a time', async () => {
+  const { map, batches, status } = setup();
+  status.linkedNodes = Array.from({ length: 450 }, (_, i) => `T${40000 + i}`);
+  map.snapshot();
+  for (let i = 0; i < 5; i++) await map._work();
+  assert.deepStrictEqual(batches.map((x) => x.length), [200, 200, 53]);
+});
+
+test('when AllStarLink cannot be asked, no node is marked as missing', async () => {
+  const { map, nodedb } = setup();
+  nodedb.statsMany = async (list) => Object.fromEntries(list.map((n) => [n, { node: n, error: 'too many requests', temporary: true }]));
+  map.snapshot();
+  await map._work();
+  assert.strictEqual(map.rec.size, 0);
+  assert.ok(map.snapshot().pending > 0, 'still to be found');
 });
 
 test('opening the map records that it is used', () => {

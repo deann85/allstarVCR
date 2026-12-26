@@ -2,13 +2,23 @@
 /**
  * Node information:
  *  - astdb.txt (ASL node list, "node|callsign|description|location") for callsign/description.
- *  - stats.allstarlink.org for live online/keyed state (used by the favorites grid),
- *    throttled to roughly one request per second and cached.
+ *  - the AllStarLink API for live online/keyed state (favorites) and where nodes are (network map).
+ *    Many nodes are asked for in ONE request (POST /v1/stats/multi-nodes, up to 500 nodes, 3,600 requests an
+ *    hour per address), never one request per node: those are limited to 30 a minute per address, shared by
+ *    everything behind the same router. Requests are at least GAP apart, answers are cached, and when the
+ *    service says "too many requests" (429 + Retry-After) or has trouble, nothing is sent until that time is up.
+ *    Limits: https://allstarlink.github.io/developers/api/  Terms: https://allstarlink.org/terms/
  */
 const fs = require('fs');
 const fsp = require('fs/promises');
 
+const { version } = require('../package.json');
+
 const STATS_TTL = 90e3;
+const GAP = 3000; // between two requests: at most 20 a minute, whatever asks
+const GATHER = 40; // lookups asked for together go out together
+const MAX_NODES = 500; // per request (the API's limit)
+const KEEP_OLD = 15 * 60e3; // while the service can't be asked, the last answer is good for this long
 const INFO_TTL = 24 * 3600e3;
 
 class NodeDB {
@@ -18,7 +28,11 @@ class NodeDB {
     this.astdbMtime = 0;
     this.astdbCheckedAt = 0;
     this.statsCache = new Map(); // node -> { at, value }
-    this.queue = Promise.resolve();
+    this.wanted = new Map(); // node -> { promise, resolve } waiting for the next request
+    this.lastSent = 0;
+    this.pausedUntil = 0; // nothing is sent before this (429, or the service is in trouble)
+    this.pauseWhy = '';
+    this.troubles = 0;
   }
 
   _parseAstdb(text, mtimeMs) {
@@ -93,6 +107,10 @@ class NodeDB {
     return /^\d{4,6}$/.test(node) && !(node.length === 4 && node[0] === '1');
   }
 
+  /**
+   * One node's live state: { node, online, keyed, callsign, description, location, links, updatedAt, lat, lon },
+   * or { node, error } ("temporary: true" when it says nothing about the node: ask again later).
+   */
   stats(node) {
     node = String(node);
     if (!this.cfg.statsEnabled || !NodeDB.isPublic(node)) {
@@ -101,64 +119,125 @@ class NodeDB {
     }
     const c = this.statsCache.get(node);
     if (c && Date.now() - c.at < STATS_TTL) return Promise.resolve(c.value);
-    // Serialize requests and space them out to be a good citizen on the shared stats server.
-    const job = this.queue.then(async () => {
-      const again = this.statsCache.get(node);
-      if (again && Date.now() - again.at < STATS_TTL) return again.value;
-      let value;
-      try {
-        const res = await fetch(this.cfg.statsApi + encodeURIComponent(node), {
-          headers: { Accept: 'application/json', 'User-Agent': 'asl-dashboard/1.0' },
-          signal: AbortSignal.timeout(8000),
-        });
-        if (!res.ok) throw new Error(`stats HTTP ${res.status}`);
-        value = parseStats(node, await res.json());
-      } catch (e) {
-        value = { node, error: e.message, online: null, keyed: false };
+    if (this._paused()) return Promise.resolve(this._later(node));
+    let w = this.wanted.get(node);
+    if (!w) {
+      w = {};
+      w.promise = new Promise((r) => (w.resolve = r));
+      this.wanted.set(node, w);
+      this._schedule();
+    }
+    return w.promise;
+  }
+
+  /** Many nodes at once: { node: value }. */
+  async statsMany(nodes) {
+    const list = [...new Set([...nodes].map(String))];
+    const values = await Promise.all(list.map((n) => this.stats(n)));
+    return Object.fromEntries(list.map((n, i) => [n, values[i]]));
+  }
+
+  _paused() {
+    return Date.now() < this.pausedUntil;
+  }
+
+  /** No answer now: the last one while it is fresh enough, else an error that isn't about the node. */
+  _later(node) {
+    const c = this.statsCache.get(node);
+    if (c && !c.value.error && Date.now() - c.at < KEEP_OLD) return c.value;
+    return { node, error: this.pauseWhy || 'AllStarLink could not be asked just now', temporary: true, online: null, keyed: false };
+  }
+
+  _schedule() {
+    if (this.timer || !this.wanted.size) return;
+    const wait = Math.max(GATHER, this.lastSent + GAP - Date.now());
+    this.timer = setTimeout(() => {
+      this._send().finally(() => {
+        this.timer = null;
+        this._schedule();
+      });
+    }, wait);
+  }
+
+  _pause(seconds, why) {
+    this.pausedUntil = Date.now() + seconds * 1000;
+    this.pauseWhy = why;
+    console.warn(`[nodedb] ${why}: no AllStarLink lookups for ${Math.round(seconds)} s`);
+  }
+
+  async _send() {
+    const batch = [...this.wanted].slice(0, MAX_NODES);
+    for (const [n] of batch) this.wanted.delete(n);
+    this.lastSent = Date.now();
+    try {
+      const res = await fetch(this.cfg.statsApi, {
+        method: 'POST',
+        headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': `allstarVCR/${version}` },
+        body: JSON.stringify({ nodes: batch.map(([n]) => Number(n)) }),
+        signal: AbortSignal.timeout(15e3),
+      });
+      if (res.status === 429) {
+        this._pause(retryAfter(res.headers?.get?.('retry-after')), 'AllStarLink said too many requests');
+      } else if (!res.ok) {
+        throw new Error(`AllStarLink answered ${res.status}`);
+      } else {
+        const nodes = (await res.json())?.nodes;
+        if (!nodes || typeof nodes !== 'object') throw new Error('AllStarLink sent an answer that could not be read');
+        this.troubles = 0;
+        const at = Date.now();
+        for (const [n, w] of batch) {
+          const value = nodes[n] ? parseStats(n, nodes[n]) : { node: n, error: 'no such node', online: null, keyed: false };
+          this.statsCache.set(n, { at, value });
+          w.resolve(value);
+        }
+        return;
       }
-      this.statsCache.set(node, { at: Date.now(), value });
-      await new Promise((r) => setTimeout(r, 1100));
-      return value;
-    });
-    this.queue = job.catch(() => {});
-    return job;
+    } catch (e) {
+      // 30 s, 1, 2, 4, 8, then every 10 minutes until it answers again
+      this._pause(Math.min(600, 30 * 2 ** this.troubles++), e.name === 'TimeoutError' ? 'AllStarLink did not answer' : e.message);
+    }
+    // no answer: everyone waiting hears so, also those who would have been in the next request
+    for (const [n, w] of [...batch, ...this.wanted]) w.resolve(this._later(n));
+    this.wanted.clear();
   }
 }
 
-function parseStats(node, json) {
-  const d = json?.stats?.data || {};
-  const n = json?.node || {};
-  const server = n.server || {};
-  const updated = Date.parse(json?.stats?.updated_at || '');
-  const online = Number.isFinite(updated) ? Date.now() - updated < 15 * 60e3 : n.Status ? n.Status === 'Active' : null;
-  const links = Array.isArray(d.linkedNodes) ? d.linkedNodes.length : Array.isArray(d.links) ? d.links.length : 0;
-  // Where the node is (the service spells it "Logitude"), for the network map.
+/** Seconds to wait from a Retry-After header (seconds or a date), a little more to be sure: 5 s to 1 hour. */
+function retryAfter(h) {
+  const s = /^\d+$/.test(String(h ?? '').trim()) ? Number(h) : (Date.parse(h) - Date.now()) / 1000;
+  return Math.min(3600, Math.max(5, (Number.isFinite(s) ? s : 60) + 1));
+}
+
+/** One node of the multi-nodes answer. */
+function parseStats(node, n) {
+  const st = n?.stats || null;
+  const updated = Date.parse(st?.updated_at || '');
   const coord = (v, max) => {
-    const n = Number.parseFloat(v);
-    return Number.isFinite(n) && Math.abs(n) <= max ? n : null;
+    const x = v == null || v === '' ? NaN : Number(v);
+    return Number.isFinite(x) && Math.abs(x) <= max ? x : null;
   };
-  let lat = coord(server.Latitude, 90);
-  let lon = coord(server.Logitude ?? server.Longitude ?? server.Longtitude, 180);
+  let lat = coord(n?.latitude, 90);
+  let lon = coord(n?.longitude, 180);
   if (lat === null || lon === null || (lat === 0 && lon === 0)) lat = lon = null; // unset nodes sit at 0,0
+  // Its links as it reports them: "T2001,R29332" (mode letter and node).
+  const to = String(st?.nodes || '').split(',').map((x) => x.trim().replace(/^[A-Za-z]/, '')).filter((x) => /^\d{3,7}$/.test(x));
   const out = {
     node,
-    online,
-    keyed: Boolean(d.keyed),
-    callsign: n.callsign || n.user_ID || '',
-    description: [n.node_frequency, server.SiteName].filter(Boolean).join(' · '),
-    location: server.Location || '',
-    links,
+    // no stats: off the air, or a node that doesn't report its stats (some hubs): can't tell which
+    online: Number.isFinite(updated) ? Date.now() - updated < 15 * 60e3 : null,
+    keyed: Boolean(st?.keyed),
+    callsign: n?.callsign || '',
+    description: [n?.frequency, n?.affiliation === n?.callsign ? '' : n?.affiliation].filter(Boolean).join(' · '),
+    location: n?.location || '',
+    links: Number(st?.link_count) || to.length,
     updatedAt: Number.isFinite(updated) ? new Date(updated).toISOString() : null,
     lat,
     lon,
   };
   // Who this node is linked to. Not enumerable: a busy hub lists hundreds, and the favorites grid
   // (which sends these values to every browser) has no use for them. The map reads it directly.
-  const to = (Array.isArray(d.links) ? d.links : Array.isArray(d.linkedNodes) ? d.linkedNodes.map((x) => x?.name) : [])
-    .map((x) => String(x ?? '').replace(/^[A-Za-z]/, ''))
-    .filter((x) => /^\d{3,7}$/.test(x));
   Object.defineProperty(out, 'linkedTo', { value: [...new Set(to)], enumerable: false });
   return out;
 }
 
-module.exports = { NodeDB, parseStats };
+module.exports = { NodeDB, parseStats, retryAfter };

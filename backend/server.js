@@ -1500,7 +1500,7 @@ api.post('/favorites/folders/rename', wrap((req) => {
 crud('favorites', sanitizeFavorite, () => {
   favs.normalize(store.data);
   store.save();
-  refreshFavStats(); // in the background: with many favorites it takes a while
+  refreshFavStats(); // in the background
   return null;
 });
 /**
@@ -2484,11 +2484,7 @@ async function refreshFavStats() {
   if (favBusy) return;
   favBusy = true;
   try {
-    const out = {};
-    for (const node of [...new Set(store.data.favorites.map((f) => f.node))]) {
-      out[node] = await nodedb.stats(node).catch((e) => ({ node, error: e.message }));
-    }
-    favStats = out;
+    favStats = await nodedb.statsMany(store.data.favorites.map((f) => f.node)); // one request for all of them
     broadcast('favstats', favStats);
   } finally {
     favBusy = false;

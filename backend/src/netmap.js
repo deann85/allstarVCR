@@ -7,7 +7,7 @@
  *    mode, how long they've been up and whether they're keyed, plus the whole list of nodes in the
  *    connected network (`linkedNodes`).
  *  - Where a node is (and which nodes it is linked to) comes from the public AllStarLink stats
- *    service, one node at a time through nodedb.js (about one request a second). The answers are
+ *    service, up to 200 nodes per request through nodedb.js. The answers are
  *    kept in DATA_DIR/nodepos.json, because a node doesn't move: opening the map again is instant.
  *    Nothing is requested while nobody has the map open.
  *  - A station's own spot can be typed in (grid square or "lat, lon") for a node the service
@@ -19,7 +19,8 @@ const { HttpError } = require('./validate');
 const { NodeDB } = require('./nodedb');
 
 const WATCH_MS = 2 * 60e3; // look nodes up quickly while someone has the map open
-const BACKGROUND_MS = 8e3; // otherwise one every 8 s, so a big network is placed before anyone opens the map
+const BACKGROUND_MS = 60e3; // otherwise once a minute, so a big network is placed before anyone opens the map
+const BATCH = 200; // nodes looked up in one request (nodedb.js)
 const BACKGROUND_FOR = 30 * 86400e3; // ...but only for a node whose owner has opened the map in the last 30 days
 const DIRECT_REFRESH = 3 * 60e3; // direct neighbours: who they link to changes often
 const PLACE_REFRESH = 14 * 86400e3; // where a node is hardly ever changes; re-check every two weeks, unhurried
@@ -223,29 +224,27 @@ class NetMap {
       const live = this._live();
       for (const n of live.network) this._adopt(n);
       const w = this._wanted(live, now);
-      const next = w.place[0] || (watched ? w.refresh[0] : undefined);
-      if (!next) return;
+      const next = watched ? [...w.place, ...w.refresh] : w.place; // first lookups first
+      if (!next.length) return;
       if (!watched) this.lastBackground = now;
-      let v;
-      try {
-        v = await this.nodedb.stats(next);
-      } catch (e) {
-        v = { error: e.message };
+      const got = await this.nodedb.statsMany(next.slice(0, BATCH));
+      for (const [n, v] of Object.entries(got)) {
+        if (v.temporary) continue; // the service couldn't be asked: nothing learned about the node
+        const old = this.rec.get(n) || {};
+        const ok = !v.error;
+        this.rec.set(n, {
+          ...old,
+          lat: ok ? v.lat : old.lat ?? null,
+          lon: ok ? v.lon : old.lon ?? null,
+          callsign: v.callsign || old.callsign || '',
+          description: v.description || old.description || '',
+          location: v.location || old.location || '',
+          linkedTo: ok ? [...(v.linkedTo || [])].slice(0, 500) : old.linkedTo || [],
+          at: Date.now(),
+          ok,
+          misses: ok ? 0 : (old.misses || 0) + 1,
+        });
       }
-      const old = this.rec.get(next) || {};
-      const ok = !v.error;
-      this.rec.set(next, {
-        ...old,
-        lat: ok ? v.lat : old.lat ?? null,
-        lon: ok ? v.lon : old.lon ?? null,
-        callsign: v.callsign || old.callsign || '',
-        description: v.description || old.description || '',
-        location: v.location || old.location || '',
-        linkedTo: ok ? [...(v.linkedTo || [])].slice(0, 500) : old.linkedTo || [],
-        at: Date.now(),
-        ok,
-        misses: ok ? 0 : (old.misses || 0) + 1,
-      });
       this._save();
     } finally {
       this.busy = false;

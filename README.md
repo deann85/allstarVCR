@@ -502,13 +502,13 @@ works for nodes that have no location (private nodes, EchoLink). Click a node fo
 Connect, Monitor or Disconnect button. Scroll, drag and pinch to zoom; **Fit** shows everything again.
 Colours and corners come from the theme, so every theme restyles it.
 
-- Where nodes are, and which nodes a hub links to, come from the public AllStarLink stats service, one node
-  at a time (about one a second), and are kept in `data/nodepos.json`. A node is looked up once and its place
-  is kept (re-checked every two weeks, quietly); only the links of your direct neighbours are refreshed, every
-  few minutes. Nodes the dashboard already looked up for your favorites cost no extra request. While the map
-  is open nodes are placed as fast as that allows; if you have opened the map in the last 30 days, a big
-  network keeps being placed slowly (one node every 8 seconds) in the background, so it is mostly ready by
-  the time you open it. Nodes the service doesn't know are retried after 10 minutes, then an hour, then a day.
+- Where nodes are, and which nodes a hub links to, come from the public AllStarLink API, up to 200 nodes in one
+  request, and are kept in `data/nodepos.json`. A node is looked up once and its place is kept (re-checked every
+  two weeks, quietly); only the links of your direct neighbours are refreshed, every few minutes. Nodes the
+  dashboard already looked up for your favorites cost no extra request. If you have opened the map in the last
+  30 days, new nodes in the network are also placed in the background, at most one request a minute. Nodes the
+  service doesn't know are retried after 10 minutes, then an hour, then a day. Requests keep to AllStarLink's
+  published limits: at least 3 seconds apart, and when it says "too many requests" the app waits as long as asked.
   With `STATS_ENABLED=false` nothing is looked up.
 - If AllStarLink has no location for your node, the map asks for a grid square (`EM85`, `EM85ab`) or
   `lat, lon`. It is saved on this node only.
@@ -810,7 +810,7 @@ For nets on specific dates (e.g. monthly), use `"dates": ["2026-12-05", "2027-01
 | POST | `/api/system/restart-asterisk` · `/api/system/reboot` `{force}` | restart Asterisk / reboot; 409 with `busyReason` while busy unless `force` |
 | POST | `/api/listen/tune` `{node}` | link a net for listening; returns `{localNode, autoLinked, hold}` |
 | POST | `/api/listen/release` `{hold}` | stop listening: drops the link Play made, unless a listener, recording or schedule still uses it |
-| GET | `/api/lookup/:node` | astdb + stats.allstarlink.org |
+| GET | `/api/lookup/:node` | astdb + the AllStarLink API |
 | POST | `/api/logout` | Forget this browser's saved login cookie |
 | CRUD | `/api/favorites` · `/api/schedules` · `/api/nets` | GET list, POST, PUT `/:id`, DELETE `/:id` |
 | POST | `/api/schedules/:id/run` `{action}` | run connect/disconnect now |
