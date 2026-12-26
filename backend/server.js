@@ -2480,14 +2480,17 @@ function broadcast(type, data) {
 // ------------------------------------------------------------------ wiring
 
 let favBusy = false;
+let favAgain = false;
 async function refreshFavStats() {
-  if (favBusy) return;
+  if (favBusy) return void (favAgain = true); // changed meanwhile: once more when this one is done
   favBusy = true;
+  favAgain = false;
   try {
     favStats = await nodedb.statsMany(store.data.favorites.map((f) => f.node)); // one request for all of them
     broadcast('favstats', favStats);
   } finally {
     favBusy = false;
+    if (favAgain) setImmediate(refreshFavStats);
   }
 }
 
